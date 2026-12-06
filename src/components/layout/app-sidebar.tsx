@@ -1,0 +1,115 @@
+'use client'
+
+import Link from 'next/link'
+import { usePathname } from 'next/navigation'
+import {
+  Boxes,
+  Calculator,
+  ClipboardList,
+  Factory,
+  FileText,
+  LayoutDashboard,
+  LogOut,
+  Package,
+  PackagePlus,
+  Users,
+} from 'lucide-react'
+
+import { logoutAction } from '@/server/auth-actions'
+import { cn } from '@/lib/utils'
+
+const mainNav = [
+  { href: '/', label: '控制台', icon: LayoutDashboard, match: (p: string) => p === '/' },
+  {
+    href: '/orders',
+    label: '订单',
+    icon: ClipboardList,
+    match: (p: string) => p === '/orders' || (p.startsWith('/orders/') && !p.startsWith('/orders/new')),
+  },
+  { href: '/orders/new', label: '新建订单', icon: PackagePlus, match: (p: string) => p.startsWith('/orders/new') },
+  { href: '/tools/card-cost', label: '成本计算器', icon: Calculator, match: (p: string) => p.startsWith('/tools/card-cost') },
+  { href: '/tools/pack', label: '装箱装托', icon: Package, match: (p: string) => p.startsWith('/tools/pack') },
+  { href: '/paper-orders', label: '订纸工单', icon: FileText, match: (p: string) => p.startsWith('/paper-orders') },
+  { href: '/customers', label: '客户', icon: Users, match: (p: string) => p.startsWith('/customers') },
+  { href: '/suppliers', label: '供应商', icon: Factory, match: (p: string) => p.startsWith('/suppliers') },
+  { href: '/#accessories', label: '配件表单', icon: Boxes, match: (p: string) => p.startsWith('/accessories') },
+] as const
+
+export function AppSidebar({
+  collapsed,
+  onNavigate,
+  username,
+}: {
+  collapsed: boolean
+  onNavigate?: () => void
+  username?: string | null
+}) {
+  const pathname = usePathname()
+
+  return (
+    <div className="flex h-full flex-col gap-1 px-2 py-3">
+      <Link
+        href="/"
+        onClick={onNavigate}
+        className={cn(
+          'mb-2 flex items-center gap-2 rounded-md px-2 py-2 text-sm font-semibold tracking-tight text-sidebar-foreground hover:bg-sidebar-accent',
+          collapsed && 'justify-center px-0',
+        )}
+      >
+        <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-foreground text-background text-xs font-bold">
+          ERP
+        </span>
+        {!collapsed && (
+          <span className="truncate">
+            桌游协作
+            <span className="block text-xs font-normal text-muted-foreground">OEM / ODM</span>
+          </span>
+        )}
+      </Link>
+
+      <nav className="flex flex-1 flex-col gap-0.5" aria-label="主导航">
+        {mainNav.map((item) => {
+          const active = item.match(pathname)
+          const Icon = item.icon
+          return (
+            <Link
+              key={item.href}
+              href={item.href}
+              onClick={onNavigate}
+              title={collapsed ? item.label : undefined}
+              className={cn(
+                'flex items-center gap-3 rounded-md px-2.5 py-2 text-sm transition-colors',
+                collapsed && 'justify-center px-0',
+                active
+                  ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
+                  : 'text-sidebar-foreground/80 hover:bg-sidebar-accent/80 hover:text-sidebar-accent-foreground',
+              )}
+            >
+              <Icon className="size-4 shrink-0 opacity-90" />
+              {!collapsed && <span>{item.label}</span>}
+            </Link>
+          )
+        })}
+      </nav>
+
+      <form action={logoutAction} className="mt-auto pt-2 border-t border-sidebar-border/60">
+        <button
+          type="submit"
+          title={collapsed ? `登出 ${username ?? ''}`.trim() : undefined}
+          className={cn(
+            'flex w-full items-center gap-3 rounded-md px-2.5 py-2 text-sm text-sidebar-foreground/80 transition-colors hover:bg-sidebar-accent/80 hover:text-sidebar-accent-foreground',
+            collapsed && 'justify-center px-0',
+          )}
+        >
+          <LogOut className="size-4 shrink-0 opacity-90" />
+          {!collapsed && (
+            <span className="flex min-w-0 flex-1 items-center justify-between gap-2">
+              <span className="truncate">{username ?? '登出'}</span>
+              <span className="text-xs text-muted-foreground">登出</span>
+            </span>
+          )}
+        </button>
+      </form>
+    </div>
+  )
+}

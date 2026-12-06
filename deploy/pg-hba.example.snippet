@@ -1,0 +1,9 @@
+# Append to pg_hba.conf on PG_HOST, then `pg_ctl reload` (或 systemctl reload postgresql).
+# 替换 192.168.50.0/24 为你实际的 LAN 网段。
+
+# TYPE  DATABASE   USER     ADDRESS              METHOD
+host    postgres   erp_app  192.168.50.0/24      scram-sha-256
+
+# 同时确认 postgresql.conf:
+#   listen_addresses = '*'         # 或具体 LAN IP
+#   port             = 5433        # 与 DATABASE_URL 一致

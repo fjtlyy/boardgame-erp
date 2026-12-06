@@ -1,0 +1,877 @@
+'use server'
+
+import { randomUUID } from 'node:crypto'
+import { z } from 'zod'
+
+import { collectExtensionDictionaryTouches } from '@/config/accessory-extensions-schema'
+import {
+  getAccessoryDef,
+  getAccessorySchema,
+  validateBom,
+  type ComponentItem,
+  type ComponentsBom,
+} from '@/config/accessoryConfig'
+import type { DatalistField } from '@/config/accessory-types'
+import { generateAccessorySku } from '@/lib/accessory-sku'
+import { accessoryLastValuesKey } from '@/lib/accessory-last-values-key'
+import { query, withTransaction } from '@/lib/db'
+import { redactActionError } from '@/lib/server-errors'
+import {
+  componentLabelFromValues,
+  sortBomItemsWithinProducts,
+  sortComponentsByAccessoryOrder,
+} from '@/lib/sort-components'
+
+import {
+  type OrderStatus,
+  canTransitionOrderStatus,
+  ORDER_STATUS_LABELS,
+} from '@/lib/order-status-workflow'
+
+import { touchProductTemplateInTx, type ProductTemplateComponent } from './products'
+import { touchAccessoryLastValuesInTx } from './accessory-last-values'
+import { requireUser } from './auth'
+
+export type { OrderStatus } from '@/lib/order-status-workflow'
+
+export type OrderSummary = {
+  id: string
+  code: string
+  title: string
+  status: OrderStatus
+  customerId: string
+  customerCode: string
+  customerName: string
+  /** BOM 件数合计（单套用量×套数，跨配件累加） */
+  totalQuantity: number
+  /** 商品套数合计（按商品组聚合，与发货进度同一口径） */
+  totalSets: number
+  itemCount: number
+  currency: string
+  totalAmount: number | null
+  expectedShipDate: string | null
+  subContractCount: number
+  subContractsDelivered: number
+  shipmentCount: number
+  totalShippedQuantity: number
+  /** 已发货套数（按商品组取整后聚合） */
+  shippedSets: number
+  createdAt: string
+  updatedAt: string
+}
+
+export type OrderDetail = OrderSummary & {
+  poNumber: string | null
+  notes: string | null
+  components: ComponentsBom
+  allocations: ComponentAllocation[]
+  subContracts: SubContractRow[]
+  shipments: ShipmentRow[]
+}
+
+export type ComponentAllocation = {
+  componentId: string
+  componentType: string
+  alias: string | null
+  bomQuantity: number
+  allocatedQuantity: number
+  shippedQuantity: number
+  unallocatedQuantity: number
+  unshippedQuantity: number
+}
+
+export type SubContractRow = {
+  id: string
+  code: string
+  supplierId: string
+  supplierName: string
+  status: string
+  amount: number | null
+  currency: string
+  expectedDelivery: string | null
+  notes: string | null
+  items: Array<{
+    componentId: string
+    allocatedQuantity: number
+    unitPriceIncTax: number | null
+    notes: string | null
+  }>
+  createdAt: string
+}
+
+export type ShipmentRow = {
+  id: string
+  code: string
+  batchNo: number
+  status: string
+  carrier: string | null
+  trackingNo: string | null
+  shipDate: string | null
+  shipAddress: Record<string, unknown>
+  items: Array<{ componentId: string; quantity: number; notes: string | null }>
+  createdAt: string
+}
+
+// ─── 输入 schema ──────────────────────────────────────────────────────────────
+const NewComponentItemSchema = z.object({
+  /** 更新订单 BOM 时传入已有配件 id，便于保留拆单引用 */
+  id: z.string().uuid().optional(),
+  type: z.string().min(1),
+  alias: z.string().optional().nullable(),
+  values: z.record(z.string(), z.unknown()),
+  /** 商品 group id：同一商品下多个配件共享 */
+  productGroup: z.string().optional().nullable(),
+  /** 商品名（datalist 自学习；同 group 内一致）*/
+  productName: z.string().trim().max(200).optional().nullable(),
+  /** 商品套数（quantity=单套用量；总量=quantity*productSets）*/
+  productSets: z.number().int().min(1).optional().nullable(),
+})
+
+const NewOrderSchema = z.object({
+  customerId: z.string().uuid(),
+  title: z.string().trim().min(1).max(200),
+  poNumber: z.string().trim().max(64).optional().nullable(),
+  currency: z.string().trim().length(3).optional(),
+  totalAmount: z.number().nonnegative().optional().nullable(),
+  expectedShipDate: z.string().optional().nullable(),
+  notes: z.string().trim().max(2000).optional().nullable(),
+  components: z.array(NewComponentItemSchema).min(1, '至少添加一个配件'),
+})
+
+export type NewOrderInput = z.input<typeof NewOrderSchema>
+
+const UpdateOrderSchema = NewOrderSchema.extend({
+  orderId: z.string().uuid(),
+})
+
+export type UpdateOrderInput = z.input<typeof UpdateOrderSchema>
+
+type PreparedOrderItems =
+  | {
+      ok: true
+      itemsWithIds: ComponentItem[]
+      dictEntries: Array<{ groupKey: string; value: string }>
+      groupBuckets: Map<string, { name: string; components: ProductTemplateComponent[] }>
+    }
+  | { ok: false; errors: Array<{ path: string[]; message: string }> }
+
+function prepareOrderItemsFromInput(
+  components: z.infer<typeof NewOrderSchema>['components'],
+): PreparedOrderItems {
+  const itemsWithIds: ComponentItem[] = []
+  const errors: Array<{ path: string[]; message: string }> = []
+  const dictEntries: Array<{ groupKey: string; value: string }> = []
+  const groupBuckets = new Map<
+    string,
+    { name: string; components: ProductTemplateComponent[] }
+  >()
+
+  for (let i = 0; i < components.length; i++) {
+    const raw = components[i]
+    const def = getAccessoryDef(raw.type)
+    if (!def) {
+      errors.push({ path: ['components', String(i), 'type'], message: `未知配件: ${raw.type}` })
+      continue
+    }
+    const schema = getAccessorySchema(raw.type)
+    const r = schema.safeParse(raw.values)
+    if (!r.success) {
+      for (const issue of r.error.issues) {
+        errors.push({
+          path: ['components', String(i), 'values', ...issue.path.map(String)],
+          message: issue.message,
+        })
+      }
+      continue
+    }
+    let values = { ...(r.data as Record<string, unknown>) }
+    const skuMissing =
+      values.sku === undefined ||
+      values.sku === null ||
+      (typeof values.sku === 'string' && values.sku.trim() === '')
+    if (skuMissing) {
+      values = { ...values, sku: generateAccessorySku() }
+    }
+    const quantity = typeof values.quantity === 'number' ? values.quantity : undefined
+    const alias = (raw.alias?.trim() || (values.alias as string | undefined)) ?? null
+    const productGroup = raw.productGroup?.trim() || undefined
+    const productName = raw.productName?.trim() || null
+    const productSets = typeof raw.productSets === 'number' ? raw.productSets : undefined
+    const id = raw.id ?? randomUUID()
+
+    itemsWithIds.push({
+      id,
+      type: raw.type,
+      alias: alias ?? undefined,
+      values,
+      quantity,
+      productGroup,
+      productName,
+      productSets,
+    })
+
+    for (const section of def.sections) {
+      for (const f of section.fields) {
+        if (f.kind === 'datalist') {
+          const dl = f as DatalistField
+          const v = values[dl.id]
+          if (typeof v === 'string' && v.trim()) {
+            dictEntries.push({ groupKey: dl.dictKey, value: v })
+          }
+        }
+      }
+    }
+
+    for (const e of collectExtensionDictionaryTouches(values.extensions)) {
+      dictEntries.push(e)
+    }
+
+    if (productName) {
+      dictEntries.push({ groupKey: 'product_name', value: productName })
+      if (productGroup) {
+        const bucket = groupBuckets.get(productGroup) ?? {
+          name: productName,
+          components: [],
+        }
+        bucket.components.push({ accessoryCode: raw.type, values })
+        groupBuckets.set(productGroup, bucket)
+      }
+    }
+  }
+
+  if (errors.length > 0) return { ok: false, errors }
+
+  const sortedItems = sortBomItemsWithinProducts(itemsWithIds)
+  for (const bucket of groupBuckets.values()) {
+    bucket.components = sortComponentsByAccessoryOrder(bucket.components, (c) => ({
+      type: c.accessoryCode,
+      label: componentLabelFromValues(
+        typeof c.values?.alias === 'string' ? c.values.alias : null,
+        c.values,
+      ),
+    }))
+  }
+
+  const bomCheck = validateBom({ items: sortedItems })
+  if (!bomCheck.ok) {
+    return {
+      ok: false,
+      errors: bomCheck.errors.map((e) => ({
+        path: ['components', String(e.itemIndex), ...e.path],
+        message: e.message,
+      })),
+    }
+  }
+
+  return { ok: true, itemsWithIds: sortedItems, dictEntries, groupBuckets }
+}
+
+function bomPiecesForComponentItem(it: ComponentItem): number {
+  const sets = it.productSets ?? 1
+  const per =
+    typeof it.quantity === 'number'
+      ? it.quantity
+      : typeof it.values?.quantity === 'number'
+        ? (it.values.quantity as number)
+        : 0
+  return per * sets
+}
+
+// ─── Create order（事务） ───────────────────────────────────────────────────
+export type CreateOrderResult =
+  | { ok: true; orderId: string; orderCode: string }
+  | { ok: false; errors: Array<{ path: string[]; message: string }> }
+
+export async function createOrder(input: NewOrderInput): Promise<CreateOrderResult> {
+  await requireUser()
+  const parsed = NewOrderSchema.safeParse(input)
+  if (!parsed.success) {
+    return {
+      ok: false,
+      errors: parsed.error.issues.map((i) => ({
+        path: i.path.map(String),
+        message: i.message,
+      })),
+    }
+  }
+  const data = parsed.data
+
+  const prep = prepareOrderItemsFromInput(data.components)
+  if (!prep.ok) return { ok: false, errors: prep.errors }
+  const { itemsWithIds, dictEntries, groupBuckets } = prep
+
+  // ── 2) 单事务写入 ──
+  try {
+    const result = await withTransaction(async (client) => {
+      const ins = await client.query<{ id: string; code: string }>(
+        `INSERT INTO erp.orders (customer_id, title, po_number, currency, total_amount, expected_ship_date, notes, components)
+         VALUES ($1, $2, $3, COALESCE($4, 'USD'), $5, $6, $7, $8::jsonb)
+         RETURNING id, code`,
+        [
+          data.customerId,
+          data.title,
+          data.poNumber ?? null,
+          data.currency ?? null,
+          data.totalAmount ?? null,
+          data.expectedShipDate ?? null,
+          data.notes ?? null,
+          JSON.stringify({ items: itemsWithIds }),
+        ],
+      )
+
+      // 字典 upsert（同事务）
+      const seen = new Set<string>()
+      for (const e of dictEntries) {
+        const k = `${e.groupKey}::${e.value.trim()}`
+        if (seen.has(k)) continue
+        seen.add(k)
+        await client.query(`SELECT erp.dictionary_touch($1, $2, NULL)`, [
+          e.groupKey,
+          e.value.trim(),
+        ])
+      }
+
+      // 商品模板 upsert（同事务）
+      for (const bucket of groupBuckets.values()) {
+        await touchProductTemplateInTx(client, bucket.name, bucket.components)
+      }
+
+      // 记录每个配件的最近一次填写值（用于下次选类型/种类自动带出）
+      // 标准类型用 code；custom 用 custom:<kindLabel>
+      for (const it of itemsWithIds) {
+        await touchAccessoryLastValuesInTx(
+          client,
+          accessoryLastValuesKey(it.type, it.values),
+          it.values,
+        )
+      }
+
+      return ins.rows[0]
+    })
+    return { ok: true, orderId: result.id, orderCode: result.code }
+  } catch (e) {
+    return { ok: false, errors: [redactActionError('createOrder', e)] }
+  }
+}
+
+export type UpdateOrderResult =
+  | { ok: true }
+  | { ok: false; errors: Array<{ path: string[]; message: string }> }
+
+export async function updateOrder(input: UpdateOrderInput): Promise<UpdateOrderResult> {
+  await requireUser()
+  const parsed = UpdateOrderSchema.safeParse(input)
+  if (!parsed.success) {
+    return {
+      ok: false,
+      errors: parsed.error.issues.map((i) => ({
+        path: i.path.map(String),
+        message: i.message,
+      })),
+    }
+  }
+  const data = parsed.data
+
+  const prep = prepareOrderItemsFromInput(data.components)
+  if (!prep.ok) return { ok: false, errors: prep.errors }
+  const { itemsWithIds, dictEntries, groupBuckets } = prep
+
+  const bomById = new Map(itemsWithIds.map((it) => [it.id, bomPiecesForComponentItem(it)]))
+
+  try {
+    await withTransaction(async (client) => {
+      const lock = await client.query<{ id: string }>(
+        `SELECT id FROM erp.orders WHERE id = $1 AND status = 'draft'::erp.order_status FOR UPDATE`,
+        [data.orderId],
+      )
+      if (!lock.rows.length) {
+        throw new Error('订单不存在或不是草稿状态，无法保存修改')
+      }
+
+      const allocRows = await client.query<{ component_id: string; qty: string }>(
+        `SELECT component_id, SUM(allocated_quantity)::text AS qty
+         FROM erp.sub_contract_items WHERE order_id = $1 GROUP BY component_id`,
+        [data.orderId],
+      )
+      for (const row of allocRows.rows) {
+        const need = Number(row.qty)
+        const cap = bomById.get(row.component_id)
+        if (cap === undefined) {
+          throw new Error(
+            `无法保存：配件 ${row.component_id} 仍被子合同引用，请先从相关草稿子合同中移除分配后再调整 BOM`,
+          )
+        }
+        if (need > cap) {
+          throw new Error(
+            `无法保存：配件 ${row.component_id} 的拆单分配量 ${need} 超过新 BOM 上限 ${cap}`,
+          )
+        }
+      }
+
+      await client.query(
+        `UPDATE erp.orders SET
+           customer_id = $2,
+           title = $3,
+           po_number = $4,
+           currency = COALESCE($5, 'USD'),
+           total_amount = $6,
+           expected_ship_date = $7,
+           notes = $8,
+           components = $9::jsonb
+         WHERE id = $1 AND status = 'draft'::erp.order_status`,
+        [
+          data.orderId,
+          data.customerId,
+          data.title,
+          data.poNumber ?? null,
+          data.currency ?? null,
+          data.totalAmount ?? null,
+          data.expectedShipDate ?? null,
+          data.notes ?? null,
+          JSON.stringify({ items: itemsWithIds }),
+        ],
+      )
+
+      const seen = new Set<string>()
+      for (const e of dictEntries) {
+        const k = `${e.groupKey}::${e.value.trim()}`
+        if (seen.has(k)) continue
+        seen.add(k)
+        await client.query(`SELECT erp.dictionary_touch($1, $2, NULL)`, [
+          e.groupKey,
+          e.value.trim(),
+        ])
+      }
+
+      for (const bucket of groupBuckets.values()) {
+        await touchProductTemplateInTx(client, bucket.name, bucket.components)
+      }
+
+      for (const it of itemsWithIds) {
+        await touchAccessoryLastValuesInTx(
+          client,
+          accessoryLastValuesKey(it.type, it.values),
+          it.values,
+        )
+      }
+    })
+    return { ok: true }
+  } catch (e) {
+    return { ok: false, errors: [redactActionError('updateOrder', e)] }
+  }
+}
+
+export type AdvanceOrderStatusResult =
+  | { ok: true }
+  | { ok: false; errors: Array<{ path: string[]; message: string }> }
+
+/** 按状态机推进主订单状态（合法边见 @/lib/order-status-workflow） */
+export async function advanceOrderStatus(input: {
+  orderId: string
+  nextStatus: OrderStatus
+}): Promise<AdvanceOrderStatusResult> {
+  await requireUser()
+  try {
+    await withTransaction(async (client) => {
+      const cur = await client.query<{ status: string }>(
+        `SELECT status::text AS status FROM erp.orders WHERE id = $1 FOR UPDATE`,
+        [input.orderId],
+      )
+      if (!cur.rows.length) throw new Error('订单不存在')
+      const from = cur.rows[0].status as OrderStatus
+      if (!canTransitionOrderStatus(from, input.nextStatus)) {
+        throw new Error(
+          `状态无法从「${ORDER_STATUS_LABELS[from]}」变更为「${ORDER_STATUS_LABELS[input.nextStatus]}」`,
+        )
+      }
+
+      // 业务规则：订单必须拆单后才能「确认/待排产」
+      if (from === 'draft' && input.nextStatus === 'confirmed') {
+        const sc = await client.query<{ cnt: number }>(
+          `SELECT COUNT(*)::int AS cnt FROM erp.sub_contracts WHERE order_id = $1`,
+          [input.orderId],
+        )
+        if ((sc.rows[0]?.cnt ?? 0) <= 0) {
+          throw new Error('订单必须先拆单（至少创建 1 个子合同）后才能确认/待排产')
+        }
+        const unalloc = await client.query<{ cnt: number }>(
+          `SELECT COUNT(*)::int AS cnt
+           FROM erp.v_component_allocation
+           WHERE order_id = $1 AND unallocated_quantity > 0`,
+          [input.orderId],
+        )
+        if ((unalloc.rows[0]?.cnt ?? 0) > 0) {
+          throw new Error('订单存在未分配配件，需先完成拆单分配后才能确认/待排产')
+        }
+      }
+
+      await client.query(
+        `UPDATE erp.orders SET status = $2::erp.order_status, updated_at = now() WHERE id = $1`,
+        [input.orderId, input.nextStatus],
+      )
+    })
+    return { ok: true }
+  } catch (e) {
+    return { ok: false, errors: [redactActionError('advanceOrderStatus', e)] }
+  }
+}
+
+// ─── Reads ────────────────────────────────────────────────────────────────────
+export type OrderListFilter = {
+  statuses?: OrderStatus[]
+  exceptions?: boolean
+  overdue?: boolean
+  subcontractDue3?: boolean
+  subcontractOverdue?: boolean
+  subcontractBehindProgress?: boolean
+  shipmentException?: boolean
+  shipmentDelayed?: boolean
+  partialThenIdle6m?: boolean
+  unshipped?: boolean
+}
+
+export async function listOrders(filter?: OrderListFilter): Promise<OrderSummary[]> {
+  const where: string[] = []
+  const params: unknown[] = []
+  const P = (v: unknown) => {
+    params.push(v)
+    return `$${params.length}`
+  }
+
+  if (filter?.statuses?.length) {
+    where.push(`o.status::text = ANY(${P(filter.statuses)})`)
+  }
+  if (filter?.unshipped) {
+    where.push(`o.shipped_sets < o.total_sets`)
+  }
+  if (filter?.shipmentException) {
+    where.push(
+      `EXISTS (SELECT 1 FROM erp.shipments s WHERE s.order_id = o.id AND s.status::text = 'exception')`,
+    )
+  }
+  if (filter?.shipmentDelayed) {
+    where.push(`EXISTS (SELECT 1 FROM erp.shipments s
+      WHERE s.order_id = o.id
+        AND s.status::text NOT IN ('delivered','cancelled')
+        AND s.estimated_arrival IS NOT NULL
+        AND s.estimated_arrival < current_date)`)
+  }
+  if (filter?.subcontractOverdue) {
+    where.push(`EXISTS (SELECT 1 FROM erp.sub_contracts sc
+      WHERE sc.order_id = o.id
+        AND sc.expected_delivery IS NOT NULL
+        AND sc.expected_delivery < current_date
+        AND sc.status::text NOT IN ('delivered','cancelled'))`)
+  }
+  if (filter?.subcontractBehindProgress) {
+    where.push(`EXISTS (SELECT 1 FROM erp.sub_contracts sc
+      WHERE sc.order_id = o.id
+        AND sc.expected_delivery IS NOT NULL
+        AND (sc.expected_delivery - sc.created_at::date) > 0
+        AND sc.status::text NOT IN ('delivered','cancelled')
+        AND ((current_date - sc.created_at::date)::numeric
+             / NULLIF((sc.expected_delivery - sc.created_at::date)::numeric, 0)) >= 0.7)`)
+  }
+  if (filter?.subcontractDue3) {
+    where.push(`EXISTS (SELECT 1 FROM erp.sub_contracts sc
+      WHERE sc.order_id = o.id
+        AND sc.expected_delivery IS NOT NULL
+        AND sc.expected_delivery >= current_date
+        AND sc.expected_delivery <= current_date + 3
+        AND sc.status::text NOT IN ('delivered','cancelled'))`)
+  }
+  if (filter?.partialThenIdle6m) {
+    where.push(`o.status::text = 'partially_shipped'
+      AND NOT EXISTS (SELECT 1 FROM erp.shipments s
+        WHERE s.order_id = o.id AND s.created_at >= now() - interval '6 months')`)
+  }
+  if (filter?.overdue) {
+    where.push(`EXISTS (SELECT 1 FROM erp.sub_contracts sc
+      WHERE sc.order_id = o.id
+        AND sc.expected_delivery IS NOT NULL
+        AND current_date > sc.expected_delivery)`)
+  }
+  if (filter?.exceptions) {
+    where.push(`(
+      EXISTS (SELECT 1 FROM erp.sub_contracts sc WHERE sc.order_id = o.id
+          AND sc.expected_delivery IS NOT NULL AND sc.expected_delivery < current_date
+          AND sc.status::text NOT IN ('delivered','cancelled'))
+      OR EXISTS (SELECT 1 FROM erp.sub_contracts sc WHERE sc.order_id = o.id
+          AND sc.expected_delivery IS NOT NULL
+          AND (sc.expected_delivery - sc.created_at::date) > 0
+          AND sc.status::text NOT IN ('delivered','cancelled')
+          AND ((current_date - sc.created_at::date)::numeric
+               / NULLIF((sc.expected_delivery - sc.created_at::date)::numeric, 0)) >= 0.7)
+      OR EXISTS (SELECT 1 FROM erp.shipments sh WHERE sh.order_id = o.id AND sh.status::text = 'exception')
+      OR (o.status::text = 'partially_shipped' AND NOT EXISTS (
+          SELECT 1 FROM erp.shipments s WHERE s.order_id = o.id
+            AND s.created_at >= now() - interval '6 months'))
+    )`)
+  }
+
+  const sql = `
+    SELECT id, code, title, status::text, customer_id, customer_code, customer_name,
+           total_quantity, item_count, currency, total_amount, expected_ship_date,
+           sub_contract_count, sub_contracts_delivered,
+           shipment_count, total_shipped_quantity, total_sets, shipped_sets,
+           created_at, updated_at
+    FROM erp.v_order_summary o
+    ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+    ORDER BY created_at DESC
+  `
+
+  const r = await query<{
+    id: string
+    code: string
+    title: string
+    status: OrderStatus
+    customer_id: string
+    customer_code: string
+    customer_name: string
+    total_quantity: number
+    item_count: number
+    currency: string
+    total_amount: string | null
+    expected_ship_date: string | null
+    sub_contract_count: number
+    sub_contracts_delivered: number
+    shipment_count: number
+    total_shipped_quantity: number
+    total_sets: number
+    shipped_sets: number
+    created_at: string
+    updated_at: string
+  }>(sql, params)
+  return r.rows.map(rowToSummary)
+}
+
+export async function getOrder(id: string): Promise<OrderDetail | null> {
+  const head = await query<{
+    id: string
+    code: string
+    title: string
+    status: OrderStatus
+    customer_id: string
+    customer_code: string
+    customer_name: string
+    total_quantity: number
+    item_count: number
+    currency: string
+    total_amount: string | null
+    expected_ship_date: string | null
+    sub_contract_count: number
+    sub_contracts_delivered: number
+    shipment_count: number
+    total_shipped_quantity: number
+    total_sets: number
+    shipped_sets: number
+    created_at: string
+    updated_at: string
+  }>(
+    `SELECT id, code, title, status::text, customer_id, customer_code, customer_name,
+            total_quantity, item_count, currency, total_amount, expected_ship_date,
+            sub_contract_count, sub_contracts_delivered,
+            shipment_count, total_shipped_quantity, total_sets, shipped_sets,
+            created_at, updated_at
+     FROM erp.v_order_summary WHERE id = $1`,
+    [id],
+  )
+  if (!head.rows.length) return null
+
+  const extra = await query<{
+    po_number: string | null
+    notes: string | null
+    components: ComponentsBom
+  }>(`SELECT po_number, notes, components FROM erp.orders WHERE id = $1`, [id])
+
+  const allocs = await query<{
+    component_id: string
+    component_type: string
+    alias: string | null
+    bom_quantity: number
+    allocated_quantity: number
+    shipped_quantity: number
+    unallocated_quantity: number
+    unshipped_quantity: number
+  }>(
+    `SELECT component_id, component_type, alias, bom_quantity, allocated_quantity,
+            shipped_quantity, unallocated_quantity, unshipped_quantity
+     FROM erp.v_component_allocation WHERE order_id = $1`,
+    [id],
+  )
+
+  const subs = await query<{
+    id: string
+    code: string
+    supplier_id: string
+    supplier_name: string
+    status: string
+    amount: string | null
+    currency: string
+    expected_delivery: string | null
+    notes: string | null
+    items: Array<{
+      componentId: string
+      allocatedQuantity: number
+      unitPriceIncTax: string | number | null
+      notes: string | null
+    }>
+    created_at: string
+  }>(
+    `SELECT sc.id, sc.code, sc.supplier_id, sup.name AS supplier_name,
+            sc.status::text, sc.amount, sc.currency, sc.expected_delivery, sc.notes,
+            COALESCE((
+              SELECT json_agg(json_build_object(
+                'componentId', sci.component_id,
+                'allocatedQuantity', sci.allocated_quantity,
+                'unitPriceIncTax', sci.unit_price_inc_tax,
+                'notes', sci.notes
+              ) ORDER BY sci.created_at)
+              FROM erp.sub_contract_items sci WHERE sci.sub_contract_id = sc.id
+            ), '[]'::json) AS items,
+            sc.created_at
+     FROM erp.sub_contracts sc
+     JOIN erp.suppliers sup ON sup.id = sc.supplier_id
+     WHERE sc.order_id = $1
+     ORDER BY sc.created_at`,
+    [id],
+  )
+
+  const ships = await query<{
+    id: string
+    code: string
+    batch_no: number
+    status: string
+    carrier: string | null
+    tracking_no: string | null
+    ship_date: string | null
+    ship_address: Record<string, unknown>
+    items: Array<{ componentId: string; quantity: number; notes: string | null }>
+    created_at: string
+  }>(
+    `SELECT s.id, s.code, s.batch_no, s.status::text, s.carrier, s.tracking_no,
+            s.ship_date, s.ship_address,
+            COALESCE((
+              SELECT json_agg(json_build_object(
+                'componentId', si.component_id,
+                'quantity', si.quantity,
+                'notes', si.notes
+              ) ORDER BY si.created_at)
+              FROM erp.shipment_items si WHERE si.shipment_id = s.id
+            ), '[]'::json) AS items,
+            s.created_at
+     FROM erp.shipments s WHERE s.order_id = $1
+     ORDER BY s.batch_no`,
+    [id],
+  )
+
+  const bom = extra.rows[0]?.components ?? { items: [] }
+  const sortedItems = sortBomItemsWithinProducts(Array.isArray(bom.items) ? bom.items : [])
+  const itemOrder = new Map(sortedItems.map((it, i) => [it.id, i]))
+
+  const allocations = allocs.rows
+    .map((row) => ({
+      componentId: row.component_id,
+      componentType: row.component_type,
+      alias: row.alias,
+      bomQuantity: row.bom_quantity,
+      allocatedQuantity: row.allocated_quantity,
+      shippedQuantity: row.shipped_quantity,
+      unallocatedQuantity: row.unallocated_quantity,
+      unshippedQuantity: row.unshipped_quantity,
+    }))
+    .sort((a, b) => {
+      const ia = itemOrder.get(a.componentId) ?? Number.MAX_SAFE_INTEGER
+      const ib = itemOrder.get(b.componentId) ?? Number.MAX_SAFE_INTEGER
+      return ia - ib
+    })
+
+  return {
+    ...rowToSummary(head.rows[0]),
+    poNumber: extra.rows[0]?.po_number ?? null,
+    notes: extra.rows[0]?.notes ?? null,
+    components: { ...bom, items: sortedItems },
+    allocations,
+    subContracts: subs.rows.map((row) => ({
+      id: row.id,
+      code: row.code,
+      supplierId: row.supplier_id,
+      supplierName: row.supplier_name,
+      status: row.status,
+      amount: row.amount === null ? null : Number(row.amount),
+      currency: row.currency,
+      expectedDelivery: row.expected_delivery,
+      notes: row.notes,
+      items: row.items.map((it) => ({
+        componentId: it.componentId,
+        allocatedQuantity: it.allocatedQuantity,
+        unitPriceIncTax:
+          it.unitPriceIncTax === null || it.unitPriceIncTax === undefined
+            ? null
+            : typeof it.unitPriceIncTax === 'number'
+              ? it.unitPriceIncTax
+              : Number(it.unitPriceIncTax),
+        notes: it.notes,
+      })),
+      createdAt: row.created_at,
+    })),
+    shipments: ships.rows.map((row) => ({
+      id: row.id,
+      code: row.code,
+      batchNo: row.batch_no,
+      status: row.status,
+      carrier: row.carrier,
+      trackingNo: row.tracking_no,
+      shipDate: row.ship_date,
+      shipAddress: row.ship_address ?? {},
+      items: row.items,
+      createdAt: row.created_at,
+    })),
+  }
+}
+
+function rowToSummary(row: {
+  id: string
+  code: string
+  title: string
+  status: OrderStatus
+  customer_id: string
+  customer_code: string
+  customer_name: string
+  total_quantity: number
+  total_sets: number
+  item_count: number
+  currency: string
+  total_amount: string | null
+  expected_ship_date: string | null
+  sub_contract_count: number
+  sub_contracts_delivered: number
+  shipment_count: number
+  total_shipped_quantity: number
+  shipped_sets: number
+  created_at: string
+  updated_at: string
+}): OrderSummary {
+  return {
+    id: row.id,
+    code: row.code,
+    title: row.title,
+    status: row.status,
+    customerId: row.customer_id,
+    customerCode: row.customer_code,
+    customerName: row.customer_name,
+    totalQuantity: row.total_quantity,
+    totalSets: row.total_sets,
+    itemCount: row.item_count,
+    currency: row.currency,
+    totalAmount: row.total_amount === null ? null : Number(row.total_amount),
+    expectedShipDate: row.expected_ship_date,
+    subContractCount: row.sub_contract_count,
+    subContractsDelivered: row.sub_contracts_delivered,
+    shipmentCount: row.shipment_count,
+    totalShippedQuantity: row.total_shipped_quantity,
+    shippedSets: row.shipped_sets,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}

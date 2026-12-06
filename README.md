@@ -1,0 +1,114 @@
+# 桌游 ERP（boardgame-erp）
+
+Next.js 16 + PostgreSQL：订单、BOM、拆单、分批发货。
+
+## 本地开发
+
+1. 复制环境变量：`cp .env.example .env.local`，填写 `DATABASE_URL`、`SESSION_SECRET`（≥32 字符）、`INITIAL_ADMIN_PASSWORD`（用于 `db:seed` 创建管理员 `fjt`）。
+2. 安装依赖：`pnpm install`
+3. 数据库：`pnpm db:migrate` → `pnpm db:seed`（种子含字典演示数据 + 初始管理员）
+4. 启动：`pnpm dev`
+
+- 单元测试（Vitest，无 DB）：`pnpm test`
+- 健康检查：`GET /api/health`（200 = 进程 + DB 正常）
+
+## 生产部署（局域网 / 内网）
+
+### 环境变量（必填）
+
+| 变量 | 说明 |
+|------|------|
+| `DATABASE_URL` | PostgreSQL 连接串；**公网前**请加 `?sslmode=require` |
+| `SESSION_SECRET` | `openssl rand -hex 32`，≥32 字符 |
+| `INITIAL_ADMIN_PASSWORD` | 仅在执行 `pnpm db:seed` 时需要，写入用户 `fjt` / `admin` |
+
+可选：
+
+- `ALLOW_PUBLIC_REGISTER=0` — 关闭 `/register`（公网推荐）
+- `ENABLE_HSTS=1` — 已上 HTTPS 时开启 HSTS（见 `next.config.ts`）
+- `LOG_LEVEL` — 默认生产 `info`
+
+**不要把** `.env.local` 或 `erp.env` 打进 Docker 镜像；在宿主机用 `EnvironmentFile` 或 `docker --env-file` 注入。
+
+### 数据库迁移与种子
+
+```bash
+pnpm db:migrate
+pnpm db:seed   # 需要 INITIAL_ADMIN_PASSWORD；会 upsert 管理员 fjt
+```
+
+**禁止**在生产环境执行带 `--reset` 的迁移（`NODE_ENV=production` 时脚本会拒绝 `DROP SCHEMA`）。
+
+### 方式 A：systemd + standalone
+
+**首次部署 / 后续更新都用同一个脚本**（幂等）：
+
+1. PG_HOST 上准备业务账号（一次性）：
+
+   ```bash
+   sudo -u postgres psql \
+     -v erp_password="'CHANGE_ME_STRONG'" \
+     -v db=postgres \
+     -f deploy/pg-setup.sql
+   # 然后把 deploy/pg-hba.example.snippet 追加到 pg_hba.conf 并 reload PG
+   ```
+
+2. APP_HOST 上拉到这份代码后跑：
+
+   ```bash
+   sudo DB_HOST=192.168.50.100 DB_PORT=5433 \
+        DB_USER=erp_app DB_NAME=postgres \
+        deploy/install-app-host.sh
+   ```
+
+   脚本会：建系统用户 `erp` → 装 Node 22 / pnpm → rsync 到 `/opt/erp` → `pnpm install && pnpm build` → 首次生成 `/etc/erp.env`（mode 600，自动随机 `SESSION_SECRET` 与 `INITIAL_ADMIN_PASSWORD`，并把管理员密码打印一次）→ `db:migrate`（首次还会 `db:seed`）→ 安装 / 重启 `erp.service`。
+
+3. 同 LAN 内验收：
+
+   ```bash
+   deploy/smoke-test.sh APP_HOST:3000
+   ```
+
+   通过则 `/api/health`、未登录 302/401、安全响应头都正常。
+
+如需手动操作（脚本拒绝执行某一步时），可参考 [`deploy/erp.service`](deploy/erp.service) 自己装 systemd unit、自己写 `/etc/erp.env`。进程监听 `PORT`（默认 3000），`HOSTNAME=0.0.0.0`。
+
+### 方式 B：Docker
+
+```bash
+# 准备 erp.env（同 systemd）
+docker build -t boardgame-erp --build-arg SESSION_SECRET="$(grep SESSION_SECRET erp.env | cut -d= -f2-)" .
+docker run --env-file erp.env -p 3000:3000 boardgame-erp
+```
+
+或使用根目录 [`docker-compose.yml`](docker-compose.yml)（先对库执行迁移/种子）。
+
+### 备份示例
+
+在 PG_HOST 上一行装好每日备份 + cron：
+
+```bash
+sudo DB_USER=erp_app DB_NAME=postgres deploy/install-pg-backup.sh
+```
+
+脚本会把 [`deploy/pg-backup.example.sh`](deploy/pg-backup.example.sh) 装到 `/usr/local/bin/erp-backup`，写 `/etc/erp-backup.env`（mode 600）和 `/etc/cron.d/erp-backup`（每天 02:00），输出到 `/var/backups/erp-pg/`，保留 7 天（改 `RETAIN_DAYS`）。务必另起一台机器跑一次 `pg_restore` 演练。
+
+---
+
+## 公网前清单（P2）
+
+以下建议在对外开放前完成：
+
+1. **RBAC / 多租户**：`erp.users.role` 已存在；按需为业务表加 `tenant_id`，在 Server Action 内按角色/租户过滤。可使用 [`requireAdmin`](src/server/auth.ts) 保护管理类接口。
+2. **注册与限流**：已支持 `ALLOW_PUBLIC_REGISTER=0`；对登录、导出等接口在 nginx 或网关做 `limit_req`，`/api/*` 视情况加 CSRF 或仅允许同源。
+3. **HTTPS + HSTS**：nginx / Caddy + Let’s Encrypt，设置 `ENABLE_HSTS=1`。
+4. **审计**：新增 `erp.audit_log` 表，记录关键写操作。
+5. **CI**：已提供 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)（lint、typecheck、`pnpm test`、build）。数据库集成测试仍用 `pnpm test:*` 在预发布环境执行。
+
+## 技术栈
+
+- Next.js 16（App Router）、React 19、Tailwind 4、Zod、PostgreSQL（`pg`）、会话 cookie（`jose` + bcrypt）。
+
+## 许可
+
+Private（`package.json`）。

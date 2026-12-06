@@ -1,0 +1,195 @@
+'use client'
+
+import Link from 'next/link'
+import { useRouter, useSearchParams } from 'next/navigation'
+import { useMemo, useState, useTransition } from 'react'
+import { Search } from 'lucide-react'
+
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
+import type { Customer } from '@/server/customers'
+import type { PaperOrder } from '@/server/paper-orders'
+
+export function PaperOrdersClient({
+  orders,
+  customers,
+  initialQ,
+  initialField,
+  initialCustomerId,
+}: {
+  orders: PaperOrder[]
+  customers: Customer[]
+  initialQ?: string
+  initialField?: 'code' | 'plate_name' | 'order_date'
+  initialCustomerId?: string
+}) {
+  const router = useRouter()
+  const searchParams = useSearchParams()
+  const [pending, startTransition] = useTransition()
+  const [q, setQ] = useState(initialQ ?? '')
+  const [field, setField] = useState<'code' | 'plate_name' | 'order_date'>(
+    initialField ?? 'code',
+  )
+  const [customerId, setCustomerId] = useState(initialCustomerId ?? 'all')
+
+  const unmatchedCount = useMemo(
+    () => orders.filter((o) => !o.customerId).length,
+    [orders],
+  )
+
+  function applySearch() {
+    const params = new URLSearchParams(searchParams.toString())
+    if (q.trim()) {
+      params.set('q', q.trim())
+      params.set('field', field)
+    } else {
+      params.delete('q')
+      params.delete('field')
+    }
+    if (customerId && customerId !== 'all') params.set('customerId', customerId)
+    else params.delete('customerId')
+    startTransition(() => {
+      router.push(`/paper-orders?${params.toString()}`)
+    })
+  }
+
+  return (
+    <Card>
+      <CardHeader className="space-y-4">
+        <CardTitle className="text-base">
+          工单列表
+          <span className="ml-2 text-sm font-normal text-muted-foreground">
+            {orders.length} 条
+            {unmatchedCount > 0 && (
+              <Badge variant="outline" className="ml-2">
+                {unmatchedCount} 未关联客户
+              </Badge>
+            )}
+          </span>
+        </CardTitle>
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="space-y-1">
+            <Label className="text-xs">查询方式</Label>
+            <Select value={field} onValueChange={(v) => setField(v as typeof field)}>
+              <SelectTrigger className="w-32 h-8">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="code">编号</SelectItem>
+                <SelectItem value="plate_name">版号</SelectItem>
+                <SelectItem value="order_date">制单日期</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1 flex-1 min-w-[200px]">
+            <Label className="text-xs">关键词</Label>
+            <div className="relative">
+              <Search className="absolute left-2 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground" />
+              <Input
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && applySearch()}
+                placeholder={field === 'order_date' ? 'YYYY-MM-DD' : '搜索…'}
+                className="pl-7 h-8"
+              />
+            </div>
+          </div>
+          <div className="space-y-1">
+            <Label className="text-xs">客户</Label>
+            <Select value={customerId} onValueChange={setCustomerId}>
+              <SelectTrigger className="w-44 h-8">
+                <SelectValue placeholder="全部客户" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">全部客户</SelectItem>
+                {customers.map((c) => (
+                  <SelectItem key={c.id} value={c.id}>
+                    {c.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <Button size="sm" onClick={applySearch} disabled={pending}>
+            查询
+          </Button>
+        </div>
+      </CardHeader>
+      <CardContent>
+        {orders.length === 0 ? (
+          <div className="border border-dashed rounded-md py-16 text-center text-sm text-muted-foreground">
+            暂无工单，<Link href="/paper-orders/new" className="underline">新建工单</Link>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>编号</TableHead>
+                  <TableHead>版号</TableHead>
+                  <TableHead>客户</TableHead>
+                  <TableHead>纸张</TableHead>
+                  <TableHead>备纸尺寸</TableHead>
+                  <TableHead>裁切尺寸</TableHead>
+                  <TableHead>印刷数量</TableHead>
+                  <TableHead>交货期</TableHead>
+                  <TableHead>制单日期</TableHead>
+                  <TableHead>表面处理</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {orders.map((o) => (
+                  <TableRow
+                    key={o.id}
+                    className="cursor-pointer hover:bg-muted/50"
+                    onClick={() => router.push(`/paper-orders/${o.id}`)}
+                  >
+                    <TableCell className="font-mono text-xs">{o.code}</TableCell>
+                    <TableCell className="max-w-[140px] truncate" title={o.plateName ?? ''}>
+                      {o.plateName ?? '—'}
+                    </TableCell>
+                    <TableCell>
+                      {o.customerName ? (
+                        o.customerName
+                      ) : (
+                        <span className="text-muted-foreground text-xs">未匹配</span>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-xs">
+                      {o.paperName}
+                      {o.paperWeightGsm ? ` ${o.paperWeightGsm}g` : ''}
+                    </TableCell>
+                    <TableCell className="text-xs whitespace-nowrap">{o.sheetSize ?? '—'}</TableCell>
+                    <TableCell className="text-xs whitespace-nowrap">{o.cutSize ?? '—'}</TableCell>
+                    <TableCell className="text-xs">{o.printQuantity ?? '—'}</TableCell>
+                    <TableCell className="text-xs">{o.deliveryDate ?? '—'}</TableCell>
+                    <TableCell className="text-xs">{o.orderDate ?? '—'}</TableCell>
+                    <TableCell className="text-xs">{o.surfaceTreatment ?? '—'}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
+}

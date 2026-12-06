@@ -1,0 +1,207 @@
+'use server'
+
+import { z } from 'zod'
+
+import { ORDER_STATUSES_ALLOW_SUBCONTRACT, type OrderStatus } from '@/lib/order-status-workflow'
+import { withTransaction } from '@/lib/db'
+import { redactActionError } from '@/lib/server-errors'
+import { requireUser } from './auth'
+
+const SubContractItemSchema = z.object({
+  componentId: z.string().min(1),
+  allocatedQuantity: z.number().int().positive(),
+  /** 含税单价（每套）；未填时导出由合同总金额按套数分摊 */
+  unitPriceIncTax: z.number().nonnegative().optional().nullable(),
+  notes: z.string().trim().max(500).optional().nullable(),
+})
+
+const NewSubContractSchema = z.object({
+  orderId: z.string().uuid(),
+  supplierId: z.string().uuid(),
+  amount: z.number().nonnegative().optional().nullable(),
+  currency: z.string().trim().length(3).optional(),
+  expectedDelivery: z.string().optional().nullable(),
+  notes: z.string().trim().max(2000).optional().nullable(),
+  items: z.array(SubContractItemSchema).min(1, '至少分配一个配件'),
+})
+
+export type NewSubContractInput = z.input<typeof NewSubContractSchema>
+
+const UpdateSubContractSchema = NewSubContractSchema.extend({
+  subContractId: z.string().uuid(),
+})
+
+export type UpdateSubContractInput = z.input<typeof UpdateSubContractSchema>
+
+export type CreateSubContractResult =
+  | { ok: true; subContractId: string; subContractCode: string }
+  | { ok: false; errors: Array<{ path: string[]; message: string }> }
+
+export type UpdateSubContractResult =
+  | { ok: true }
+  | { ok: false; errors: Array<{ path: string[]; message: string }> }
+
+export async function createSubContract(
+  input: NewSubContractInput,
+): Promise<CreateSubContractResult> {
+  await requireUser()
+  const parsed = NewSubContractSchema.safeParse(input)
+  if (!parsed.success) {
+    return {
+      ok: false,
+      errors: parsed.error.issues.map((i) => ({
+        path: i.path.map(String),
+        message: i.message,
+      })),
+    }
+  }
+  const data = parsed.data
+
+  // 客户端层简单去重 component_id
+  const seen = new Set<string>()
+  for (const it of data.items) {
+    if (seen.has(it.componentId)) {
+      return {
+        ok: false,
+        errors: [{ path: ['items'], message: `配件重复分配: ${it.componentId}` }],
+      }
+    }
+    seen.add(it.componentId)
+  }
+
+  try {
+    const result = await withTransaction(async (client) => {
+      const ord = await client.query<{ status: string }>(
+        `SELECT status::text AS status FROM erp.orders WHERE id = $1 FOR UPDATE`,
+        [data.orderId],
+      )
+      if (!ord.rows.length) throw new Error('订单不存在')
+      const st = ord.rows[0].status as OrderStatus
+      if (!ORDER_STATUSES_ALLOW_SUBCONTRACT.has(st)) {
+        throw new Error('当前订单状态不允许新建拆单，请在「入库 / 发货」之前完成外协分配')
+      }
+
+      const ins = await client.query<{ id: string; code: string }>(
+        `INSERT INTO erp.sub_contracts (order_id, supplier_id, amount, currency, expected_delivery, notes)
+         VALUES ($1, $2, $3, COALESCE($4, 'USD'), $5, $6)
+         RETURNING id, code`,
+        [
+          data.orderId,
+          data.supplierId,
+          data.amount ?? null,
+          data.currency ?? null,
+          data.expectedDelivery ?? null,
+          data.notes ?? null,
+        ],
+      )
+      const sub = ins.rows[0]
+
+      for (const it of data.items) {
+        // trigger 会校验"累计分配 ≤ BOM 总量"
+        await client.query(
+          `INSERT INTO erp.sub_contract_items
+             (sub_contract_id, order_id, component_id, allocated_quantity, unit_price_inc_tax, notes)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [
+            sub.id,
+            data.orderId,
+            it.componentId,
+            it.allocatedQuantity,
+            it.unitPriceIncTax ?? null,
+            it.notes ?? null,
+          ],
+        )
+      }
+
+      return sub
+    })
+    return { ok: true, subContractId: result.id, subContractCode: result.code }
+  } catch (e) {
+    return { ok: false, errors: [redactActionError('createSubContract', e)] }
+  }
+}
+
+export async function updateSubContractDraft(input: UpdateSubContractInput): Promise<UpdateSubContractResult> {
+  await requireUser()
+  const parsed = UpdateSubContractSchema.safeParse(input)
+  if (!parsed.success) {
+    return {
+      ok: false,
+      errors: parsed.error.issues.map((i) => ({
+        path: i.path.map(String),
+        message: i.message,
+      })),
+    }
+  }
+  const data = parsed.data
+
+  const seen = new Set<string>()
+  for (const it of data.items) {
+    if (seen.has(it.componentId)) {
+      return {
+        ok: false,
+        errors: [{ path: ['items'], message: `配件重复分配: ${it.componentId}` }],
+      }
+    }
+    seen.add(it.componentId)
+  }
+
+  try {
+    await withTransaction(async (client) => {
+      const cur = await client.query<{ order_id: string; status: string }>(
+        `SELECT order_id, status::text AS status FROM erp.sub_contracts WHERE id = $1 FOR UPDATE`,
+        [data.subContractId],
+      )
+      if (!cur.rows.length) throw new Error('子合同不存在')
+      if (cur.rows[0].status !== 'draft') {
+        throw new Error('仅草稿状态的子合同允许修改')
+      }
+      const orderId = cur.rows[0].order_id
+      if (orderId !== data.orderId) {
+        throw new Error('订单与子合同不匹配')
+      }
+
+      await client.query(
+        `DELETE FROM erp.sub_contract_items WHERE sub_contract_id = $1`,
+        [data.subContractId],
+      )
+
+      await client.query(
+        `UPDATE erp.sub_contracts SET
+           supplier_id = $2,
+           amount = $3,
+           currency = COALESCE($4, 'USD'),
+           expected_delivery = $5,
+           notes = $6
+         WHERE id = $1`,
+        [
+          data.subContractId,
+          data.supplierId,
+          data.amount ?? null,
+          data.currency ?? null,
+          data.expectedDelivery ?? null,
+          data.notes ?? null,
+        ],
+      )
+
+      for (const it of data.items) {
+        await client.query(
+          `INSERT INTO erp.sub_contract_items
+             (sub_contract_id, order_id, component_id, allocated_quantity, unit_price_inc_tax, notes)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [
+            data.subContractId,
+            data.orderId,
+            it.componentId,
+            it.allocatedQuantity,
+            it.unitPriceIncTax ?? null,
+            it.notes ?? null,
+          ],
+        )
+      }
+    })
+    return { ok: true }
+  } catch (e) {
+    return { ok: false, errors: [redactActionError('updateSubContractDraft', e)] }
+  }
+}

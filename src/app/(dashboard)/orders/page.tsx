@@ -1,0 +1,187 @@
+import Link from 'next/link'
+import { Plus } from 'lucide-react'
+
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
+import { ORDER_STATUS_LABELS, orderStatusBadgeVariant, type OrderStatus } from '@/lib/order-status-workflow'
+import { listOrders, type OrderListFilter } from '@/server/orders'
+
+export const dynamic = 'force-dynamic'
+
+export default async function OrdersListPage(props: {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>
+}) {
+  const sp = (await props.searchParams) ?? {}
+  const get = (k: string) =>
+    Array.isArray(sp[k]) ? (sp[k] as string[])[0] : (sp[k] as string | undefined)
+  const isOn = (k: string) => get(k) === '1'
+  const statuses = (get('status') ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean) as OrderStatus[]
+
+  const filter: OrderListFilter = {
+    statuses: statuses.length ? statuses : undefined,
+    exceptions: isOn('exceptions'),
+    overdue: isOn('overdue'),
+    subcontractDue3: isOn('subcontractDue3'),
+    subcontractOverdue: isOn('subcontractOverdue'),
+    subcontractBehindProgress: isOn('subcontractBehindProgress'),
+    shipmentException: isOn('shipmentException'),
+    shipmentDelayed: isOn('shipmentDelayed'),
+    partialThenIdle6m: isOn('partialThenIdle6m'),
+    unshipped: isOn('unshipped'),
+  }
+  const hasFilter =
+    !!filter.statuses ||
+    !!filter.exceptions ||
+    !!filter.overdue ||
+    !!filter.subcontractDue3 ||
+    !!filter.subcontractOverdue ||
+    !!filter.subcontractBehindProgress ||
+    !!filter.shipmentException ||
+    !!filter.shipmentDelayed ||
+    !!filter.partialThenIdle6m ||
+    !!filter.unshipped
+
+  const orders = await listOrders(filter)
+
+  const activeFilters: string[] = []
+  if (statuses.length) {
+    activeFilters.push(
+      '状态=' + statuses.map((s) => ORDER_STATUS_LABELS[s] ?? s).join(' / '),
+    )
+  }
+  if (filter.exceptions) activeFilters.push('异常处理')
+  if (filter.overdue) activeFilters.push('交期逾期')
+  if (filter.subcontractDue3) activeFilters.push('拆单交期 D-3')
+  if (filter.subcontractOverdue) activeFilters.push('拆单逾期')
+  if (filter.subcontractBehindProgress) activeFilters.push('拆单进度滞后')
+  if (filter.shipmentException) activeFilters.push('物流异常')
+  if (filter.shipmentDelayed) activeFilters.push('物流延误')
+  if (filter.partialThenIdle6m) activeFilters.push('部分发货后半年无新批次')
+  if (filter.unshipped) activeFilters.push('未发完')
+
+  return (
+    <main className="mx-auto w-full max-w-6xl px-4 py-6 md:px-8 space-y-6">
+      <div className="flex items-center justify-between gap-4">
+        <div className="min-w-0">
+          <h1 className="text-2xl font-semibold tracking-tight">订单列表</h1>
+          <p className="text-sm text-muted-foreground">
+            {orders.length} 个订单
+            {activeFilters.length > 0 && (
+              <>
+                <span className="mx-1">·</span>
+                <span>已过滤：{activeFilters.join('、')}</span>
+                <span className="mx-1">·</span>
+                <Link href="/orders" className="underline hover:no-underline">
+                  清除筛选
+                </Link>
+              </>
+            )}
+            {hasFilter && activeFilters.length === 0 && (
+              <>
+                <span className="mx-1">·</span>
+                <Link href="/orders" className="underline hover:no-underline">
+                  清除筛选
+                </Link>
+              </>
+            )}
+          </p>
+        </div>
+        <Button asChild>
+          <Link href="/orders/new">
+            <Plus className="size-4" /> 新建订单
+          </Link>
+        </Button>
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">全部订单</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {orders.length === 0 ? (
+            <div className="border border-dashed rounded-md py-16 text-center text-sm text-muted-foreground">
+              暂无订单。点击 “新建订单” 创建第一个订单。
+            </div>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>订单号</TableHead>
+                  <TableHead>标题</TableHead>
+                  <TableHead>客户</TableHead>
+                  <TableHead>状态</TableHead>
+                  <TableHead className="text-right">配件</TableHead>
+                  <TableHead className="text-right">套数</TableHead>
+                  <TableHead className="text-right">拆单</TableHead>
+                  <TableHead className="text-right">发货（套）</TableHead>
+                  <TableHead className="text-right">金额</TableHead>
+                  <TableHead>预计出货</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {orders.map((o) => {
+                  const st = o.status as OrderStatus
+                  return (
+                    <TableRow key={o.id} className="cursor-pointer">
+                      <TableCell className="font-mono text-xs">
+                        <Link href={`/orders/${o.id}`} className="hover:underline">
+                          {o.code}
+                        </Link>
+                      </TableCell>
+                      <TableCell className="max-w-[260px] truncate">
+                        <Link href={`/orders/${o.id}`} className="hover:underline">
+                          {o.title}
+                        </Link>
+                      </TableCell>
+                      <TableCell>
+                        <span className="text-muted-foreground font-mono text-xs mr-1">{o.customerCode}</span>
+                        {o.customerName}
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant={orderStatusBadgeVariant(st)}>{ORDER_STATUS_LABELS[st]}</Badge>
+                      </TableCell>
+                      <TableCell className="text-right">{o.itemCount}</TableCell>
+                      <TableCell className="text-right">{o.totalSets.toLocaleString()} 套</TableCell>
+                      <TableCell className="text-right">
+                        {o.subContractCount > 0 ? `${o.subContractsDelivered}/${o.subContractCount}` : '—'}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        {o.shippedSets > 0 || o.shipmentCount > 0
+                          ? `${o.shippedSets.toLocaleString()}/${o.totalSets.toLocaleString()} 套 (${o.shipmentCount} 批)`
+                          : '—'}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        {o.totalAmount !== null ? (
+                          <span>
+                            {o.currency} {o.totalAmount.toLocaleString()}
+                          </span>
+                        ) : (
+                          '—'
+                        )}
+                      </TableCell>
+                      <TableCell className="text-muted-foreground">
+                        {o.expectedShipDate ?? '—'}
+                      </TableCell>
+                    </TableRow>
+                  )
+                })}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+    </main>
+  )
+}

@@ -1,0 +1,65 @@
+import Link from 'next/link'
+import { Plus, Settings2 } from 'lucide-react'
+
+import { Button } from '@/components/ui/button'
+import { listCustomers } from '@/server/customers'
+import { listPaperOrders } from '@/server/paper-orders'
+
+import { PaperOrdersClient } from './PaperOrdersClient'
+
+export const dynamic = 'force-dynamic'
+
+export default async function PaperOrdersPage(props: {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>
+}) {
+  const sp = (await props.searchParams) ?? {}
+  const get = (k: string) =>
+    Array.isArray(sp[k]) ? (sp[k] as string[])[0] : (sp[k] as string | undefined)
+
+  const field = get('field') as 'code' | 'plate_name' | 'order_date' | undefined
+  const q = get('q')
+  const customerId = get('customerId')
+
+  const orders = await listPaperOrders({
+    q: q || undefined,
+    field: field && q ? field : undefined,
+    customerId: customerId || undefined,
+  })
+  const customers = await listCustomers()
+
+  return (
+    <main className="mx-auto w-full max-w-7xl px-4 py-6 md:px-8 space-y-6">
+      <PageHeader />
+      <PaperOrdersClient
+        orders={orders}
+        customers={customers}
+        initialQ={q}
+        initialField={field}
+        initialCustomerId={customerId}
+      />
+    </main>
+  )
+}
+
+function PageHeader() {
+  return (
+    <div className="flex items-center justify-between gap-4">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight">订纸工单</h1>
+        <p className="text-sm text-muted-foreground">订纸与印刷生产工单</p>
+      </div>
+      <div className="flex items-center gap-2">
+        <Button variant="outline" size="sm" asChild>
+          <Link href="/paper-orders/rules">
+            <Settings2 className="size-4" /> 版号规则
+          </Link>
+        </Button>
+        <Button size="sm" asChild>
+          <Link href="/paper-orders/new">
+            <Plus className="size-4" /> 新建工单
+          </Link>
+        </Button>
+      </div>
+    </div>
+  )
+}

@@ -1,0 +1,32 @@
+# systemd unit — 复制到 /etc/systemd/system/erp.service 后：
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now erp
+#
+# 准备：
+#   1) 系统用户 erp，家目录 /opt/erp
+#   2) 在 /opt/erp 执行 pnpm install && pnpm build（生成 .next/standalone）
+#   3) /etc/erp.env 含 DATABASE_URL、SESSION_SECRET 等（chmod 600）
+
+[Unit]
+Description=Boardgame ERP (Next.js standalone)
+After=network.target postgresql.service
+Wants=network.target
+
+[Service]
+Type=simple
+User=erp
+Group=erp
+WorkingDirectory=/opt/erp
+Environment=NODE_ENV=production
+Environment=HOSTNAME=0.0.0.0
+Environment=PORT=3000
+EnvironmentFile=-/etc/erp.env
+ExecStart=/usr/bin/node .next/standalone/server.js
+Restart=on-failure
+RestartSec=5
+
+# 探活（可选）：配合 nginx / 监控 GET http://127.0.0.1:3000/api/health
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

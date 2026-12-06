@@ -1,0 +1,471 @@
+import { notFound } from 'next/navigation'
+import Link from 'next/link'
+
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
+import { AccessorySpecsInline } from '@/components/spec/AccessorySpecsInline'
+import {
+  ORDER_STATUS_LABELS,
+  orderStatusBadgeVariant,
+  type OrderStatus,
+} from '@/lib/order-status-workflow'
+import { getOrder } from '@/server/orders'
+import { listSuppliers } from '@/server/suppliers'
+
+import { OrderActions, type ComponentRef } from './OrderActions'
+import { OrderStatusPanel } from './OrderStatusPanel'
+import { ShipmentInvoiceActions } from './ShipmentInvoiceActions'
+import { SubContractRowActions } from './SubContractRowActions'
+
+export const dynamic = 'force-dynamic'
+
+export default async function OrderDetailPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params
+  const [order, suppliers] = await Promise.all([getOrder(id), listSuppliers()])
+  if (!order) notFound()
+
+  const componentRefs: Record<string, ComponentRef> = {}
+  for (const it of order.components.items) {
+    const perSetQty =
+      typeof it.values?.quantity === 'number'
+        ? (it.values.quantity as number)
+        : typeof it.quantity === 'number'
+          ? it.quantity
+          : null
+    componentRefs[it.id] = {
+      type: it.type,
+      alias: it.alias ?? (typeof it.values?.alias === 'string' ? (it.values.alias as string) : null),
+      sku: typeof it.values?.sku === 'string' ? it.values.sku : null,
+      productGroup: it.productGroup ?? null,
+      productName: it.productName ?? null,
+      perSetQty: Number.isFinite(perSetQty) ? perSetQty : null,
+      productSets: typeof it.productSets === 'number' ? it.productSets : null,
+    }
+  }
+
+  // 按商品 group 聚合 allocations，给详情页"分配/发货明细"按商品分组展示
+  type ProductGroup = {
+    key: string
+    name: string | null
+    isSolo: boolean
+    items: typeof order.allocations
+  }
+  const groupMap = new Map<string, ProductGroup>()
+  for (const a of order.allocations) {
+    const ref = componentRefs[a.componentId]
+    const g = ref?.productGroup ?? null
+    const key = g ?? `__solo__:${a.componentId}`
+    let bucket = groupMap.get(key)
+    if (!bucket) {
+      bucket = {
+        key,
+        name: ref?.productName ?? null,
+        isSolo: !g,
+        items: [],
+      }
+      groupMap.set(key, bucket)
+    }
+    bucket.items.push(a)
+  }
+  const productGroups = Array.from(groupMap.values())
+
+  return (
+    <main className="mx-auto w-full max-w-6xl px-4 py-6 md:px-8 space-y-6">
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <p className="text-xs text-muted-foreground mb-1">
+            <Link href="/orders" className="hover:text-foreground hover:underline">
+              订单
+            </Link>
+            <span className="mx-1.5 text-border">/</span>
+            <span className="font-mono">{order.code}</span>
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-2xl font-semibold tracking-tight">{order.title}</h1>
+            <Badge variant={orderStatusBadgeVariant(order.status as OrderStatus)}>
+              {ORDER_STATUS_LABELS[order.status as OrderStatus]}
+            </Badge>
+          </div>
+          <p className="text-sm text-muted-foreground mt-1">
+            <span className="font-mono text-xs">{order.customerCode}</span>
+            <span className="mx-1">·</span>
+            {order.customerName}
+            {order.poNumber && (
+              <>
+                <span className="mx-2">·</span>
+                PO: {order.poNumber}
+              </>
+            )}
+            {order.expectedShipDate && (
+              <>
+                <span className="mx-2">·</span>
+                预计出货 {order.expectedShipDate}
+              </>
+            )}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {order.status === 'draft' && (
+            <Button variant="outline" size="sm" asChild>
+              <Link href={`/orders/${order.id}/edit`}>编辑订单</Link>
+            </Button>
+          )}
+          <OrderActions
+            orderId={order.id}
+            orderStatus={order.status as OrderStatus}
+            allocations={order.allocations}
+            componentRefs={componentRefs}
+            suppliers={suppliers}
+          />
+        </div>
+      </div>
+
+      <SummaryCards order={order} />
+
+      <OrderStatusPanel orderId={order.id} status={order.status as OrderStatus} />
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">配件规格明细</CardTitle>
+          <CardDescription>按业务规格展示（含扩展属性与图片缩略图）</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {order.components.items.length === 0 ? (
+            <div className="text-sm text-muted-foreground py-6 text-center border border-dashed rounded">
+              暂无配件
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {order.components.items.map((it) => (
+                <div key={it.id} className="border rounded-md p-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">
+                        {it.productName ? `[${it.productName}] ` : ''}
+                        {it.alias ?? (typeof it.values?.alias === 'string' ? (it.values.alias as string) : '（未命名）')}
+                      </div>
+                      <div className="text-xs text-muted-foreground mt-0.5">
+                        <span className="font-mono">{it.type}</span>
+                        {typeof it.values?.sku === 'string' && (it.values.sku as string).trim() && (
+                          <>
+                            <span className="mx-2">·</span>
+                            SKU <span className="font-mono">{String(it.values.sku).trim()}</span>
+                          </>
+                        )}
+                        {typeof it.productSets === 'number' && (
+                          <>
+                            <span className="mx-2">·</span>
+                            套数 <strong>{it.productSets.toLocaleString()}</strong>
+                          </>
+                        )}
+                        {typeof (it.values as Record<string, unknown>)?.quantity === 'number' && (
+                          <>
+                            <span className="mx-2">·</span>
+                            单套用量 <strong>{Number((it.values as Record<string, unknown>).quantity).toLocaleString()}</strong>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    <Badge variant="outline">{it.type}</Badge>
+                  </div>
+                  <div className="mt-3">
+                    <AccessorySpecsInline
+                      accessoryCode={it.type}
+                      values={(it.values ?? {}) as Record<string, unknown>}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">商品 / 配件分配明细</CardTitle>
+          <CardDescription>商品作为整套发货单位；拆单仍按配件维度分配</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {productGroups.map((g) => (
+            <div key={g.key} className="border rounded-md p-3">
+              <div className="flex items-center gap-2 mb-2">
+                <Badge variant={g.isSolo ? 'outline' : 'default'} className="font-medium">
+                  {g.isSolo ? '散件' : (g.name ?? '未命名商品')}
+                </Badge>
+                <span className="text-xs text-muted-foreground">
+                  {g.items.length} 个配件
+                  {!g.isSolo && (
+                    <>
+                      <span className="mx-1">·</span>每件 {g.items[0]?.bomQuantity.toLocaleString()} 套
+                    </>
+                  )}
+                </span>
+              </div>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>配件</TableHead>
+                    <TableHead>类型</TableHead>
+                    <TableHead className="text-right">BOM 数量</TableHead>
+                    <TableHead className="text-right">已分配</TableHead>
+                    <TableHead className="text-right">未分配</TableHead>
+                    <TableHead className="text-right">已发货</TableHead>
+                    <TableHead className="text-right">未发货</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {g.items.map((a) => (
+                    <TableRow key={a.componentId}>
+                      <TableCell className="font-medium">
+                        <div>{a.alias ?? '（未命名）'}</div>
+                        {componentRefs[a.componentId]?.sku && (
+                          <div className="text-[11px] font-mono text-muted-foreground mt-0.5">
+                            {componentRefs[a.componentId]!.sku}
+                          </div>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant="outline">{a.componentType}</Badge>
+                      </TableCell>
+                      <TableCell className="text-right">{a.bomQuantity.toLocaleString()}</TableCell>
+                      <TableCell className="text-right">{a.allocatedQuantity.toLocaleString()}</TableCell>
+                      <TableCell
+                        className={`text-right ${a.unallocatedQuantity > 0 ? 'text-amber-600 dark:text-amber-400' : ''}`}
+                      >
+                        {a.unallocatedQuantity.toLocaleString()}
+                      </TableCell>
+                      <TableCell className="text-right">{a.shippedQuantity.toLocaleString()}</TableCell>
+                      <TableCell
+                        className={`text-right ${a.unshippedQuantity > 0 ? 'text-amber-600 dark:text-amber-400' : ''}`}
+                      >
+                        {a.unshippedQuantity.toLocaleString()}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          ))}
+        </CardContent>
+      </Card>
+
+      <div className="grid gap-6 md:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">子合同 ({order.subContracts.length})</CardTitle>
+            <CardDescription>按「供应商 × 工艺」拆分</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {order.subContracts.length === 0 ? (
+              <div className="text-sm text-muted-foreground py-6 text-center border border-dashed rounded">
+                暂无拆单
+              </div>
+            ) : (
+              <ul className="space-y-3">
+                {order.subContracts.map((sc) => (
+                  <li key={sc.id} className="border rounded-md p-3">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span className="font-mono text-xs">{sc.code}</span>
+                        <Badge variant="secondary">{sc.status}</Badge>
+                        <span className="text-sm font-medium truncate">{sc.supplierName}</span>
+                      </div>
+                      <SubContractRowActions
+                        orderId={order.id}
+                        sub={sc}
+                        allocations={order.allocations}
+                        componentRefs={componentRefs}
+                        suppliers={suppliers}
+                      />
+                    </div>
+                    <ul className="mt-2 space-y-0.5 text-xs text-muted-foreground">
+                      {sc.items.map((it) => {
+                        const ref = componentRefs[it.componentId]
+                        return (
+                          <li key={it.componentId}>
+                            ·{' '}
+                            {ref?.productName && (
+                              <span className="text-foreground">[{ref.productName}] </span>
+                            )}
+                            {ref?.alias ?? it.componentId.slice(0, 8)}{' '}
+                            <span className="text-foreground">×{it.allocatedQuantity}</span>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">发货批次 ({order.shipments.length})</CardTitle>
+            <CardDescription>同一订单可对应多个目的地</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {order.shipments.length === 0 ? (
+              <div className="text-sm text-muted-foreground py-6 text-center border border-dashed rounded">
+                暂无发货批次
+              </div>
+            ) : (
+              <ul className="space-y-3">
+                {order.shipments.map((s) => (
+                  <li key={s.id} className="border rounded-md p-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2">
+                        <Badge variant="outline">批次 {s.batchNo}</Badge>
+                        <span className="font-mono text-xs">{s.code}</span>
+                        <Badge variant="secondary">{s.status}</Badge>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        <Button size="sm" variant="secondary" asChild>
+                          <Link href={`/shipments/${s.id}/invoice`}>开票（网页）</Link>
+                        </Button>
+                        <ShipmentInvoiceActions shipmentId={s.id} />
+                        {s.trackingNo && (
+                          <span className="text-xs text-muted-foreground">
+                            {s.carrier ?? ''} {s.trackingNo}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      {[
+                        (s.shipAddress as Record<string, unknown>).recipient,
+                        (s.shipAddress as Record<string, unknown>).city,
+                        (s.shipAddress as Record<string, unknown>).country,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+                    <ul className="mt-2 space-y-0.5 text-xs text-muted-foreground">
+                      {(() => {
+                        type G = { key: string; name: string; isSolo: boolean; items: typeof s.items }
+                        const m = new Map<string, G>()
+                        for (const it of s.items) {
+                          const ref = componentRefs[it.componentId]
+                          const g = (ref?.productGroup ?? '').trim()
+                          const isSolo = !g
+                          const key = g || `__solo__:${it.componentId}`
+                          const name =
+                            (ref?.productName ?? '').trim() ||
+                            (ref?.alias ?? '').trim() ||
+                            it.componentId.slice(0, 8)
+                          const cur = m.get(key) ?? { key, name, isSolo, items: [] }
+                          cur.items.push(it)
+                          m.set(key, cur)
+                        }
+                        const groups = Array.from(m.values())
+
+                        return groups.flatMap((g) => {
+                          if (!g.isSolo && g.items.length >= 2) {
+                            // 商品：只显示商品套数（取该组内所有配件可发套数的最小值）
+                            const setCounts: number[] = []
+                            for (const it of g.items) {
+                              const ref = componentRefs[it.componentId]
+                              const per =
+                                ref?.perSetQty && Number.isFinite(ref.perSetQty) && ref.perSetQty > 0
+                                  ? ref.perSetQty
+                                  : null
+                              if (!per) {
+                                setCounts.push(0)
+                              } else {
+                                setCounts.push(Math.floor(it.quantity / per))
+                              }
+                            }
+                            const sets = Math.min(...setCounts)
+                            return [
+                              <li key={g.key}>
+                                · <span className="text-foreground">[{g.name}]</span>{' '}
+                                <span className="text-foreground">×{sets.toLocaleString()} 套</span>
+                              </li>,
+                            ]
+                          }
+
+                          // 散件：显示配件套数（每套张数）/或退化为件数
+                          return g.items.map((it) => {
+                            const ref = componentRefs[it.componentId]
+                            const per =
+                              ref?.perSetQty && Number.isFinite(ref.perSetQty) && ref.perSetQty > 0
+                                ? ref.perSetQty
+                                : null
+                            const sets = per ? Math.floor(it.quantity / per) : null
+                            return (
+                              <li key={it.componentId}>
+                                · {ref?.alias ?? it.componentId.slice(0, 8)}{' '}
+                                {sets !== null ? (
+                                  <span className="text-foreground">
+                                    ×{sets.toLocaleString()}套
+                                    <span className="text-muted-foreground">（每套{per}张）</span>
+                                  </span>
+                                ) : (
+                                  <span className="text-foreground">×{it.quantity.toLocaleString()}</span>
+                                )}
+                              </li>
+                            )
+                          })
+                        })
+                      })()}
+                    </ul>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+    </main>
+  )
+}
+
+function SummaryCards({ order }: { order: Awaited<ReturnType<typeof getOrder>> }) {
+  if (!order) return null
+  return (
+    <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+      <SummaryCard label="配件种类" value={String(order.itemCount)} />
+      <SummaryCard label="总套数" value={`${order.totalSets.toLocaleString()} 套`} />
+      <SummaryCard
+        label="拆单进度"
+        value={
+          order.subContractCount > 0
+            ? `${order.subContractsDelivered} / ${order.subContractCount}`
+            : '0 / 0'
+        }
+      />
+      <SummaryCard
+        label="发货进度（套）"
+        value={`${order.shippedSets.toLocaleString()} / ${order.totalSets.toLocaleString()} 套`}
+        sub={
+          order.totalSets
+            ? `${Math.min(100, Math.floor((order.shippedSets / order.totalSets) * 100))}%`
+            : undefined
+        }
+      />
+    </div>
+  )
+}
+
+function SummaryCard({ label, value, sub }: { label: string; value: string; sub?: string }) {
+  return (
+    <Card>
+      <CardContent className="py-4">
+        <div className="text-xs text-muted-foreground">{label}</div>
+        <div className="text-2xl font-semibold tracking-tight mt-1">{value}</div>
+        {sub && <div className="text-xs text-muted-foreground mt-1">{sub}</div>}
+      </CardContent>
+    </Card>
+  )
+}

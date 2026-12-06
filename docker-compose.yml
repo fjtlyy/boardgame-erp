@@ -1,0 +1,16 @@
+# 示例：LAN 或单机 docker compose 运行。
+# 1) 准备 erp.env（DATABASE_URL、SESSION_SECRET、勿提交）
+# 2) 先在本机对目标库执行 pnpm db:migrate && pnpm db:seed（种子需 INITIAL_ADMIN_PASSWORD）
+# 3) docker compose up --build
+
+services:
+  app:
+    build:
+      context: .
+      args:
+        SESSION_SECRET: ${SESSION_SECRET:-dummy_build_secret_replace_at_runtime_openssl_rand_hex_32}
+    ports:
+      - "3000:3000"
+    env_file:
+      - erp.env
+    restart: unless-stopped

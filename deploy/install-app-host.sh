@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# install-app-host.sh — 在 APP_HOST 上一键完成 Next.js standalone 部署。
+#
+# 用法（首次部署）：
+#   sudo DB_HOST=192.168.50.100 DB_PORT=5433 \
+#        DB_USER=postgres DB_NAME=postgres \
+#        DB_PASS='<PG密码>' \
+#        deploy/install-app-host.sh
+#   （若在 PG 上已建业务账号 erp_app，则设 DB_USER=erp_app）
+#   （DB_PASS 可省略，脚本会提示输入）
+#
+# 用法（日常更新代码）：
+#   sudo deploy/install-app-host.sh
+#
+# 行为（每一步都幂等）：
+#   1. 系统用户 erp（家目录 = APP_DIR）
+#   2. Node $NODE_MAJOR + pnpm（不存在则装）
+#   3. rsync 当前 checkout 到 APP_DIR（保留 .next / node_modules / 已有 .env*）
+#   4. pnpm install --frozen-lockfile && pnpm build
+#   5. 首次：生成 /etc/erp.env（随机 SESSION_SECRET / INITIAL_ADMIN_PASSWORD）；之后保留
+#   6. 首次：pnpm db:migrate && pnpm db:seed；之后只 pnpm db:migrate（避免覆盖管理员密码）
+#   7. 安装 / 刷新 /etc/systemd/system/erp.service，重启服务
+
+set -euo pipefail
+
+APP_DIR="${APP_DIR:-/opt/erp}"
+APP_USER="${APP_USER:-erp}"
+ENV_FILE="${ENV_FILE:-/etc/erp.env}"
+DB_HOST="${DB_HOST:-192.168.50.100}"
+DB_PORT="${DB_PORT:-5433}"
+# 默认 postgres：与仓库 .env.local 一致；生产建议单独建 erp_app（见 deploy/pg-setup.sql）并覆盖 DB_USER。
+DB_USER="${DB_USER:-postgres}"
+DB_NAME="${DB_NAME:-postgres}"
+NODE_MAJOR="${NODE_MAJOR:-22}"
+PNPM_VERSION="${PNPM_VERSION:-10.33.0}"
+LAN_CIDR="${LAN_CIDR:-192.168.50.0/24}"
+APP_PORT="${APP_PORT:-3000}"
+# 安全默认：关闭公开注册。需要时显式 ALLOW_PUBLIC_REGISTER=1 install 一次即可。
+ALLOW_PUBLIC_REGISTER_DEFAULT="${ALLOW_PUBLIC_REGISTER:-0}"
+
+SRC_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+
+step() { printf '\n==> %s\n' "$*"; }
+err()  { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+
+[[ $EUID -eq 0 ]] || err "请用 sudo 运行"
+[[ -f "$SRC_DIR/package.json" ]] || err "SRC_DIR=$SRC_DIR 不像项目根（缺 package.json）"
+
+step "1) 系统用户 $APP_USER"
+if ! id "$APP_USER" >/dev/null 2>&1; then
+  useradd --system --create-home --home-dir "$APP_DIR" --shell /bin/bash "$APP_USER"
+fi
+mkdir -p "$APP_DIR"
+chown "$APP_USER:$APP_USER" "$APP_DIR"
+
+step "2) Node $NODE_MAJOR + pnpm $PNPM_VERSION"
+need_node=1
+if command -v node >/dev/null 2>&1 && node -v | grep -qE "^v${NODE_MAJOR}\."; then
+  need_node=0
+fi
+if [[ $need_node -eq 1 ]]; then
+  apt-get update
+  apt-get install -y curl ca-certificates
+  curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash -
+  apt-get install -y nodejs
+fi
+corepack enable
+corepack prepare "pnpm@${PNPM_VERSION}" --activate
+
+step "2b) UFW 放行 ${LAN_CIDR} -> tcp/${APP_PORT}（如已启用）"
+if command -v ufw >/dev/null 2>&1 && [[ -r /etc/ufw/ufw.conf ]] && grep -q '^ENABLED=yes' /etc/ufw/ufw.conf; then
+  ufw allow from "$LAN_CIDR" to any port "$APP_PORT" proto tcp || true
+fi
+
+step "3) 同步代码到 $APP_DIR"
+command -v rsync >/dev/null 2>&1 || apt-get install -y rsync
+rsync -a --delete \
+  --exclude .git \
+  --exclude node_modules \
+  --exclude .next \
+  --exclude .cache \
+  --exclude .env.local \
+  --exclude erp.env \
+  "$SRC_DIR/" "$APP_DIR/"
+chown -R "$APP_USER:$APP_USER" "$APP_DIR"
+
+step "4) pnpm install + build + 拷贝 standalone 静态资源"
+# Next.js output: 'standalone' 不会自动把 .next/static 与 public 放进
+# .next/standalone/，但 server.js 启动时是按自身 __dirname 找静态资源。
+# 不补这一步，所有 /_next/static/chunks/*.js 都会 404。Dockerfile 第 32-34
+# 行做的是同一件事，这里只是把它复刻到 systemd 部署路径上。
+sudo -iu "$APP_USER" -- bash -lc "cd '$APP_DIR' \
+  && pnpm install --frozen-lockfile \
+  && pnpm build \
+  && rm -rf .next/standalone/.next/static .next/standalone/public \
+  && cp -r .next/static .next/standalone/.next/static \
+  && cp -r public        .next/standalone/public"
+
+first_install=0
+if [[ ! -f "$ENV_FILE" ]]; then
+  first_install=1
+  step "5) 生成 $ENV_FILE（首次）"
+  if [[ -z "${DB_PASS:-}" ]]; then
+    read -rsp "请输入 PG 业务账号 ${DB_USER}@${DB_HOST}:${DB_PORT} 的密码: " DB_PASS
+    echo
+  fi
+  [[ -n "$DB_PASS" ]] || err "DB 密码不能为空（可设环境变量 DB_PASS）"
+  SESSION_SECRET=$(openssl rand -hex 32)
+  ADMIN_PASS=$(openssl rand -base64 18)
+
+  install -m 600 -o "$APP_USER" -g "$APP_USER" /dev/null "$ENV_FILE"
+  cat >"$ENV_FILE" <<EOF
+NODE_ENV=production
+DATABASE_URL=postgresql://${DB_USER}:${DB_PASS}@${DB_HOST}:${DB_PORT}/${DB_NAME}
+SESSION_SECRET=${SESSION_SECRET}
+INITIAL_ADMIN_PASSWORD=${ADMIN_PASS}
+ALLOW_PUBLIC_REGISTER=${ALLOW_PUBLIC_REGISTER_DEFAULT}
+LOG_LEVEL=info
+EOF
+  chmod 600 "$ENV_FILE"
+  chown "$APP_USER:$APP_USER" "$ENV_FILE"
+
+  cat <<EOF
+
+  >>> 初始管理员账号 <<<
+  用户名: fjt
+  密码  : ${ADMIN_PASS}
+  （此密码不会再显示，请立即记下；登录后可在 PG 里 UPDATE 自己的 password_hash 来修改。）
+
+EOF
+else
+  step "5) $ENV_FILE 已存在，保留"
+fi
+
+step "6) 数据库迁移$( [[ $first_install -eq 1 ]] && echo " + 种子" )"
+if [[ $first_install -eq 1 ]]; then
+  sudo -iu "$APP_USER" -- bash -lc "cd '$APP_DIR' && set -a && source '$ENV_FILE' && set +a && pnpm db:migrate && pnpm db:seed"
+else
+  sudo -iu "$APP_USER" -- bash -lc "cd '$APP_DIR' && set -a && source '$ENV_FILE' && set +a && pnpm db:migrate"
+fi
+
+step "7) systemd unit"
+NODE_BIN="$(command -v node)"
+sed "s|/usr/bin/node|${NODE_BIN}|g; s|/opt/erp|${APP_DIR}|g; s|^User=erp$|User=${APP_USER}|; s|^Group=erp$|Group=${APP_USER}|" \
+  "$APP_DIR/deploy/erp.service" > /etc/systemd/system/erp.service
+systemctl daemon-reload
+systemctl enable erp >/dev/null
+systemctl restart erp
+sleep 2
+systemctl --no-pager status erp || true
+
+LAN_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+cat <<EOF
+
+==> 完成。下一步：
+  1. 同 LAN 内访问  http://${LAN_IP:-APP_HOST}:3000/login
+  2. 防火墙放行（按需）：
+       sudo ufw allow from 192.168.50.0/24 to any port 3000 proto tcp
+  3. 验收：
+       deploy/smoke-test.sh ${LAN_IP:-APP_HOST}:3000
+  4. 实时日志：
+       journalctl -u erp -f
+EOF
