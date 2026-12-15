@@ -1,0 +1,278 @@
+/**
+ * 电子发票（数电发票）文本解析器：纯函数，可单测。
+ *
+ * 输入是 PDF 文字层重建后的逐行文本（见 src/server/incoming-invoice-pdf.ts
+ * 按坐标重排行），输出结构化字段 + 警告列表。金额一律整数分，
+ * 避免浮点误差。解析不全时不抛错，缺失字段为 null 并在 warnings 说明，
+ * 由核对界面人工补齐；无文字层（扫描件）在提取层就报错，本期不做 OCR。
+ */
+
+export type ParsedInvoiceLine = {
+  itemName: string
+  spec: string | null
+  unit: string | null
+  quantity: number | null
+  unitPrice: number | null // 元
+  taxRate: number // 小数，如 0.13
+  amountCents: number // 不含税，折扣行为负
+  taxCents: number
+}
+
+export type ParsedIncomingInvoice = {
+  invoiceNumber: string | null
+  invoiceDate: string | null // YYYY-MM-DD
+  buyerName: string | null
+  buyerTaxNo: string | null
+  sellerName: string | null
+  sellerTaxNo: string | null
+  amountCents: number | null
+  taxCents: number | null
+  totalCents: number | null
+  remark: string | null
+  lines: ParsedInvoiceLine[]
+  warnings: string[]
+}
+
+export type IncomingInvoiceType = 'supplier' | 'expense'
+
+/** 销方税号匹配到已有供应商 → 建议供应商发票；否则费用发票。 */
+export function suggestInvoiceType(matchedSupplier: boolean): IncomingInvoiceType {
+  return matchedSupplier ? 'supplier' : 'expense'
+}
+
+/** "92.92" / "-8.85" / "1,234.5" → 整数分（精确字符串运算）。 */
+export function moneyToCents(raw: string): number {
+  const s = raw.replace(/[¥￥,\s]/g, '')
+  const m = /^(-?)(\d+)(?:\.(\d{1,2}))?$/.exec(s)
+  if (!m) return NaN
+  const cents = Number(m[2]) * 100 + Number((m[3] ?? '').padEnd(2, '0') || '0')
+  return m[1] === '-' ? -cents : cents
+}
+
+export function centsToYuan(cents: number): string {
+  const sign = cents < 0 ? '-' : ''
+  const abs = Math.abs(cents)
+  return `${sign}${Math.floor(abs / 100)}.${String(abs % 100).padStart(2, '0')}`
+}
+
+const MONEY_RE = /-?[\d,]+\.\d{2}/g
+const UNITS = '支个台套件箱张本批项次月年公斤克吨米平方米升包盒瓶罐卷册份人天小时'
+
+function parseHeader(lines: string[], out: ParsedIncomingInvoice) {
+  const text = lines.join('\n')
+
+  const num = /发票号码\s*[:：]\s*([0-9A-Za-z]+)/.exec(text)
+  if (num) out.invoiceNumber = num[1]
+  else out.warnings.push('未识别到发票号码')
+
+  const dateCn = /开票日期\s*[:：]\s*(\d{4})年(\d{1,2})月(\d{1,2})日/.exec(text)
+  const dateIso = /开票日期\s*[:：]\s*(\d{4})-(\d{1,2})-(\d{1,2})/.exec(text)
+  const d = dateCn ?? dateIso
+  if (d) {
+    out.invoiceDate = `${d[1]}-${d[2].padStart(2, '0')}-${d[3].padStart(2, '0')}`
+  } else {
+    out.warnings.push('未识别到开票日期')
+  }
+
+  // 购/销方名称通常在同一行：买 名 称:<购方> 售 名 称:<销方>
+  for (const line of lines) {
+    const names = [...line.matchAll(/名\s*称\s*[:：]\s*([^\s].*?)(?=\s+[购售]?\s*名\s*称\s*[:：]|$)/g)]
+    if (names.length >= 2) {
+      // 版式竖排的「购/销」字可能黏在名称尾部，去掉
+      out.buyerName = names[0][1].trim().replace(/\s*[购售]$/, '')
+      out.sellerName = names[1][1].trim().replace(/\s*[购售]$/, '')
+      break
+    }
+    if (names.length === 1 && !out.sellerName) {
+      // 只有一处时先记为销方候选，后面若有双名称行会覆盖
+      out.sellerName = names[0][1].trim()
+    }
+  }
+  if (!out.sellerName) out.warnings.push('未识别到销方名称')
+  if (!out.buyerName) out.warnings.push('未识别到购方名称')
+
+  // 税号：版式上左购右销，出现顺序即购方、销方
+  const taxNos = [...text.matchAll(/纳税人识别号\s*[:：]\s*([0-9A-Z]{15,20})/g)].map((m) => m[1])
+  if (taxNos.length >= 2) {
+    out.buyerTaxNo = taxNos[0]
+    out.sellerTaxNo = taxNos[1]
+  } else if (taxNos.length === 1) {
+    out.sellerTaxNo = taxNos[0]
+    out.warnings.push('只识别到一个税号，已暂记为销方税号，请核对')
+  } else {
+    out.warnings.push('未识别到购销方税号')
+  }
+
+  const orderNo = /订单号\s*[:：]\s*([0-9A-Za-z-]+)/.exec(text)
+  if (orderNo) out.remark = `订单号:${orderNo[1]}`
+}
+
+function parseTotals(lines: string[], out: ParsedIncomingInvoice) {
+  for (const line of lines) {
+    if (/合\s*计/.test(line) && !/价税合计/.test(line)) {
+      const money = [...line.matchAll(MONEY_RE)].map((m) => moneyToCents(m[0]))
+      if (money.length >= 2) {
+        out.amountCents = money[money.length - 2]
+        out.taxCents = money[money.length - 1]
+      }
+    }
+    if (/价税合计/.test(line)) {
+      const small = /小写\)?\s*[¥￥]?\s*(-?[\d,]+\.\d{2})/.exec(line)
+      if (small) out.totalCents = moneyToCents(small[1])
+    }
+  }
+  if (out.amountCents === null) out.warnings.push('未识别到合计金额')
+  if (out.taxCents === null) out.warnings.push('未识别到合计税额')
+  if (out.totalCents === null) out.warnings.push('未识别到价税合计')
+}
+
+/**
+ * 明细区解析。版式特点（数电发票）：
+ * - 品名可跨多行，数据行（单位 数量 单价 金额 税率 税额）夹在品名行中间，
+ *   数据行之后的非 * 开头行是上一条品名的续行；
+ * - 折扣行只有 金额 税率 税额（负数），无数量/单价。
+ */
+function parseLines(lines: string[], out: ParsedIncomingInvoice) {
+  const start = lines.findIndex((l) => /项目名称/.test(l) && /税率/.test(l))
+  const end = lines.findIndex((l, i) => i > start && /合\s*计/.test(l) && !/价税合计/.test(l))
+  if (start < 0) {
+    out.warnings.push('未找到明细表头（项目名称/税率），明细需手动录入')
+    return
+  }
+  const section = lines.slice(start + 1, end > start ? end : undefined)
+
+  let pendingName: string[] = []
+
+  const flushContinuation = (line: string) => {
+    if (pendingName.length === 0 && out.lines.length > 0) {
+      out.lines[out.lines.length - 1].itemName += line
+    } else {
+      pendingName.push(line)
+    }
+  }
+
+  for (const raw of section) {
+    const line = raw.trim()
+    if (!line) continue
+    const rateMatch = /(\d+(?:\.\d+)?)\s*%/.exec(line)
+    const moneyTokens = rateMatch ? [...line.slice(0, rateMatch.index).matchAll(MONEY_RE)] : []
+    const taxAfter = rateMatch
+      ? /(-?[\d,]+\.\d{2})/.exec(line.slice(rateMatch.index + rateMatch[0].length))
+      : null
+
+    const isDataRow = Boolean(rateMatch && taxAfter && moneyTokens.length >= 1)
+    if (!isDataRow || !rateMatch || !taxAfter) {
+      if (line.startsWith('*')) pendingName = [line]
+      else flushContinuation(line)
+      continue
+    }
+
+    const taxRate = Number(rateMatch[1]) / 100
+    const taxCents = moneyToCents(taxAfter[1])
+    const before = line.slice(0, rateMatch.index).trim()
+    const numbers = moneyTokens.map((m) => m[0])
+
+    let quantity: number | null = null
+    let unitPrice: number | null = null
+    let amountCents: number
+    let unit: string | null = null
+    let nameHead = ''
+
+    // 常规行：… 数量 单价 金额 税率 税额（数量可为整数，单价可多位小数）
+    const fullRow = /(\d+(?:\.\d+)?)\s+(-?[\d,]+\.\d{2,4})\s+(-?[\d,]+\.\d{2})\s*$/.exec(before)
+    if (fullRow) {
+      quantity = Number(fullRow[1])
+      unitPrice = Number(fullRow[2].replace(/,/g, ''))
+      amountCents = moneyToCents(fullRow[3])
+      nameHead = before.slice(0, fullRow.index).trim()
+    } else {
+      // 折扣行：金额 税率 税额
+      amountCents = moneyToCents(numbers[numbers.length - 1])
+      nameHead = before.slice(0, before.lastIndexOf(numbers[numbers.length - 1])).trim()
+    }
+
+    // nameHead 尾部可能是「规格 单位」或只有单位
+    let spec: string | null = null
+    const unitMatch = new RegExp(`([${UNITS}])$`).exec(nameHead)
+    if (unitMatch && quantity !== null) {
+      unit = unitMatch[1]
+      nameHead = nameHead.slice(0, -1).trim()
+    }
+
+    const nameParts = [...pendingName]
+    if (nameHead) nameParts.push(nameHead)
+    pendingName = []
+
+    // 品名尾部的规格型号 token（如 NT-PNH202BK）拆出来
+    let itemName = nameParts.join('')
+    const specMatch = /\s([A-Za-z0-9][A-Za-z0-9\-/]{3,})$/.exec(itemName)
+    if (specMatch && quantity !== null) {
+      spec = specMatch[1]
+      itemName = itemName.slice(0, specMatch.index).trim()
+    }
+
+    out.lines.push({
+      itemName: itemName || '（未识别品名）',
+      spec,
+      unit,
+      quantity,
+      unitPrice,
+      taxRate,
+      amountCents,
+      taxCents,
+    })
+  }
+
+  if (out.lines.length === 0) out.warnings.push('未识别到明细行，需手动录入')
+}
+
+function validate(out: ParsedIncomingInvoice) {
+  const { amountCents, taxCents, totalCents } = out
+  if (amountCents !== null && taxCents !== null && totalCents !== null) {
+    if (amountCents + taxCents !== totalCents) {
+      out.warnings.push(
+        `勾稽不平：金额 ${centsToYuan(amountCents)} + 税额 ${centsToYuan(taxCents)} ≠ 价税合计 ${centsToYuan(totalCents)}`,
+      )
+    }
+  }
+  if (out.lines.length > 0) {
+    const lineAmount = out.lines.reduce((s, l) => s + l.amountCents, 0)
+    const lineTax = out.lines.reduce((s, l) => s + l.taxCents, 0)
+    if (amountCents !== null && lineAmount !== amountCents) {
+      out.warnings.push(
+        `明细金额合计 ${centsToYuan(lineAmount)} 与发票合计金额 ${centsToYuan(amountCents)} 不一致`,
+      )
+    }
+    if (taxCents !== null && lineTax !== taxCents) {
+      out.warnings.push(
+        `明细税额合计 ${centsToYuan(lineTax)} 与发票合计税额 ${centsToYuan(taxCents)} 不一致`,
+      )
+    }
+  }
+}
+
+export function parseIncomingInvoiceText(text: string): ParsedIncomingInvoice {
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+  const out: ParsedIncomingInvoice = {
+    invoiceNumber: null,
+    invoiceDate: null,
+    buyerName: null,
+    buyerTaxNo: null,
+    sellerName: null,
+    sellerTaxNo: null,
+    amountCents: null,
+    taxCents: null,
+    totalCents: null,
+    remark: null,
+    lines: [],
+    warnings: [],
+  }
+  parseHeader(lines, out)
+  parseTotals(lines, out)
+  parseLines(lines, out)
+  validate(out)
+  return out
+}

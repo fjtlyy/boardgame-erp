@@ -12,6 +12,7 @@ import {
   LogOut,
   Package,
   PackagePlus,
+  Receipt,
   Users,
 } from 'lucide-react'
 
@@ -32,6 +33,7 @@ const mainNav = [
   { href: '/paper-orders', label: '订纸工单', icon: FileText, match: (p: string) => p.startsWith('/paper-orders') },
   { href: '/customers', label: '客户', icon: Users, match: (p: string) => p.startsWith('/customers') },
   { href: '/suppliers', label: '供应商', icon: Factory, match: (p: string) => p.startsWith('/suppliers') },
+  { href: '/incoming-invoices', label: '进项发票', icon: Receipt, match: (p: string) => p.startsWith('/incoming-invoices') },
   { href: '/#accessories', label: '配件表单', icon: Boxes, match: (p: string) => p.startsWith('/accessories') },
 ] as const
 
