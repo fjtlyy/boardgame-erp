@@ -14,9 +14,11 @@ const STORAGE_KEY = 'erp-sidebar-collapsed'
 export function DashboardShell({
   children,
   username,
+  isAdmin,
 }: {
   children: React.ReactNode
   username?: string | null
+  isAdmin?: boolean
 }) {
   const [collapsed, setCollapsed] = React.useState(false)
   const [mobileOpen, setMobileOpen] = React.useState(false)
@@ -61,7 +63,7 @@ export function DashboardShell({
           mobileOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0',
         )}
       >
-        <AppSidebar collapsed={collapsed} onNavigate={closeMobile} username={username} />
+        <AppSidebar collapsed={collapsed} onNavigate={closeMobile} username={username} isAdmin={isAdmin} />
       </aside>
 
       <div className="flex min-h-screen flex-1 flex-col min-w-0">

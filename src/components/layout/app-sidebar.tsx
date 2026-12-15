@@ -13,6 +13,7 @@ import {
   Package,
   PackagePlus,
   Receipt,
+  TrendingUp,
   Users,
 } from 'lucide-react'
 
@@ -34,6 +35,8 @@ const mainNav = [
   { href: '/customers', label: '客户', icon: Users, match: (p: string) => p.startsWith('/customers') },
   { href: '/suppliers', label: '供应商', icon: Factory, match: (p: string) => p.startsWith('/suppliers') },
   { href: '/incoming-invoices', label: '进项发票', icon: Receipt, match: (p: string) => p.startsWith('/incoming-invoices') },
+  // 报价与利润仅管理员可见（成本/利润敏感，单独收紧）
+  { href: '/quotes', label: '报价与利润', icon: TrendingUp, adminOnly: true, match: (p: string) => p.startsWith('/quotes') },
   { href: '/#accessories', label: '配件表单', icon: Boxes, match: (p: string) => p.startsWith('/accessories') },
 ] as const
 
@@ -41,10 +44,12 @@ export function AppSidebar({
   collapsed,
   onNavigate,
   username,
+  isAdmin,
 }: {
   collapsed: boolean
   onNavigate?: () => void
   username?: string | null
+  isAdmin?: boolean
 }) {
   const pathname = usePathname()
 
@@ -70,7 +75,9 @@ export function AppSidebar({
       </Link>
 
       <nav className="flex flex-1 flex-col gap-0.5" aria-label="主导航">
-        {mainNav.map((item) => {
+        {mainNav
+          .filter((item) => !('adminOnly' in item && item.adminOnly) || isAdmin)
+          .map((item) => {
           const active = item.match(pathname)
           const Icon = item.icon
           return (
