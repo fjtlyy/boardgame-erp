@@ -1,0 +1,303 @@
+'use server'
+
+import { query } from '@/lib/db'
+import { logServerError } from '@/lib/server-errors'
+import {
+  buildProductDraft,
+  desensitizeForLlm,
+  mergeLlmOutput,
+  parseOrderTextByRules,
+  rankHistoryProducts,
+  type AliasEntry,
+  type CustomerRef,
+  type HistoryCandidate,
+  type HistoryComponent,
+  type HistoryProductCard,
+  type SmartParseResult,
+} from '@/lib/smart-order-entry'
+
+import { requireUser } from './auth'
+
+/**
+ * 智能订单录入服务端编排：历史商品检索、别名学习、一句话录入解析。
+ * 一句话录入：规则解析打底 → 配置了 LLM 时调模型补全（脱敏后发送）→
+ * 防编造校验 → 历史同类商品补全缺失规格。只预填不保存。
+ */
+
+async function listAliases(): Promise<AliasEntry[]> {
+  const r = await query<{
+    kind: 'product' | 'customer'
+    alias: string
+    target: string
+    customer_id: string | null
+    usage_count: number
+  }>(`SELECT kind, alias, target, customer_id, usage_count FROM erp.aliases`)
+  return r.rows.map((row) => ({
+    kind: row.kind,
+    alias: row.alias,
+    target: row.target,
+    customerId: row.customer_id,
+    usageCount: row.usage_count,
+  }))
+}
+
+type OrderBomItem = {
+  type?: string
+  alias?: string | null
+  values?: Record<string, unknown>
+  productGroup?: string | null
+  productName?: string | null
+  productSets?: number | null
+}
+
+/** 把历史订单 BOM 按商品组拆成候选卡片（散件自成一组） */
+async function fetchHistoryCandidates(customerId?: string | null): Promise<HistoryCandidate[]> {
+  // 同客户订单全取（最近 300 单），其他客户只在带关键词检索时参与，
+  // 这里统一取最近 500 单在应用层打分，数据量级（千单内）足够。
+  const r = await query<{
+    id: string
+    code: string
+    title: string
+    customer_id: string
+    customer_name: string
+    currency: string
+    total_amount: string | null
+    created_at: string
+    components: { items?: OrderBomItem[] } | null
+  }>(
+    `SELECT o.id, o.code, o.title, o.customer_id, c.name AS customer_name,
+            o.currency, o.total_amount, o.created_at, o.components
+     FROM erp.orders o
+     JOIN erp.customers c ON c.id = o.customer_id
+     ORDER BY (o.customer_id = $1) DESC, o.created_at DESC
+     LIMIT 500`,
+    [customerId ?? null],
+  )
+
+  const candidates: HistoryCandidate[] = []
+  for (const row of r.rows) {
+    const items = Array.isArray(row.components?.items) ? row.components.items : []
+    const groups = new Map<string, OrderBomItem[]>()
+    items.forEach((it, i) => {
+      const key = it.productGroup || `__solo__:${i}`
+      const arr = groups.get(key) ?? []
+      arr.push(it)
+      groups.set(key, arr)
+    })
+    for (const groupItems of groups.values()) {
+      const first = groupItems[0]
+      const components: HistoryComponent[] = groupItems.map((it) => ({
+        type: it.type ?? 'custom',
+        alias: it.alias ?? (typeof it.values?.alias === 'string' ? it.values.alias : null),
+        values: it.values ?? {},
+      }))
+      candidates.push({
+        productName: first.productName ?? null,
+        orderId: row.id,
+        orderCode: row.code,
+        orderTitle: row.title,
+        orderDate: new Date(row.created_at).toISOString().slice(0, 10),
+        customerId: row.customer_id,
+        customerName: row.customer_name,
+        sameCustomer: !!customerId && row.customer_id === customerId,
+        sets: typeof first.productSets === 'number' ? first.productSets : null,
+        currency: row.currency,
+        totalAmount: row.total_amount === null ? null : Number(row.total_amount),
+        components,
+      })
+    }
+  }
+  return candidates
+}
+
+export async function searchHistoryProducts(input: {
+  customerId?: string | null
+  keyword?: string
+  limit?: number
+}): Promise<HistoryProductCard[]> {
+  await requireUser()
+  const keyword = (input.keyword ?? '').trim()
+  const [candidates, aliases, usageRows] = await Promise.all([
+    fetchHistoryCandidates(input.customerId),
+    listAliases(),
+    query<{ name: string; usage_count: number }>(
+      `SELECT name, MAX(usage_count) AS usage_count FROM erp.product_templates GROUP BY name`,
+    ),
+  ])
+  const usageByProductName = new Map(usageRows.rows.map((r) => [r.name, r.usage_count]))
+
+  // 无关键词：只展示所选客户最近商品（复购零输入）；未选客户则不展示
+  const pool =
+    !keyword && input.customerId
+      ? candidates.filter((c) => c.customerId === input.customerId)
+      : candidates
+  return rankHistoryProducts(pool, {
+    customerId: input.customerId,
+    keyword,
+    aliases,
+    usageByProductName,
+    limit: input.limit ?? (keyword ? 10 : 5),
+  })
+}
+
+/** 记住叫法：把用户输入的词记为产品别名，指向带入的商品名 */
+export async function rememberProductAlias(input: {
+  alias: string
+  target: string
+  customerId?: string | null
+}): Promise<{ ok: boolean }> {
+  const user = await requireUser()
+  const alias = input.alias.trim()
+  const target = input.target.trim()
+  if (!alias || !target || alias.toLowerCase() === target.toLowerCase()) return { ok: false }
+  if (input.customerId) {
+    await query(
+      `INSERT INTO erp.aliases (kind, alias, target, customer_id, created_by)
+       VALUES ('product', $1, $2, $3, $4)
+       ON CONFLICT (customer_id, kind, alias) WHERE customer_id IS NOT NULL
+       DO UPDATE SET target = EXCLUDED.target, usage_count = erp.aliases.usage_count + 1`,
+      [alias, target, input.customerId, user.id],
+    )
+  } else {
+    await query(
+      `INSERT INTO erp.aliases (kind, alias, target, created_by)
+       VALUES ('product', $1, $2, $3)
+       ON CONFLICT (kind, alias) WHERE customer_id IS NULL
+       DO UPDATE SET target = EXCLUDED.target, usage_count = erp.aliases.usage_count + 1`,
+      [alias, target, user.id],
+    )
+  }
+  return { ok: true }
+}
+
+// ─── 一句话录入 ───────────────────────────────────────────────────────────────
+
+type LlmConfig = { baseUrl: string; apiKey: string; model: string; sendAmounts: boolean }
+
+function llmConfigFromEnv(): LlmConfig | null {
+  const baseUrl = process.env.LLM_API_BASE_URL?.trim()
+  const model = process.env.LLM_MODEL?.trim()
+  if (!baseUrl || !model) return null
+  return {
+    baseUrl: baseUrl.replace(/\/+$/, ''),
+    // 本地 Ollama 等可不设 key；云 API 必须设
+    apiKey: process.env.LLM_API_KEY?.trim() ?? '',
+    model,
+    sendAmounts: process.env.LLM_SEND_AMOUNTS === '1',
+  }
+}
+
+const LLM_SYSTEM_PROMPT = `你是桌游/卡牌印刷 ERP 的订单信息抽取助手。从用户文本（一句话、合同或邮件片段）中抽取订单字段，只输出 JSON，不要解释。
+字段：{"customerName":string|null,"title":string|null,"productName":string|null,"sets":number|null,"poNumber":string|null,"currency":string|null,"totalAmount":number|null,"expectedShipDate":"YYYY-MM-DD"|null,"card":{"quantity":number|null,"sizeMm":string|null,"paperType":string|null,"paperWeight":number|null,"colorMode":"4c-4c"|"4c-1c"|"4c-0c"|"1c-1c"|null,"finish":string|null,"roundedCorner":boolean|null},"box":{"boxType":string|null,"outerSizeMm":string|null,"finish":string|null}}
+规则：只抽取原文明确出现的信息，原文没有的一律填 null，绝不猜测金额、数量、日期；客户名可能已被替换为「客户A」等代号，原样返回代号即可。`
+
+async function callLlm(cfg: LlmConfig, desensitizedText: string): Promise<unknown> {
+  const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}),
+    },
+    body: JSON.stringify({
+      model: cfg.model,
+      temperature: 0,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: LLM_SYSTEM_PROMPT },
+        { role: 'user', content: desensitizedText },
+      ],
+    }),
+    signal: AbortSignal.timeout(30_000),
+  })
+  if (!res.ok) throw new Error(`LLM HTTP ${res.status}`)
+  const j = (await res.json()) as {
+    choices?: Array<{ message?: { content?: string } }>
+  }
+  const content = j.choices?.[0]?.message?.content ?? ''
+  const jsonText = content.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim()
+  return JSON.parse(jsonText)
+}
+
+export async function parseSmartOrderEntry(input: {
+  text: string
+  customerId?: string | null
+}): Promise<SmartParseResult> {
+  await requireUser()
+  const text = input.text.trim().slice(0, 20_000)
+  const [customerRows, aliases] = await Promise.all([
+    query<CustomerRef>(`SELECT id, code, name FROM erp.customers WHERE active = true`),
+    listAliases(),
+  ])
+  const customers = customerRows.rows
+
+  // 1) 规则解析打底（金额/数量/日期等关键字段本地提取）
+  let { fields, sources, warnings } = parseOrderTextByRules(text, { customers, aliases })
+  let engine: SmartParseResult['engine'] = 'rule'
+
+  // 已选客户优先于文本匹配
+  if (input.customerId) {
+    const chosen = customers.find((c) => c.id === input.customerId)
+    if (chosen) {
+      fields.customerId = chosen.id
+      fields.customerNameHint = chosen.name
+      sources.customerId = '已选客户'
+    }
+  }
+
+  // 2) 配置了模型则脱敏后调用，失败降级回规则结果
+  const cfg = llmConfigFromEnv()
+  if (cfg) {
+    try {
+      const { text: safeText } = desensitizeForLlm(text, {
+        customers,
+        aliases,
+        sendAmounts: cfg.sendAmounts,
+      })
+      const llmRaw = await callLlm(cfg, safeText)
+      const merged = mergeLlmOutput({ fields, sources, warnings }, llmRaw, text, customers, aliases)
+      fields = merged.fields
+      sources = merged.sources
+      warnings = merged.warnings
+      engine = 'llm'
+    } catch (e) {
+      logServerError('parseSmartOrderEntry LLM', e)
+      warnings.push('AI 解析调用失败，已降级为规则解析')
+    }
+  } else {
+    warnings.push('未配置大模型（LLM_API_BASE_URL/LLM_MODEL），当前为规则解析')
+  }
+
+  // 3) 历史同类商品补全缺失规格
+  let history: HistoryProductCard | null = null
+  const keyword = fields.productName ?? ''
+  if (keyword || fields.customerId) {
+    const cards = await searchHistoryProducts({
+      customerId: fields.customerId,
+      keyword,
+      limit: 5,
+    })
+    // 补全优先同客户；无同客户时只在关键词明确命中时用其他客户规格
+    history =
+      cards.find((c) => c.sameCustomer) ?? (keyword ? (cards[0] ?? null) : null)
+    if (history && !history.sameCustomer) {
+      warnings.push(`规格参考了其他客户的历史订单 ${history.orderCode}，请核对是否适用`)
+    }
+    if (history?.stale) {
+      warnings.push(`历史订单 ${history.orderCode} 超过 6 个月，价格可能已变动`)
+    }
+  }
+
+  const { product, sources: finalSources } = buildProductDraft(fields, sources, history)
+  if (!fields.customerId && !warnings.some((w) => w.includes('客户'))) {
+    warnings.push('未识别到客户，请手动选择')
+  }
+
+  return {
+    engine,
+    fields,
+    product,
+    sources: finalSources,
+    warnings,
+    historyOrderCode: history?.orderCode ?? null,
+  }
+}

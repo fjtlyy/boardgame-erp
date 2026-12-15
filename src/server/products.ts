@@ -18,6 +18,8 @@ export type ProductTemplateComponent = {
 export type ProductTemplateSummary = {
   id: string
   name: string
+  customerId: string | null
+  sets: number | null
   componentCount: number
   usageCount: number
   lastUsedAt: string
@@ -30,12 +32,14 @@ export type ProductTemplate = ProductTemplateSummary & {
 type Row = {
   id: string
   name: string
+  customer_id: string | null
+  sets: number | null
   components: ProductTemplateComponent[]
   usage_count: number
   last_used_at: string
 }
 
-const ALL_COLS = 'id, name, components, usage_count, last_used_at'
+const ALL_COLS = 'id, name, customer_id, sets, components, usage_count, last_used_at'
 
 export async function listProductTemplates(): Promise<ProductTemplateSummary[]> {
   await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
@@ -45,6 +49,8 @@ export async function listProductTemplates(): Promise<ProductTemplateSummary[]> 
   return r.rows.map((row) => ({
     id: row.id,
     name: row.name,
+    customerId: row.customer_id,
+    sets: row.sets,
     componentCount: Array.isArray(row.components) ? row.components.length : 0,
     usageCount: row.usage_count,
     lastUsedAt: row.last_used_at,
@@ -89,13 +95,21 @@ export async function listAccessoryCodesWithPersistedSku(): Promise<string[]> {
   return Array.from(out).sort()
 }
 
-export async function getProductTemplate(name: string): Promise<ProductTemplate | null> {
+export async function getProductTemplate(
+  name: string,
+  customerId?: string | null,
+): Promise<ProductTemplate | null> {
   await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
   const trimmed = name.trim()
   if (!trimmed) return null
-  const r = await query<Row>(`SELECT ${ALL_COLS} FROM erp.product_templates WHERE name = $1`, [
-    trimmed,
-  ])
+  // 客户专属模板优先，其次通用模板，避免串客户
+  const r = await query<Row>(
+    `SELECT ${ALL_COLS} FROM erp.product_templates
+     WHERE name = $1 AND (customer_id = $2 OR customer_id IS NULL)
+     ORDER BY (customer_id IS NOT NULL) DESC, last_used_at DESC
+     LIMIT 1`,
+    [trimmed, customerId ?? null],
+  )
   if (r.rows.length === 0) return null
   const row = r.rows[0]
   const components = Array.isArray(row.components)
@@ -110,6 +124,8 @@ export async function getProductTemplate(name: string): Promise<ProductTemplate 
   return {
     id: row.id,
     name: row.name,
+    customerId: row.customer_id,
+    sets: row.sets,
     components,
     componentCount: components.length,
     usageCount: row.usage_count,
@@ -125,11 +141,15 @@ export async function touchProductTemplateInTx(
   client: PoolClient,
   name: string,
   components: ProductTemplateComponent[],
+  opts?: { customerId?: string | null; sets?: number | null; sourceOrderId?: string | null },
 ): Promise<void> {
   const trimmed = name.trim()
   if (!trimmed) return
-  await client.query(`SELECT erp.product_template_touch($1, $2::jsonb)`, [
+  await client.query(`SELECT erp.product_template_touch($1, $2::jsonb, $3, $4, $5)`, [
     trimmed,
     JSON.stringify(components),
+    opts?.customerId ?? null,
+    opts?.sets ?? null,
+    opts?.sourceOrderId ?? null,
   ])
 }

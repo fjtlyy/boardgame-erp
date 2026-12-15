@@ -18,9 +18,10 @@ export async function GET(req: NextRequest) {
   }
   const url = new URL(req.url)
   const name = url.searchParams.get('name')
+  const customerId = url.searchParams.get('customerId')
   try {
     if (name) {
-      const tpl = await getProductTemplate(name)
+      const tpl = await getProductTemplate(name, customerId)
       return NextResponse.json({ ok: true, template: tpl })
     }
     const list = await listProductTemplates()

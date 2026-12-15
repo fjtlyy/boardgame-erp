@@ -1,9 +1,10 @@
 import Link from 'next/link'
-import { Plus } from 'lucide-react'
+import { Plus, Search } from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
 import {
   Table,
   TableBody,
@@ -29,7 +30,9 @@ export default async function OrdersListPage(props: {
     .map((s) => s.trim())
     .filter(Boolean) as OrderStatus[]
 
+  const keyword = (get('q') ?? '').trim()
   const filter: OrderListFilter = {
+    keyword: keyword || undefined,
     statuses: statuses.length ? statuses : undefined,
     exceptions: isOn('exceptions'),
     overdue: isOn('overdue'),
@@ -42,6 +45,7 @@ export default async function OrdersListPage(props: {
     unshipped: isOn('unshipped'),
   }
   const hasFilter =
+    !!keyword ||
     !!filter.statuses ||
     !!filter.exceptions ||
     !!filter.overdue ||
@@ -56,6 +60,7 @@ export default async function OrdersListPage(props: {
   const orders = await listOrders(filter)
 
   const activeFilters: string[] = []
+  if (keyword) activeFilters.push(`关键词=${keyword}`)
   if (statuses.length) {
     activeFilters.push(
       '状态=' + statuses.map((s) => ORDER_STATUS_LABELS[s] ?? s).join(' / '),
@@ -104,6 +109,26 @@ export default async function OrdersListPage(props: {
           </Link>
         </Button>
       </div>
+
+      <form method="get" action="/orders" className="flex items-center gap-2 max-w-md">
+        <div className="relative flex-1">
+          <Search className="size-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            name="q"
+            defaultValue={keyword}
+            placeholder="搜订单号 / 标题 / PO / 客户 / 商品 / 规格（多词 AND）"
+            className="pl-8"
+          />
+        </div>
+        <Button type="submit" variant="outline">
+          搜索
+        </Button>
+        {keyword && (
+          <Button asChild variant="ghost">
+            <Link href="/orders">清除</Link>
+          </Button>
+        )}
+      </form>
 
       <Card>
         <CardHeader>

@@ -18,11 +18,12 @@ export async function GET(req: NextRequest) {
   }
   const url = new URL(req.url)
   const code = url.searchParams.get('code')
+  const customerId = url.searchParams.get('customerId')
   if (!code) {
     return NextResponse.json({ ok: false, error: 'Missing query: code=...' }, { status: 400 })
   }
   try {
-    const row = await getAccessoryLastValues(code)
+    const row = await getAccessoryLastValues(code, customerId)
     return NextResponse.json({ ok: true, code, values: row?.values ?? null })
   } catch (e) {
     const requestId = logServerError('GET /api/accessory-last-values', e)

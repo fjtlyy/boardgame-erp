@@ -152,7 +152,7 @@ type PreparedOrderItems =
       ok: true
       itemsWithIds: ComponentItem[]
       dictEntries: Array<{ groupKey: string; value: string }>
-      groupBuckets: Map<string, { name: string; components: ProductTemplateComponent[] }>
+      groupBuckets: Map<string, { name: string; sets: number | null; components: ProductTemplateComponent[] }>
     }
   | { ok: false; errors: Array<{ path: string[]; message: string }> }
 
@@ -164,7 +164,7 @@ function prepareOrderItemsFromInput(
   const dictEntries: Array<{ groupKey: string; value: string }> = []
   const groupBuckets = new Map<
     string,
-    { name: string; components: ProductTemplateComponent[] }
+    { name: string; sets: number | null; components: ProductTemplateComponent[] }
   >()
 
   // 配件 id 重复会让发货/分配触发器与分配视图匹配到任意一行、数量口径错乱，
@@ -248,6 +248,7 @@ function prepareOrderItemsFromInput(
       if (productGroup) {
         const bucket = groupBuckets.get(productGroup) ?? {
           name: productName,
+          sets: productSets ?? null,
           components: [],
         }
         bucket.components.push({ accessoryCode: raw.type, values })
@@ -349,18 +350,23 @@ export async function createOrder(input: NewOrderInput): Promise<CreateOrderResu
         ])
       }
 
-      // 商品模板 upsert（同事务）
+      // 商品模板 upsert（同事务，按客户维度存，避免串客户）
       for (const bucket of groupBuckets.values()) {
-        await touchProductTemplateInTx(client, bucket.name, bucket.components)
+        await touchProductTemplateInTx(client, bucket.name, bucket.components, {
+          customerId: data.customerId,
+          sets: bucket.sets,
+          sourceOrderId: ins.rows[0].id,
+        })
       }
 
-      // 记录每个配件的最近一次填写值（用于下次选类型/种类自动带出）
+      // 记录每个配件的最近一次填写值（用于下次选类型/种类自动带出，按客户维度）
       // 标准类型用 code；custom 用 custom:<kindLabel>
       for (const it of itemsWithIds) {
         await touchAccessoryLastValuesInTx(
           client,
           accessoryLastValuesKey(it.type, it.values),
           it.values,
+          data.customerId,
         )
       }
 
@@ -462,7 +468,11 @@ export async function updateOrder(input: UpdateOrderInput): Promise<UpdateOrderR
       }
 
       for (const bucket of groupBuckets.values()) {
-        await touchProductTemplateInTx(client, bucket.name, bucket.components)
+        await touchProductTemplateInTx(client, bucket.name, bucket.components, {
+          customerId: data.customerId,
+          sets: bucket.sets,
+          sourceOrderId: data.orderId,
+        })
       }
 
       for (const it of itemsWithIds) {
@@ -470,6 +480,7 @@ export async function updateOrder(input: UpdateOrderInput): Promise<UpdateOrderR
           client,
           accessoryLastValuesKey(it.type, it.values),
           it.values,
+          data.customerId,
         )
       }
     })
@@ -536,6 +547,8 @@ export async function advanceOrderStatus(input: {
 
 // ─── Reads ────────────────────────────────────────────────────────────────────
 export type OrderListFilter = {
+  /** 关键词：订单号/标题/PO/客户/商品名/配件规格，多词 AND */
+  keyword?: string
   statuses?: OrderStatus[]
   exceptions?: boolean
   overdue?: boolean
@@ -559,6 +572,21 @@ export async function listOrders(filter?: OrderListFilter): Promise<OrderSummary
 
   if (filter?.statuses?.length) {
     where.push(`o.status::text = ANY(${P(filter.statuses)})`)
+  }
+  const keywordTokens = (filter?.keyword ?? '').split(/[\s,，、;；]+/).map((t) => t.trim()).filter(Boolean)
+  for (const token of keywordTokens) {
+    const like = P(`%${token.replace(/[\\%_]/g, '\\$&')}%`)
+    where.push(`(
+      o.code ILIKE ${like} ESCAPE '\\'
+      OR o.title ILIKE ${like} ESCAPE '\\'
+      OR o.customer_name ILIKE ${like} ESCAPE '\\'
+      OR EXISTS (
+        SELECT 1 FROM erp.orders oo
+        WHERE oo.id = o.id
+          AND (COALESCE(oo.po_number, '') ILIKE ${like} ESCAPE '\\'
+               OR oo.components::text ILIKE ${like} ESCAPE '\\')
+      )
+    )`)
   }
   if (filter?.unshipped) {
     where.push(`o.shipped_sets < o.total_sets`)

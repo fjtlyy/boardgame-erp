@@ -119,6 +119,9 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               <Link href={`/orders/${order.id}/edit`}>编辑订单</Link>
             </Button>
           )}
+          <Button variant="outline" size="sm" asChild>
+            <Link href={`/orders/new?copyFrom=${order.id}`}>复制为新订单</Link>
+          </Button>
           <OrderActions
             orderId={order.id}
             orderStatus={order.status as OrderStatus}

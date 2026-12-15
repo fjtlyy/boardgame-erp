@@ -31,9 +31,12 @@ export type { DraftProduct } from '@/components/forms/ProductDialog'
 export function BomBuilder({
   products,
   onChange,
+  customerId,
 }: {
   products: DraftProduct[]
   onChange: (products: DraftProduct[]) => void
+  /** 模板/最近值按客户维度匹配，避免串客户 */
+  customerId?: string | null
 }) {
   const [editing, setEditing] = useState<DraftProduct | null>(null)
   const [creating, setCreating] = useState(false)
@@ -59,7 +62,7 @@ export function BomBuilder({
     setSolePicker(false)
     if (r.kind === 'registered') {
       void (async () => {
-        const preset = await fetchAccessoryLastValues(r.code)
+        const preset = await fetchAccessoryLastValues(r.code, customerId)
         setSoleEditing({
           type: r.code,
           presetValues: preset ? stripSkuFromPreset(preset) : undefined,
@@ -70,7 +73,7 @@ export function BomBuilder({
     const kindLabel = r.kindLabel?.trim() || ''
     void (async () => {
       const key = accessoryLastValuesKey('custom', kindLabel ? { kindLabel } : {})
-      const preset = await fetchAccessoryLastValues(key)
+      const preset = await fetchAccessoryLastValues(key, customerId)
       setSoleEditing({
         type: 'custom',
         presetValues: {
@@ -152,9 +155,11 @@ export function BomBuilder({
         )}
       </CardContent>
 
-      {creating && <ProductDialog onClose={() => setCreating(false)} onSave={saveProduct} />}
+      {creating && (
+        <ProductDialog customerId={customerId} onClose={() => setCreating(false)} onSave={saveProduct} />
+      )}
       {editing && (
-        <ProductDialog initial={editing} onClose={() => setEditing(null)} onSave={saveProduct} />
+        <ProductDialog initial={editing} customerId={customerId} onClose={() => setEditing(null)} onSave={saveProduct} />
       )}
 
       {/* 散件快捷入口 */}
@@ -176,11 +181,15 @@ export function BomBuilder({
   )
 }
 
-async function fetchAccessoryLastValues(code: string): Promise<Record<string, unknown> | null> {
+async function fetchAccessoryLastValues(
+  code: string,
+  customerId?: string | null,
+): Promise<Record<string, unknown> | null> {
   try {
-    const res = await fetch(`/api/accessory-last-values?code=${encodeURIComponent(code)}`, {
-      cache: 'no-store',
-    })
+    const res = await fetch(
+      `/api/accessory-last-values?code=${encodeURIComponent(code)}${customerId ? `&customerId=${encodeURIComponent(customerId)}` : ''}`,
+      { cache: 'no-store' },
+    )
     const j = await res.json()
     if (j?.ok && j.values) return j.values as Record<string, unknown>
     return null

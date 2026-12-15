@@ -70,10 +70,13 @@ type TemplateMatch = {
 
 export function ProductDialog({
   initial,
+  customerId,
   onClose,
   onSave,
 }: {
   initial?: DraftProduct
+  /** 模板/最近值按客户维度匹配，避免串客户 */
+  customerId?: string | null
   onClose: () => void
   onSave: (product: DraftProduct) => void
 }) {
@@ -107,7 +110,9 @@ export function ProductDialog({
       lastFetchedRef.current = trimmed
       setMatchLoading(true)
       try {
-        const res = await fetch(`/api/product-templates?name=${encodeURIComponent(trimmed)}`)
+        const res = await fetch(
+          `/api/product-templates?name=${encodeURIComponent(trimmed)}${customerId ? `&customerId=${encodeURIComponent(customerId)}` : ''}`,
+        )
         const j = await res.json()
         if (j?.ok && j.template) {
           setTemplateMatch({
@@ -124,7 +129,7 @@ export function ProductDialog({
       }
     }, 250)
     return () => window.clearTimeout(id)
-  }, [name])
+  }, [name, customerId])
 
   function loadTemplate() {
     if (!templateMatch) return
@@ -145,7 +150,7 @@ export function ProductDialog({
     setPickerOpen(false)
     if (r.kind === 'registered') {
       void (async () => {
-        const preset = await fetchAccessoryLastValues(r.code)
+        const preset = await fetchAccessoryLastValues(r.code, customerId)
         setEditingCmp({
           type: r.code,
           presetValues: preset ? stripSkuFromPreset(preset) : undefined,
@@ -156,7 +161,7 @@ export function ProductDialog({
     const kindLabel = r.kindLabel?.trim() || ''
     void (async () => {
       const key = accessoryLastValuesKey('custom', kindLabel ? { kindLabel } : {})
-      const preset = await fetchAccessoryLastValues(key)
+      const preset = await fetchAccessoryLastValues(key, customerId)
       setEditingCmp({
         type: 'custom',
         presetValues: {
@@ -331,11 +336,15 @@ export function ProductDialog({
   )
 }
 
-async function fetchAccessoryLastValues(code: string): Promise<Record<string, unknown> | null> {
+async function fetchAccessoryLastValues(
+  code: string,
+  customerId?: string | null,
+): Promise<Record<string, unknown> | null> {
   try {
-    const res = await fetch(`/api/accessory-last-values?code=${encodeURIComponent(code)}`, {
-      cache: 'no-store',
-    })
+    const res = await fetch(
+      `/api/accessory-last-values?code=${encodeURIComponent(code)}${customerId ? `&customerId=${encodeURIComponent(customerId)}` : ''}`,
+      { cache: 'no-store' },
+    )
     const j = await res.json()
     if (j?.ok && j.values) return j.values as Record<string, unknown>
     return null

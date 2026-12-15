@@ -13,25 +13,115 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Textarea } from '@/components/ui/textarea'
 import { invalidateDictionary } from '@/components/forms/useDictionary'
 import { collectDictKeys } from '@/config/accessoryConfig'
+import { generateClientId } from '@/lib/client-id'
+import type { HistoryProductCard, SmartParseResult } from '@/lib/smart-order-entry'
 import type { Customer } from '@/server/customers'
 import { createOrder } from '@/server/orders'
 
 import { BomBuilder, type DraftProduct } from './BomBuilder'
+import { SmartEntryPanel } from './SmartEntryPanel'
 
-export function NewOrderForm({ customers }: { customers: Customer[] }) {
+export type NewOrderInitial = {
+  customerId?: string
+  title?: string
+  currency?: string
+  products?: DraftProduct[]
+  /** 复制来源订单号，展示溯源提示 */
+  sourceOrderCode?: string
+}
+
+export function NewOrderForm({
+  customers,
+  initial,
+}: {
+  customers: Customer[]
+  initial?: NewOrderInitial
+}) {
   const router = useRouter()
-  const [customerId, setCustomerId] = useState<string>('')
-  const [title, setTitle] = useState('')
+  const [customerId, setCustomerId] = useState<string>(initial?.customerId ?? '')
+  const [title, setTitle] = useState(initial?.title ?? '')
   const [poNumber, setPoNumber] = useState('')
-  const [currency, setCurrency] = useState('USD')
+  const [currency, setCurrency] = useState(initial?.currency ?? 'USD')
   const [totalAmount, setTotalAmount] = useState<string>('')
   const [expectedShipDate, setExpectedShipDate] = useState('')
   const [notes, setNotes] = useState('')
-  const [products, setProducts] = useState<DraftProduct[]>([])
+  const [products, setProducts] = useState<DraftProduct[]>(initial?.products ?? [])
   const [submitting, setSubmitting] = useState(false)
+  // 智能带入的待确认字段（金额/套数高亮）与来源标注
+  const [amountNeedsConfirm, setAmountNeedsConfirm] = useState(false)
+  const [annotations, setAnnotations] = useState<string[]>(
+    initial?.sourceOrderCode
+      ? [`已复制订单 ${initial.sourceOrderCode} 的客户、商品与规格；PO 号、交期、金额已清空，请重新填写并确认套数。`]
+      : [],
+  )
 
   const totalComponents = products.reduce((n, p) => n + p.components.length, 0)
   const canSubmit = customerId && title.trim() && totalComponents > 0 && !submitting
+
+  function applyHistoryCard(card: HistoryProductCard) {
+    const draft: DraftProduct = {
+      draftId: generateClientId(),
+      name: card.productName,
+      sets: card.sets ?? 1000,
+      components: card.components.map((c) => {
+        const values = { ...c.values }
+        delete values.sku
+        return {
+          draftId: generateClientId(),
+          type: c.type,
+          alias: c.alias ?? undefined,
+          values,
+        }
+      }),
+    }
+    setProducts((ps) => [...ps, draft])
+    if (!title.trim() && card.productName) setTitle(card.productName)
+    if (!customerId) setCustomerId(card.customerId)
+    if (card.totalAmount != null && !totalAmount) {
+      setTotalAmount(String(card.totalAmount))
+      setCurrency(card.currency)
+      setAmountNeedsConfirm(true)
+    }
+    setAnnotations((a) => [
+      `商品「${card.productName || card.orderTitle}」规格来自历史订单 ${card.orderCode}（${card.orderDate}），套数 ${draft.sets.toLocaleString()} 套与金额请确认${card.stale ? '；该订单超 6 个月，价格可能已变动' : ''}。`,
+      ...a,
+    ])
+    toast.success(`已带入历史商品（来自 ${card.orderCode}），请确认套数与金额`)
+  }
+
+  function applyParsed(result: SmartParseResult) {
+    const f = result.fields
+    if (f.customerId) setCustomerId(f.customerId)
+    if (f.title) setTitle(f.title)
+    if (f.poNumber) setPoNumber(f.poNumber)
+    if (f.currency) setCurrency(f.currency)
+    if (f.totalAmount != null) {
+      setTotalAmount(String(f.totalAmount))
+      setAmountNeedsConfirm(true)
+    }
+    if (f.expectedShipDate) setExpectedShipDate(f.expectedShipDate)
+    if (result.product) {
+      const draft: DraftProduct = {
+        draftId: generateClientId(),
+        name: result.product.name,
+        sets: result.product.sets,
+        components: result.product.components.map((c) => ({
+          draftId: generateClientId(),
+          type: c.type,
+          alias: c.alias ?? undefined,
+          values: { ...c.values },
+        })),
+      }
+      setProducts((ps) => [...ps, draft])
+    }
+    const sourceText = Object.entries(result.sources)
+      .map(([k, v]) => `${k}=${v}`)
+      .join('；')
+    setAnnotations((a) => [
+      `${result.engine === 'llm' ? 'AI' : '规则'}解析预填完成${result.historyOrderCode ? `，缺失规格参考历史订单 ${result.historyOrderCode}` : ''}。字段来源：${sourceText || '无'}。套数与金额请确认。`,
+      ...a,
+    ])
+  }
 
   async function handleSubmit() {
     if (!canSubmit) return
@@ -77,6 +167,18 @@ export function NewOrderForm({ customers }: { customers: Customer[] }) {
 
   return (
     <div className="space-y-6">
+      <SmartEntryPanel
+        customerId={customerId}
+        onApplyCard={applyHistoryCard}
+        onApplyParsed={applyParsed}
+      />
+      {annotations.length > 0 && (
+        <ul className="rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-950/30 px-3 py-2 text-xs space-y-1">
+          {annotations.map((a, i) => (
+            <li key={i}>⚠ {a}</li>
+          ))}
+        </ul>
+      )}
       <Card>
         <CardHeader>
           <CardTitle className="text-base">订单信息</CardTitle>
@@ -134,9 +236,16 @@ export function NewOrderForm({ customers }: { customers: Customer[] }) {
                 type="number"
                 step="0.01"
                 value={totalAmount}
-                onChange={(e) => setTotalAmount(e.target.value)}
+                onChange={(e) => {
+                  setTotalAmount(e.target.value)
+                  setAmountNeedsConfirm(false)
+                }}
                 placeholder="0.00"
+                className={amountNeedsConfirm ? 'ring-2 ring-amber-400 bg-amber-50 dark:bg-amber-950/30' : undefined}
               />
+              {amountNeedsConfirm && (
+                <p className="text-xs text-amber-600">金额为智能带入，请确认</p>
+              )}
             </div>
             <div className="col-span-6 md:col-span-4 space-y-1.5">
               <Label className="text-xs">预计出货日</Label>
@@ -154,7 +263,7 @@ export function NewOrderForm({ customers }: { customers: Customer[] }) {
         </CardContent>
       </Card>
 
-      <BomBuilder products={products} onChange={setProducts} />
+      <BomBuilder products={products} onChange={setProducts} customerId={customerId || null} />
 
       <div className="flex items-center justify-end gap-2 sticky bottom-0 bg-background/80 backdrop-blur py-3 border-t -mx-6 px-6">
         <Button variant="ghost" onClick={() => router.push('/orders')}>取消</Button>

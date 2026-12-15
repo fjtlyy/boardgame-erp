@@ -178,7 +178,7 @@ export function EditOrderForm({
         </CardContent>
       </Card>
 
-      <BomBuilder products={products} onChange={setProducts} />
+      <BomBuilder products={products} onChange={setProducts} customerId={customerId || null} />
 
       <div className="flex items-center justify-end gap-2 sticky bottom-0 bg-background/80 backdrop-blur py-3 border-t -mx-6 px-6">
         <Button variant="ghost" onClick={() => router.push(`/orders/${orderId}`)}>
