@@ -337,6 +337,9 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                         <Button size="sm" variant="secondary" asChild>
                           <Link href={`/shipments/${s.id}/invoice`}>开票（网页）</Link>
                         </Button>
+                        <Button size="sm" variant="secondary" asChild>
+                          <Link href={`/shipments/${s.id}/customs`}>出口单证（六单证）</Link>
+                        </Button>
                         <ShipmentInvoiceActions shipmentId={s.id} />
                         {s.trackingNo && (
                           <span className="text-xs text-muted-foreground">
