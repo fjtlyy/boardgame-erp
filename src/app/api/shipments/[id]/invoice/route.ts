@@ -1,4 +1,5 @@
 import { logServerError } from '@/lib/server-errors'
+import { getCurrentUser } from '@/server/auth'
 import { buildShipmentInvoiceDocxBuffer } from '@/server/shipment-invoice-export'
 
 export const dynamic = 'force-dynamic'
@@ -12,6 +13,11 @@ export async function GET(
   request: Request,
   context: { params: Promise<{ id: string }> },
 ): Promise<Response> {
+  // 合同/发票导出仅管理员（不只靠 middleware 的登录校验）
+  const user = await getCurrentUser()
+  if (!user) return new Response('未登录', { status: 401 })
+  if (user.role !== 'admin') return new Response('需要管理员权限', { status: 403 })
+
   const { id } = await context.params
   const url = new URL(request.url)
   const format = url.searchParams.get('format')

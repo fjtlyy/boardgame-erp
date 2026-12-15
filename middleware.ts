@@ -1,16 +1,14 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { jwtVerify } from 'jose'
 
+import { isPublicRegisterAllowed } from '@/lib/register-policy'
+
 const SESSION_COOKIE = 'erp_session'
 
 const PUBLIC_PREFIXES = ['/login', '/register', '/api/health']
 
 function isPublicPath(pathname: string) {
   return PUBLIC_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`))
-}
-
-function isRegisterAllowed() {
-  return process.env.ALLOW_PUBLIC_REGISTER !== '0'
 }
 
 function sessionSecretKey() {
@@ -22,7 +20,7 @@ function sessionSecretKey() {
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl
 
-  if (!isRegisterAllowed() && (pathname === '/register' || pathname.startsWith('/register/'))) {
+  if (!isPublicRegisterAllowed() && (pathname === '/register' || pathname.startsWith('/register/'))) {
     return NextResponse.redirect(new URL('/login', req.url))
   }
 

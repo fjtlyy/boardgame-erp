@@ -24,7 +24,7 @@ Next.js 16 + PostgreSQL：订单、BOM、拆单、分批发货。
 
 可选：
 
-- `ALLOW_PUBLIC_REGISTER=0` — 关闭 `/register`（公网推荐）
+- `ALLOW_PUBLIC_REGISTER=1` — 开放 `/register` 自助注册（默认关闭；仅在确需新账号自助注册时临时开启）
 - `ENABLE_HSTS=1` — 已上 HTTPS 时开启 HSTS（见 `next.config.ts`）
 - `LOG_LEVEL` — 默认生产 `info`
 
@@ -100,7 +100,7 @@ sudo DB_USER=erp_app DB_NAME=postgres deploy/install-pg-backup.sh
 以下建议在对外开放前完成：
 
 1. **RBAC / 多租户**：`erp.users.role` 已存在；按需为业务表加 `tenant_id`，在 Server Action 内按角色/租户过滤。可使用 [`requireAdmin`](src/server/auth.ts) 保护管理类接口。
-2. **注册与限流**：已支持 `ALLOW_PUBLIC_REGISTER=0`；对登录、导出等接口在 nginx 或网关做 `limit_req`，`/api/*` 视情况加 CSRF 或仅允许同源。
+2. **注册与限流**：自助注册默认关闭（`ALLOW_PUBLIC_REGISTER=1` 才开放）；对登录、导出等接口在 nginx 或网关做 `limit_req`，`/api/*` 视情况加 CSRF 或仅允许同源。
 3. **HTTPS + HSTS**：nginx / Caddy + Let’s Encrypt，设置 `ENABLE_HSTS=1`。
 4. **审计**：新增 `erp.audit_log` 表，记录关键写操作。
 5. **CI**：已提供 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)（lint、typecheck、`pnpm test`、build）。数据库集成测试仍用 `pnpm test:*` 在预发布环境执行。

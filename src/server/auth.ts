@@ -6,6 +6,7 @@ import { cookies, headers } from 'next/headers'
 import { redirect } from 'next/navigation'
 
 import { query } from '@/lib/db'
+import { isPublicRegisterAllowed } from '@/lib/register-policy'
 
 const SESSION_COOKIE = 'erp_session'
 
@@ -74,9 +75,13 @@ export async function loginAction(username: string, password: string) {
 export async function registerAction(username: string, password: string) {
   'use server'
 
+  // 动作内再校验一次开关，不只靠 middleware 拦 /register 路径：
+  // Server Action 是 POST 端点，路径拦截不是唯一防线。
+  if (!isPublicRegisterAllowed()) return { ok: false as const, error: 'REGISTER_DISABLED' as const }
+
   const u = username.trim()
   if (!u) return { ok: false as const, error: 'INVALID_INPUT' as const }
-  if (password.length < 6) return { ok: false as const, error: 'INVALID_INPUT' as const }
+  if (password.length < 10) return { ok: false as const, error: 'INVALID_INPUT' as const }
 
   const passwordHash = await bcrypt.hash(password, 10)
 
@@ -119,10 +124,20 @@ export async function requireUser(): Promise<SessionUser> {
   return user
 }
 
-/** 公网阶段：仅管理员可调用的 Server Action 入口用 */
+/** 仅管理员可访问的页面入口用（非 admin 跳回首页） */
 export async function requireAdmin(): Promise<SessionUser> {
   const user = await requireUser()
   if (user.role !== 'admin') redirect('/')
   return user
+}
+
+/**
+ * API 路由 / 返回结果型的 Server Action 用：非 admin 返回 null，
+ * 由调用方返回 403 或错误结果（requireAdmin 的 redirect 不适合这类入口，
+ * fetch 拿到重定向 HTML 会解析失败）。
+ */
+export async function getAdminUser(): Promise<SessionUser | null> {
+  const user = await getCurrentUser()
+  return user?.role === 'admin' ? user : null
 }
 

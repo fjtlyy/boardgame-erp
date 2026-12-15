@@ -6,6 +6,7 @@ import {
   EXPORT_SUPPLY_CONTRACT_INTRO,
   EXPORT_SUPPLY_CONTRACT_TITLE,
 } from '@/lib/export-supply-contract-boilerplate'
+import { requireAdmin } from '@/server/auth'
 import { formatContractMoney, getSubContractPrintModel } from '@/server/subcontract-export'
 
 import { PrintButton } from './PrintButton'
@@ -13,6 +14,8 @@ import { PrintButton } from './PrintButton'
 export const dynamic = 'force-dynamic'
 
 export default async function SubContractPrintPage({ params }: { params: Promise<{ id: string }> }) {
+  // 子合同打印与导出同级，仅管理员
+  await requireAdmin()
   const { id } = await params
   const model = await getSubContractPrintModel(id)
   if (!model) notFound()

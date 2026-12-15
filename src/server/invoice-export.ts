@@ -174,8 +174,10 @@ export async function buildInvoiceContractDocxBuffer(model: InvoiceModel): Promi
   const title = String(cj.title ?? '出口产品供需合同')
   const contractNo = String(cj.contractNo ?? '')
   const signedAt = String(cj.signedAt ?? model.invoiceDate)
-  const lines = Array.isArray(cj.lines) ? (cj.lines as Record<string, unknown>[]) : []
-  const total = Number(cj.totalAmount ?? model.totals.amountIncTax) || model.totals.amountIncTax
+  const cjLines = Array.isArray(cj.lines) ? (cj.lines as Record<string, unknown>[]) : []
+  // 金额与行数量/单价以发票数据为准，不采用合同 JSON 里的 totalAmount/行金额
+  // （旧数据可能被客户端伪造）；合同 JSON 只提供规格/品名等描述性字段。
+  const total = model.totals.amountIncTax
   const clauses = Array.isArray(cj.clauses) ? (cj.clauses as unknown[]) : []
 
   const doc = new Document({
@@ -219,13 +221,14 @@ export async function buildInvoiceContractDocxBuffer(model: InvoiceModel): Promi
                   cell('总金额', { bold: true, wPct: 8, align: AlignmentType.RIGHT }),
                 ],
               }),
-              ...lines.map((ln) => {
-                const spec = String(ln.spec ?? '')
-                const pn = String(ln.productName ?? '')
-                const qty = String(ln.quantity ?? '')
-                const unit = String(ln.unit ?? '')
-                const up = String(ln.unitPriceIncTax ?? '')
-                const lt = String(ln.lineTotal ?? '')
+              ...model.lines.map((ln, i) => {
+                const cl = cjLines[i] ?? {}
+                const spec = String(cl.spec ?? ln.itemName)
+                const pn = String(cl.productName ?? ln.itemName)
+                const qty = String(ln.quantity)
+                const unit = ln.unit ?? '件'
+                const up = String(ln.unitPrice)
+                const lt = (Math.round(ln.quantity * ln.unitPrice * 100) / 100).toFixed(2)
                 return new TableRow({
                   children: [
                     cell(spec, { wPct: 36 }),

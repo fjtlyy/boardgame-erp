@@ -5,6 +5,7 @@ import 'server-only'
 import { z } from 'zod'
 
 import { EXPORT_SUPPLY_CONTRACT_DEMAND_SIDE_NAME } from '@/lib/export-supply-contract-boilerplate'
+import { normalizeContractJson, renderContractHtml, round2 } from '@/lib/invoice-contract'
 import { query, withTransaction } from '@/lib/db'
 import { toCnUpperMoney } from '@/lib/money-cn'
 import { redactActionError } from '@/lib/server-errors'
@@ -26,9 +27,11 @@ const UpsertInvoiceSchema = z.object({
   orderNo: z.string().trim().max(100).optional().nullable(),
   memo: z.string().trim().max(2000).optional().nullable(),
   lines: z.array(InvoiceLineSchema).min(1),
-  // 合同内容：若缺省则由后端按发票自动生成
+  // 合同描述性字段（合同编号、签订时间、每行规格/品名、是否确认）可由客户端提供；
+  // 金额、行数量/单价、供需方、confirmedAt 时间戳一律由服务端生成/重算，
+  // 客户端传入的同名字段会被忽略。contractHtml 不再接受（旧客户端传了也会被剥离），
+  // 合同 HTML 始终由服务端 renderContractHtml 生成。
   contractJson: z.record(z.string(), z.unknown()).optional().nullable(),
-  contractHtml: z.string().optional().nullable(),
 })
 
 export type InvoiceLineInput = z.input<typeof InvoiceLineSchema>
@@ -62,10 +65,6 @@ export type InvoiceModel = {
   contract: { contentJson: Record<string, unknown>; contentHtml: string | null } | null
 }
 
-function round2(n: number): number {
-  return Math.round(n * 100) / 100
-}
-
 function computeTotals(lines: InvoiceLineInput[]) {
   let amountIncTax = 0
   for (const ln of lines) {
@@ -79,120 +78,40 @@ function computeTotals(lines: InvoiceLineInput[]) {
   }
 }
 
-type ContractLine = {
-  spec: string
-  productName: string
-  quantity: number
-  unit: string
-  unitPriceIncTax: number
-  lineTotal: number
-}
-
-function defaultContractJson(input: {
-  buyerName: string
-  supplierName: string
-  supplierCode: string
-  signedAt: string
-  lines: ContractLine[]
-  total: number
-}) {
-  return {
-    version: 1,
-    title: '出口产品供需合同',
-    demandSide: { name: input.buyerName },
-    supplySide: { name: input.supplierName, code: input.supplierCode },
-    contractNo: '',
-    signedAt: input.signedAt,
-    lines: input.lines,
-    totalAmount: input.total,
-    clauses: [
-      '二、商品质量标准：供方按出口产品标准进行制造。',
-      '三、商品定价条款：商品定价，供需双方商定按以上单价确定价格。如因原料、材料、生产条件发生变化，需要动产品要求，应经供需双方协商，否则，造成损失由违约方承担经济责任。',
-      '四、包装方式及标准：按需方提供的尺码，由供方无偿提供出口包装物（料）',
-      '五、交货方式：工厂装箱',
-      '1.交货时间：20天，货工厂装箱。',
-      '2.运输方式：需方安排运输车辆，供方安排装车贴标',
-      '六、验收标准，方法及提出异议期限：大货完成后通知安排验货，验货通过后方可发货。',
-      '七、付款日期及结算方式：发票后30天内付清全款。',
-      '八、其他约定事项：',
-    ],
-    confirmedAt: null,
-  }
-}
-
-function renderContractHtml(contract: Record<string, unknown>): string {
-  // 简单 HTML（打印页用）；复杂排版由前端预览承担
-  const title = String(contract.title ?? '出口产品供需合同')
-  const demand = (contract.demandSide ?? {}) as Record<string, unknown>
-  const supply = (contract.supplySide ?? {}) as Record<string, unknown>
-  const contractNo = String(contract.contractNo ?? '')
-  const signedAt = String(contract.signedAt ?? '')
-  const lines = Array.isArray(contract.lines) ? (contract.lines as Record<string, unknown>[]) : []
-  const total = Number(contract.totalAmount ?? 0) || 0
-  const clauses = Array.isArray(contract.clauses) ? (contract.clauses as unknown[]) : []
-
-  const esc = (s: string) =>
-    s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-
-  const rows = lines
-    .map((ln) => {
-      const spec = esc(String(ln.spec ?? ''))
-      const productName = esc(String(ln.productName ?? ''))
-      const qty = esc(String(ln.quantity ?? ''))
-      const unit = esc(String(ln.unit ?? ''))
-      const up = esc(String(ln.unitPriceIncTax ?? ''))
-      const lt = esc(String(ln.lineTotal ?? ''))
-      return `<tr>
-  <td>${spec}</td><td></td><td>${productName}</td>
-  <td style="text-align:right">${qty}</td>
-  <td>${unit}</td>
-  <td style="text-align:right">${up}</td>
-  <td style="text-align:right">${lt}</td>
-</tr>`
-    })
-    .join('')
-
-  const clauseHtml = clauses
-    .map((c) => `<div style="margin-top:6px">${esc(String(c))}</div>`)
-    .join('')
-
-  return `
-<div style="font-family: ui-sans-serif, system-ui; color:#111">
-  <div style="text-align:center;font-size:20px;font-weight:700;margin-bottom:12px">${esc(title)}</div>
-  <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:10px">
-    <div>需方：${esc(String(demand.name ?? ''))}</div>
-    <div>合同编号：${esc(contractNo)}</div>
-  </div>
-  <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:10px">
-    <div>供方：${esc(String(supply.name ?? ''))}</div>
-    <div>签订时间：${esc(signedAt)}</div>
-  </div>
-  <div style="font-size:12px;margin:10px 0">供需双方本着平等互利、协商一致的原则，签订本合同，以资双方信守执行。</div>
-  <div style="border:1px solid #333">
-    <table style="width:100%;border-collapse:collapse;font-size:12px">
-      <thead>
-        <tr>
-          <th style="border-bottom:1px solid #333;border-right:1px solid #333;padding:6px;text-align:left">产品名称、种类、规格</th>
-          <th style="border-bottom:1px solid #333;border-right:1px solid #333;padding:6px">图片</th>
-          <th style="border-bottom:1px solid #333;border-right:1px solid #333;padding:6px;text-align:left">产品名称</th>
-          <th style="border-bottom:1px solid #333;border-right:1px solid #333;padding:6px;text-align:right">数量</th>
-          <th style="border-bottom:1px solid #333;border-right:1px solid #333;padding:6px">单位</th>
-          <th style="border-bottom:1px solid #333;border-right:1px solid #333;padding:6px;text-align:right">单价（含税）</th>
-          <th style="border-bottom:1px solid #333;padding:6px;text-align:right">总金额</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${rows}
-        <tr>
-          <td colspan="6" style="border-top:1px solid #333;border-right:1px solid #333;padding:6px;text-align:center">总计：</td>
-          <td style="border-top:1px solid #333;padding:6px;text-align:right">${esc(total.toFixed(2))}</td>
-        </tr>
-      </tbody>
-    </table>
-  </div>
-  <div style="margin-top:10px;font-size:12px">${clauseHtml}</div>
-</div>
-  `.trim()
+/**
+ * 读取已存合同时的规范化：不信任库里的 content_html（旧数据可能含客户端
+ * 注入的脚本），始终由规范化后的 JSON 重新生成 HTML；金额/行数据同样重算。
+ * confirmedAt 保留旧值——无法区分历史合法确认与伪造，上线前需人工核对存量合同。
+ */
+function toContractModel(
+  row: { content_json: unknown; content_html: string | null } | undefined,
+  ctx: {
+    buyerName: string
+    supplierName: string
+    supplierCode: string
+    invoiceDate: string
+    lines: Array<{ itemName: string; unit: string | null; quantity: number; unitPrice: number }>
+    total: number
+  },
+): InvoiceModel['contract'] {
+  if (!row) return null
+  const raw =
+    row.content_json && typeof row.content_json === 'object'
+      ? (row.content_json as Record<string, unknown>)
+      : {}
+  const contentJson = normalizeContractJson({
+    client: raw,
+    buyerName: ctx.buyerName,
+    supplierName: ctx.supplierName,
+    supplierCode: ctx.supplierCode,
+    signedAtFallback: ctx.invoiceDate,
+    lines: ctx.lines,
+    total: ctx.total,
+    confirmedAt: typeof raw.confirmedAt === 'string' && raw.confirmedAt ? raw.confirmedAt : null,
+    confirmedBy: typeof raw.confirmedBy === 'string' && raw.confirmedBy ? raw.confirmedBy : null,
+    defaultClauses: false,
+  })
+  return { contentJson, contentHtml: renderContractHtml(contentJson) }
 }
 
 export type InvoiceResult =
@@ -268,6 +187,16 @@ export async function getInvoiceByShipmentSupplier(input: {
     amountIncTaxCnUpper: String(totalsObj.amountIncTaxCnUpper ?? ''),
   }
 
+  const modelLines = lines.rows.map((r) => ({
+    lineNo: r.line_no,
+    itemName: r.item_name,
+    unit: r.unit,
+    quantity: Number(r.quantity),
+    unitPrice: Number(r.unit_price),
+    lineSubtotal: r.line_subtotal === null ? Number(r.quantity) * Number(r.unit_price) : Number(r.line_subtotal),
+    remark: r.remark,
+  }))
+
   return {
     id: h.id,
     shipmentId: h.shipment_id,
@@ -281,24 +210,15 @@ export async function getInvoiceByShipmentSupplier(input: {
     orderNo: h.order_no,
     memo: h.memo,
     totals,
-    lines: lines.rows.map((r) => ({
-      lineNo: r.line_no,
-      itemName: r.item_name,
-      unit: r.unit,
-      quantity: Number(r.quantity),
-      unitPrice: Number(r.unit_price),
-      lineSubtotal: r.line_subtotal === null ? Number(r.quantity) * Number(r.unit_price) : Number(r.line_subtotal),
-      remark: r.remark,
-    })),
-    contract: contract.rows.length
-      ? {
-          contentJson:
-            (contract.rows[0].content_json && typeof contract.rows[0].content_json === 'object'
-              ? (contract.rows[0].content_json as Record<string, unknown>)
-              : {}) ?? {},
-          contentHtml: contract.rows[0].content_html,
-        }
-      : null,
+    lines: modelLines,
+    contract: toContractModel(contract.rows[0], {
+      buyerName: h.buyer_name,
+      supplierName: h.sup_name,
+      supplierCode: h.sup_code,
+      invoiceDate: h.invoice_date,
+      lines: modelLines,
+      total: totals.amountIncTax,
+    }),
   }
 }
 
@@ -368,6 +288,16 @@ export async function getInvoiceById(id: string): Promise<InvoiceModel | null> {
     amountIncTaxCnUpper: String(totalsObj.amountIncTaxCnUpper ?? ''),
   }
 
+  const modelLines = lines.rows.map((r) => ({
+    lineNo: r.line_no,
+    itemName: r.item_name,
+    unit: r.unit,
+    quantity: Number(r.quantity),
+    unitPrice: Number(r.unit_price),
+    lineSubtotal: r.line_subtotal === null ? Number(r.quantity) * Number(r.unit_price) : Number(r.line_subtotal),
+    remark: r.remark,
+  }))
+
   return {
     id: h.id,
     shipmentId: h.shipment_id,
@@ -381,30 +311,23 @@ export async function getInvoiceById(id: string): Promise<InvoiceModel | null> {
     orderNo: h.order_no,
     memo: h.memo,
     totals,
-    lines: lines.rows.map((r) => ({
-      lineNo: r.line_no,
-      itemName: r.item_name,
-      unit: r.unit,
-      quantity: Number(r.quantity),
-      unitPrice: Number(r.unit_price),
-      lineSubtotal: r.line_subtotal === null ? Number(r.quantity) * Number(r.unit_price) : Number(r.line_subtotal),
-      remark: r.remark,
-    })),
-    contract: contract.rows.length
-      ? {
-          contentJson:
-            (contract.rows[0].content_json && typeof contract.rows[0].content_json === 'object'
-              ? (contract.rows[0].content_json as Record<string, unknown>)
-              : {}) ?? {},
-          contentHtml: contract.rows[0].content_html,
-        }
-      : null,
+    lines: modelLines,
+    contract: toContractModel(contract.rows[0], {
+      buyerName: h.buyer_name,
+      supplierName: h.sup_name,
+      supplierCode: h.sup_code,
+      invoiceDate: h.invoice_date,
+      lines: modelLines,
+      total: totals.amountIncTax,
+    }),
   }
 }
 
 export async function upsertInvoice(input: UpsertInvoiceInput): Promise<InvoiceResult> {
   const user = await getCurrentUser()
   if (!user) return { ok: false, errors: [{ path: [], message: '未登录' }] }
+  // 发票/合同的创建与修改仅管理员（合同确认也在这里发生，确认者即管理员）
+  if (user.role !== 'admin') return { ok: false, errors: [{ path: [], message: '需要管理员权限' }] }
 
   const parsed = UpsertInvoiceSchema.safeParse(input)
   if (!parsed.success) {
@@ -466,39 +389,36 @@ export async function upsertInvoice(input: UpsertInvoiceInput): Promise<InvoiceR
         )
       }
 
-      // auto contract model if missing/empty
+      // 合同 JSON 一律服务端规范化：客户端只能提供合同编号/签订时间/规格品名/
+      // 是否确认，金额与供需方以发票和供应商数据为准；confirmedAt 用服务端
+      // 时间戳并记录确认者（能走到这里的一定是 admin，见函数入口校验）。
+      // 合同 HTML 只由服务端生成，不接受客户端传入。
       const isEmptyContract = !data.contractJson || Object.keys(data.contractJson).length === 0
-      const contractLines: ContractLine[] = data.lines.map((ln) => {
-        const qty = ln.quantity
-        const unitPriceIncTax = ln.unitPrice
-        const lineTotal = Math.round(qty * unitPriceIncTax * 100) / 100
-        return {
-          spec: ln.itemName.trim(),
-          productName: ln.itemName.trim(),
-          quantity: qty,
-          unit: (ln.unit ?? '').trim() || '件',
-          unitPriceIncTax,
-          lineTotal,
-        }
-      })
       const supRow = (
         await client.query<{ name: string; code: string }>(
           `SELECT name, code::text AS code FROM erp.suppliers WHERE id = $1`,
           [data.supplierId],
         )
       ).rows[0]
-      const contractJson = isEmptyContract
-        ? (defaultContractJson({
-            buyerName: EXPORT_SUPPLY_CONTRACT_DEMAND_SIDE_NAME,
-            supplierName: supRow?.name ?? '',
-            supplierCode: supRow?.code ?? '',
-            signedAt: data.invoiceDate ?? new Date().toISOString().slice(0, 10),
-            lines: contractLines,
-            total: totals.amountIncTax,
-          }) as Record<string, unknown>)
-        : (data.contractJson as Record<string, unknown>)
-
-      const contractHtml = data.contractHtml ?? renderContractHtml(contractJson)
+      const clientConfirmed = !!data.contractJson?.confirmedAt
+      const contractJson = normalizeContractJson({
+        client: data.contractJson,
+        buyerName: EXPORT_SUPPLY_CONTRACT_DEMAND_SIDE_NAME,
+        supplierName: supRow?.name ?? '',
+        supplierCode: supRow?.code ?? '',
+        signedAtFallback: data.invoiceDate ?? new Date().toISOString().slice(0, 10),
+        lines: data.lines.map((ln) => ({
+          itemName: ln.itemName.trim(),
+          unit: ln.unit ?? null,
+          quantity: ln.quantity,
+          unitPrice: ln.unitPrice,
+        })),
+        total: totals.amountIncTax,
+        confirmedAt: clientConfirmed ? new Date().toISOString() : null,
+        confirmedBy: clientConfirmed ? user.username : null,
+        defaultClauses: isEmptyContract,
+      })
+      const contractHtml = renderContractHtml(contractJson)
       await client.query(
         `INSERT INTO erp.invoice_contracts (invoice_id, content_json, content_html)
          VALUES ($1, $2::jsonb, $3)

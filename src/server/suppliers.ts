@@ -10,7 +10,7 @@ import {
   type SupplierCategory,
 } from '@/server/supplier-meta'
 
-import { requireUser } from './auth'
+import { getAdminUser, requireUser } from './auth'
 
 const NewSupplierSchema = z.object({
   code: z.string().trim().min(1).max(64),
@@ -200,7 +200,11 @@ export async function restoreSupplier(id: string): Promise<SupplierMutationResul
 }
 
 async function setSupplierActive(id: string, active: boolean): Promise<SupplierMutationResult> {
-  await requireUser()
+  // 归档/恢复供应商仅管理员（新建/编辑仍为 staff 日常操作）
+  const admin = await getAdminUser()
+  if (!admin) {
+    return { ok: false, errors: [{ path: [], message: '需要管理员权限' }] }
+  }
   try {
     const r = await query<Row>(
       `UPDATE erp.suppliers SET active = $2 WHERE id = $1 RETURNING ${ALL_COLS}`,

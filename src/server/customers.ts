@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { query } from '@/lib/db'
 import { logServerError, genericActionError } from '@/lib/server-errors'
 
-import { requireUser } from './auth'
+import { getAdminUser, requireUser } from './auth'
 
 export type Customer = {
   id: string
@@ -180,7 +180,11 @@ export async function restoreCustomer(id: string): Promise<CustomerMutationResul
 }
 
 async function setCustomerActive(id: string, active: boolean): Promise<CustomerMutationResult> {
-  await requireUser()
+  // 归档/恢复客户仅管理员（新建/编辑仍为 staff 日常操作）
+  const admin = await getAdminUser()
+  if (!admin) {
+    return { ok: false, errors: [{ path: [], message: '需要管理员权限' }] }
+  }
   try {
     const r = await query<Row>(
       `UPDATE erp.customers SET active = $2 WHERE id = $1 RETURNING ${ALL_COLS}`,

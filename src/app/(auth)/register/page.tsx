@@ -20,6 +20,7 @@ export default async function RegisterPage(props: { searchParams?: Promise<{ err
 
     const res = await registerAction(username, password)
     if (!res.ok) {
+      if (res.error === 'REGISTER_DISABLED') redirect('/login')
       if (res.error === 'USERNAME_TAKEN') redirect('/register?error=USERNAME_TAKEN')
       redirect('/register?error=INVALID_INPUT')
     }
@@ -44,7 +45,7 @@ export default async function RegisterPage(props: { searchParams?: Promise<{ err
                 <div className="text-sm text-destructive">该用户名已存在</div>
               ) : null}
               {searchParams?.error === 'INVALID_INPUT' ? (
-                <div className="text-sm text-destructive">用户名不能为空，且密码至少 6 位</div>
+                <div className="text-sm text-destructive">用户名不能为空，且密码至少 10 位</div>
               ) : null}
               <div className="space-y-2">
                 <Label htmlFor="username">用户名</Label>
@@ -63,7 +64,7 @@ export default async function RegisterPage(props: { searchParams?: Promise<{ err
                   name="password"
                   type="password"
                   autoComplete="new-password"
-                  placeholder="至少 6 位"
+                  placeholder="至少 10 位"
                 />
               </div>
 

@@ -1,6 +1,7 @@
 import { notFound } from 'next/navigation'
 
 import { PrintButton } from './PrintButton'
+import { requireAdmin } from '@/server/auth'
 import { getInvoiceById } from '@/server/invoices'
 
 export const dynamic = 'force-dynamic'
@@ -12,6 +13,8 @@ export default async function InvoicePrintPage({
   params: Promise<{ id: string }>
   searchParams?: Promise<Record<string, string | string[] | undefined>>
 }) {
+  // 发票/合同打印与导出同级，仅管理员
+  await requireAdmin()
   const { id } = await params
   const inv = await getInvoiceById(id)
   if (!inv) notFound()
@@ -106,6 +109,8 @@ export default async function InvoicePrintPage({
               合同尚未确认，确认后才能打印/导出。
             </div>
           ) : contractHtml ? (
+            // contractHtml 由服务端 renderContractHtml 从规范化 JSON 生成（字段均转义），
+            // 不再渲染库里存的原始 HTML，见 src/server/invoices.ts toContractModel
             <div className="border rounded-md p-4" dangerouslySetInnerHTML={{ __html: contractHtml }} />
           ) : (
             <div className="whitespace-pre-wrap border rounded-md p-4 text-sm leading-6">—</div>
