@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { History, Loader2, Search, Sparkles } from 'lucide-react'
+import { History, Loader2, Search, Sparkles, Undo2 } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Badge } from '@/components/ui/badge'
@@ -10,7 +10,13 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import type { HistoryProductCard, SmartParseResult } from '@/lib/smart-order-entry'
+import {
+  gameNameSourceKey,
+  normalizeProductName,
+  type GameNameMatch,
+  type HistoryProductCard,
+  type SmartParseResult,
+} from '@/lib/smart-order-entry'
 
 /**
  * 智能录入面板：历史商品检索复用 + 一句话/合同文本录入。
@@ -18,11 +24,16 @@ import type { HistoryProductCard, SmartParseResult } from '@/lib/smart-order-ent
  */
 export function SmartEntryPanel({
   customerId,
+  existingProductNames,
   onApplyCard,
+  onRemoveProduct,
   onApplyParsed,
 }: {
   customerId: string
-  onApplyCard: (card: HistoryProductCard) => void
+  /** 订单里已有商品名：同名已存在时不自动重复带入 */
+  existingProductNames?: Array<string | null>
+  onApplyCard: (card: HistoryProductCard) => string | void
+  onRemoveProduct?: (draftId: string) => void
   onApplyParsed: (result: SmartParseResult) => void
 }) {
   const [keyword, setKeyword] = useState('')
@@ -33,6 +44,12 @@ export function SmartEntryPanel({
   const [parsing, setParsing] = useState(false)
   const [parseResult, setParseResult] = useState<SmartParseResult | null>(null)
   const seqRef = useRef(0)
+  const [autoLoaded, setAutoLoaded] = useState<{ card: HistoryProductCard; draftId: string } | null>(null)
+  const autoAppliedKeysRef = useRef(new Set<string>())
+  const existingNamesRef = useRef(existingProductNames ?? [])
+  useEffect(() => {
+    existingNamesRef.current = existingProductNames ?? []
+  }, [existingProductNames])
 
   const search = useCallback(
     async (kw: string) => {
@@ -67,6 +84,38 @@ export function SmartEntryPanel({
     const id = window.setTimeout(() => void search(keyword), keyword ? 300 : 0)
     return () => window.clearTimeout(id)
   }, [keyword, search])
+
+  // 游戏名精确同名自动加载最近一次全部数据（不要求先选客户；同名已在订单里则不重复带入）
+  useEffect(() => {
+    const name = keyword.trim()
+    if (name.length < 2) return
+    const id = window.setTimeout(async () => {
+      try {
+        const res = await fetch('/api/smart-order-entry/game-name', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, customerId: customerId || null }),
+        })
+        const j = await res.json()
+        const match = (j?.ok ? j.match : null) as GameNameMatch | null
+        const card = match?.kind === 'exact' ? match.autoLoad : null
+        if (!card) return
+        const key = gameNameSourceKey(card)
+        if (autoAppliedKeysRef.current.has(key)) return
+        const already = existingNamesRef.current.some(
+          (n) => n && normalizeProductName(n) === normalizeProductName(card.productName ?? ''),
+        )
+        if (already) return
+        autoAppliedKeysRef.current.add(key)
+        const draftId = onApplyCard(card)
+        if (draftId) setAutoLoaded({ card, draftId })
+      } catch {
+        // 自动加载失败不打扰手动搜索带入
+      }
+    }, 600)
+    return () => window.clearTimeout(id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [keyword, customerId])
 
   async function rememberAlias(card: HistoryProductCard) {
     const alias = keyword.trim()
@@ -120,7 +169,7 @@ export function SmartEntryPanel({
           <Sparkles className="size-4" /> 智能录入
         </CardTitle>
         <CardDescription>
-          输入产品关键词找该客户历史订单一键带入，或粘贴一句话/合同/邮件自动拆字段。带入内容均为预填，套数与金额会高亮待确认。
+          填入游戏名称，精确同名自动加载最近一次全部数据（套数与全部配件）；也可输关键词找历史订单带入，或粘贴一句话/合同/邮件自动拆字段。带入内容均为预填，套数与金额会高亮待确认。
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
@@ -134,13 +183,35 @@ export function SmartEntryPanel({
             <Input
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
-              placeholder="例：卡牌 / 黑芯 / playing cards（支持别名与多词）"
+              placeholder="填游戏名称自动加载最近数据，如：卡特岛；或输关键词 卡牌 / 黑芯"
               className="pl-8"
             />
             {searching && (
               <Loader2 className="size-4 animate-spin absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
             )}
           </div>
+          {autoLoaded && (
+            <div className="border rounded-md px-3 py-2 bg-emerald-500/5 border-emerald-500/30 text-emerald-900 dark:text-emerald-200 flex items-center justify-between gap-3">
+              <span className="text-sm truncate">
+                已自动加载「{autoLoaded.card.productName}」最近数据（{autoLoaded.card.customerName} ·{' '}
+                {autoLoaded.card.orderCode} · {autoLoaded.card.orderDate}），套数与全部配件已填入订单内容
+              </span>
+              {onRemoveProduct && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="shrink-0"
+                  onClick={() => {
+                    onRemoveProduct(autoLoaded.draftId)
+                    autoAppliedKeysRef.current.delete(gameNameSourceKey(autoLoaded.card))
+                    setAutoLoaded(null)
+                  }}
+                >
+                  <Undo2 className="size-4" /> 撤销
+                </Button>
+              )}
+            </div>
+          )}
           {cards.length > 0 ? (
             <ul className="space-y-2">
               {cards.map((card) => {

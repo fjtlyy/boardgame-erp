@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { Boxes, Layers, Loader2, Package, Pencil, Plus, Sparkles, Trash2 } from 'lucide-react'
+import { Boxes, History, Layers, Loader2, Package, Pencil, Plus, Sparkles, Trash2, Undo2 } from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -24,6 +24,13 @@ import {
   stripSkuFromPreset,
 } from '@/lib/accessory-last-values-key'
 import { generateClientId } from '@/lib/client-id'
+import {
+  decideGameNameAutoload,
+  draftFromHistoryCard,
+  gameNameSourceKey,
+  type GameNameMatch,
+  type HistoryProductCard,
+} from '@/lib/smart-order-entry'
 import {
   componentLabelFromValues,
   sortComponentsByAccessoryOrder,
@@ -63,9 +70,13 @@ function sortDraftComponents(components: DraftComponent[]): DraftComponent[] {
   }))
 }
 
-type TemplateMatch = {
-  name: string
-  components: Array<{ accessoryCode: string; values: Record<string, unknown> }>
+type LoadedSource = { key: string; card: HistoryProductCard }
+
+function snapshotOf(sets: number, components: DraftComponent[]): string {
+  return JSON.stringify({
+    sets,
+    components: components.map((c) => ({ type: c.type, alias: c.alias ?? null, values: c.values })),
+  })
 }
 
 export function ProductDialog({
@@ -93,58 +104,120 @@ export function ProductDialog({
     presetValues?: Record<string, unknown>
   } | null>(null)
 
-  // 模板匹配
-  const [templateMatch, setTemplateMatch] = useState<TemplateMatch | null>(null)
+  // 游戏名自动加载：填名称 → 精确同名自动加载最近一次全部数据，模糊给候选
+  const [match, setMatch] = useState<GameNameMatch | null>(null)
   const [matchLoading, setMatchLoading] = useState(false)
-  const lastFetchedRef = useRef<string>('')
+  const [loadedSource, setLoadedSource] = useState<LoadedSource | null>(null)
+  const [pendingConfirm, setPendingConfirm] = useState<HistoryProductCard | null>(null)
+  const nameTouchedRef = useRef(false)
+  const loadedKeyRef = useRef<string | null>(null)
+  const loadedSnapshotRef = useRef<string | null>(null)
+  const dismissedKeyRef = useRef<string | null>(null)
+  const undoRef = useRef<{
+    sets: number
+    components: DraftComponent[]
+    loadedSource: LoadedSource | null
+    snapshot: string | null
+  } | null>(null)
+  const stateRef = useRef({ sets, components })
+  useEffect(() => {
+    stateRef.current = { sets, components }
+  }, [sets, components])
+  const seqRef = useRef(0)
 
   // 商品名建议（来自 dictionary group=product_name）
   const productNameSuggestions = useDictionary('product_name')
   const datalistId = useId()
 
-  // 当 name 变化时，去后端尝试匹配模板
+  function hasManualContent(): boolean {
+    const cur = stateRef.current
+    if (loadedSnapshotRef.current) {
+      return snapshotOf(cur.sets, cur.components) !== loadedSnapshotRef.current
+    }
+    return cur.components.length > 0 || cur.sets !== (initial?.sets ?? 1000)
+  }
+
+  function applyCard(card: HistoryProductCard) {
+    const draft = draftFromHistoryCard(card)
+    const next: DraftComponent[] = sortDraftComponents(
+      draft.components.map((c) => ({
+        draftId: generateClientId(),
+        type: c.type,
+        alias: c.alias ?? undefined,
+        values: c.values,
+      })),
+    )
+    undoRef.current = {
+      sets: stateRef.current.sets,
+      components: stateRef.current.components,
+      loadedSource,
+      snapshot: loadedSnapshotRef.current,
+    }
+    setSets(draft.sets)
+    setComponents(next)
+    if (draft.name) setName(draft.name)
+    const key = gameNameSourceKey(card)
+    loadedKeyRef.current = key
+    loadedSnapshotRef.current = snapshotOf(draft.sets, next)
+    setLoadedSource({ key, card })
+    setPendingConfirm(null)
+  }
+
+  function undoAutoload() {
+    const prev = undoRef.current
+    if (!prev) return
+    setSets(prev.sets)
+    setComponents(prev.components)
+    loadedKeyRef.current = prev.loadedSource?.key ?? null
+    loadedSnapshotRef.current = prev.snapshot
+    setLoadedSource(prev.loadedSource)
+    undoRef.current = null
+  }
+
+  // 输入游戏名称防抖查找：不要求先选客户；精确命中自动加载，已手填内容先确认
   useEffect(() => {
     const trimmed = name.trim()
-    if (!trimmed || trimmed === lastFetchedRef.current) return
+    if (!nameTouchedRef.current || trimmed.length < 2) {
+      setMatch(null)
+      return
+    }
+    const seq = ++seqRef.current
     const id = window.setTimeout(async () => {
-      lastFetchedRef.current = trimmed
       setMatchLoading(true)
       try {
-        const res = await fetch(
-          `/api/product-templates?name=${encodeURIComponent(trimmed)}${customerId ? `&customerId=${encodeURIComponent(customerId)}` : ''}`,
-        )
+        const res = await fetch('/api/smart-order-entry/game-name', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: trimmed, customerId: customerId || null }),
+        })
         const j = await res.json()
-        if (j?.ok && j.template) {
-          setTemplateMatch({
-            name: j.template.name,
-            components: j.template.components ?? [],
-          })
+        if (seq !== seqRef.current) return
+        const result = (j?.ok ? j.match : null) as GameNameMatch | null
+        setMatch(result)
+        if (!result) return
+        const decision = decideGameNameAutoload({
+          match: result,
+          loadedSourceKey: loadedKeyRef.current,
+          hasManualContent: hasManualContent(),
+        })
+        if (decision === 'load' && result.autoLoad) {
+          applyCard(result.autoLoad)
+        } else if (decision === 'confirm' && result.autoLoad) {
+          if (dismissedKeyRef.current !== gameNameSourceKey(result.autoLoad)) {
+            setPendingConfirm(result.autoLoad)
+          }
         } else {
-          setTemplateMatch(null)
+          setPendingConfirm(null)
         }
       } catch {
-        setTemplateMatch(null)
+        if (seq === seqRef.current) setMatch(null)
       } finally {
-        setMatchLoading(false)
+        if (seq === seqRef.current) setMatchLoading(false)
       }
-    }, 250)
+    }, 400)
     return () => window.clearTimeout(id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [name, customerId])
-
-  function loadTemplate() {
-    if (!templateMatch) return
-    const next: DraftComponent[] = templateMatch.components.map((c) => {
-      const restValues = { ...(c.values ?? {}) } as Record<string, unknown>
-      delete restValues.sku
-      return {
-        draftId: generateClientId(),
-        type: c.accessoryCode,
-        values: { ...restValues },
-        alias: typeof c.values?.alias === 'string' ? c.values.alias : undefined,
-      }
-    })
-    setComponents(sortDraftComponents(next))
-  }
 
   function handlePickerPick(r: AccessoryPickerResult) {
     setPickerOpen(false)
@@ -234,13 +307,16 @@ export function ProductDialog({
           <DialogScrollBody className="space-y-4">
             <div className="grid grid-cols-12 gap-3">
               <div className="col-span-12 md:col-span-7 space-y-1.5">
-                <Label className="text-xs">商品名（可空 → 散件）</Label>
+                <Label className="text-xs">游戏名称（填入自动加载最近一次同名数据，可空 → 散件）</Label>
                 <div className="relative">
                   <Input
                     list={datalistId}
                     value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="如：卡特岛 / 龙腾世界（留空则视为散件）"
+                    onChange={(e) => {
+                      nameTouchedRef.current = true
+                      setName(e.target.value)
+                    }}
+                    placeholder="如：卡特岛 / 龙腾世界（同名自动带入套数与全部配件）"
                     maxLength={200}
                     autoComplete="off"
                   />
@@ -266,17 +342,92 @@ export function ProductDialog({
               </div>
             </div>
 
-            {templateMatch && (
-              <div className="border rounded-md px-3 py-2 bg-amber-500/5 border-amber-500/30 text-amber-900 dark:text-amber-200 flex items-center justify-between">
-                <div className="flex items-center gap-2 text-sm">
-                  <Sparkles className="size-4" />
-                  <span>
-                    找到历史模板 <strong>{templateMatch.name}</strong>，含 {templateMatch.components.length} 个配件
+            {loadedSource && (
+              <div className="border rounded-md px-3 py-2 bg-emerald-500/5 border-emerald-500/30 text-emerald-900 dark:text-emerald-200 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-sm min-w-0">
+                  <Sparkles className="size-4 shrink-0" />
+                  <span className="truncate">
+                    已自动加载「{loadedSource.card.productName}」最近数据：来源
+                    {loadedSource.card.source === 'template'
+                      ? '商品模板'
+                      : `订单 ${loadedSource.card.orderCode}`}
+                    （{loadedSource.card.customerName} · {loadedSource.card.orderDate}），套数与全部配件已填入，请核对
+                    {loadedSource.card.stale ? '；该订单超 6 个月，价格可能已变动' : ''}
                   </span>
                 </div>
-                <Button size="sm" variant="outline" onClick={loadTemplate}>
-                  {components.length > 0 ? '替换为模板' : '加载模板'}
+                <Button size="sm" variant="outline" onClick={undoAutoload} className="shrink-0">
+                  <Undo2 className="size-4" /> 撤销
                 </Button>
+              </div>
+            )}
+
+            {pendingConfirm && (
+              <div className="border rounded-md px-3 py-2 bg-amber-500/5 border-amber-500/30 text-amber-900 dark:text-amber-200 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-sm min-w-0">
+                  <History className="size-4 shrink-0" />
+                  <span className="truncate">
+                    找到「{pendingConfirm.productName}」最近数据（{pendingConfirm.customerName} ·{' '}
+                    {pendingConfirm.orderCode} · {pendingConfirm.orderDate}），当前已填内容不会自动覆盖
+                  </span>
+                </div>
+                <div className="flex gap-1.5 shrink-0">
+                  <Button size="sm" variant="outline" onClick={() => applyCard(pendingConfirm)}>
+                    加载替换
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      dismissedKeyRef.current = gameNameSourceKey(pendingConfirm)
+                      setPendingConfirm(null)
+                    }}
+                  >
+                    保留当前
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {match && (match.kind === 'fuzzy' || match.candidates.length > 1) && (
+              <div className="border rounded-md px-3 py-2 space-y-1.5">
+                <p className="text-xs text-muted-foreground">
+                  {match.kind === 'fuzzy'
+                    ? '没有完全同名的游戏，相近的历史版本（点选加载全部数据）：'
+                    : '同名历史版本（已自动加载最近一次，可切换其他版本）：'}
+                </p>
+                <ul className="space-y-1">
+                  {match.candidates.map((card) => {
+                    const isLoaded = loadedSource?.key === gameNameSourceKey(card)
+                    return (
+                      <li
+                        key={gameNameSourceKey(card)}
+                        className="flex items-center justify-between gap-3 text-sm"
+                      >
+                        <span className="min-w-0 truncate">
+                          <strong>{card.productName}</strong>
+                          <span className="text-muted-foreground">
+                            {' '}
+                            · {card.customerName} · {card.orderDate}
+                            {card.sets != null ? ` · ${card.sets.toLocaleString()} 套` : ''} ·{' '}
+                            {card.summary || `${card.components.length} 个配件`}
+                          </span>
+                        </span>
+                        {isLoaded ? (
+                          <Badge variant="secondary" className="shrink-0">已加载</Badge>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="shrink-0"
+                            onClick={() => applyCard(card)}
+                          >
+                            加载此版本
+                          </Button>
+                        )}
+                      </li>
+                    )
+                  })}
+                </ul>
               </div>
             )}
 

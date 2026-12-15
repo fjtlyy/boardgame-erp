@@ -8,8 +8,10 @@ import {
   mergeLlmOutput,
   parseOrderTextByRules,
   rankHistoryProducts,
+  resolveGameNameMatch,
   type AliasEntry,
   type CustomerRef,
+  type GameNameMatch,
   type HistoryCandidate,
   type HistoryComponent,
   type HistoryProductCard,
@@ -137,6 +139,69 @@ export async function searchHistoryProducts(input: {
     aliases,
     usageByProductName,
     limit: input.limit ?? (keyword ? 10 : 5),
+  })
+}
+
+/**
+ * 游戏名自动加载查询：只填名称即可，不要求先选客户。
+ * 历史订单商品为第一来源（最近一次同名），product_templates 兜底
+ * （如历史订单已被清理但模板还在）；选了客户则该客户优先。
+ */
+export async function lookupGameName(input: {
+  name: string
+  customerId?: string | null
+}): Promise<GameNameMatch> {
+  await requireUser()
+  const name = input.name.trim()
+  if (!name) return { kind: 'none', autoLoad: null, candidates: [] }
+
+  const [history, aliases, templateRows] = await Promise.all([
+    fetchHistoryCandidates(input.customerId),
+    listAliases(),
+    query<{
+      id: string
+      name: string
+      customer_id: string | null
+      customer_name: string | null
+      sets: number | null
+      components: Array<{ accessoryCode: string; values: Record<string, unknown> }> | null
+      last_used_at: string
+    }>(
+      `SELECT t.id, t.name, t.customer_id, c.name AS customer_name, t.sets,
+              t.components, t.last_used_at
+       FROM erp.product_templates t
+       LEFT JOIN erp.customers c ON c.id = t.customer_id
+       WHERE t.name ILIKE $1 OR $2 ILIKE '%' || t.name || '%'
+       ORDER BY (t.customer_id = $3) DESC, t.last_used_at DESC
+       LIMIT 20`,
+      [`%${name.replace(/[%_\\]/g, '\\$&')}%`, name, input.customerId ?? null],
+    ),
+  ])
+
+  const templateCandidates: HistoryCandidate[] = templateRows.rows.map((row) => ({
+    productName: row.name,
+    orderId: `template:${row.id}`,
+    orderCode: '商品模板',
+    orderTitle: row.name,
+    orderDate: new Date(row.last_used_at).toISOString().slice(0, 10),
+    customerId: row.customer_id ?? '',
+    customerName: row.customer_name ?? '通用模板',
+    sameCustomer: !!input.customerId && row.customer_id === input.customerId,
+    sets: row.sets,
+    currency: '',
+    totalAmount: null,
+    components: (Array.isArray(row.components) ? row.components : []).map((c) => ({
+      type: c.accessoryCode,
+      alias: typeof c.values?.alias === 'string' ? c.values.alias : null,
+      values: c.values ?? {},
+    })),
+    source: 'template',
+  }))
+
+  return resolveGameNameMatch([...history, ...templateCandidates], {
+    name,
+    customerId: input.customerId,
+    aliases,
   })
 }
 

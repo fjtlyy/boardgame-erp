@@ -32,6 +32,8 @@ export type HistoryProductCard = {
   matchReasons: string[]
   /** 来源订单超过 6 个月，价格可能已变动 */
   stale: boolean
+  /** 数据来源：历史订单（默认）或商品模板兜底 */
+  source?: 'history' | 'template'
 }
 
 export type AliasEntry = {
@@ -218,6 +220,185 @@ export function rankHistoryProducts(
 
   out.sort((a, b) => b.score - a.score || b.orderDate.localeCompare(a.orderDate))
   return out.slice(0, opts.limit ?? 10)
+}
+
+// ─── 游戏名自动加载：填名称 → 最近一次同名商品全部数据 ─────────────────────────
+
+/** 商品名归一：去首尾/合并空白、全角转半角、小写（精确匹配口径） */
+export function normalizeProductName(name: string): string {
+  return name
+    .normalize('NFKC')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase()
+}
+
+export type GameNameMatch = {
+  kind: 'exact' | 'fuzzy' | 'none'
+  /** 精确命中时自动加载的最近一次数据；模糊/无命中为 null */
+  autoLoad: HistoryProductCard | null
+  /** 候选版本列表（精确时为全部同名版本，模糊时为相近商品），最近在前、同客户优先 */
+  candidates: HistoryProductCard[]
+}
+
+function toCard(c: HistoryCandidate, customerId: string | null | undefined, now: Date, reasons: string[]): HistoryProductCard {
+  const ageDays = (now.getTime() - new Date(c.orderDate).getTime()) / 86_400_000
+  return {
+    ...c,
+    sameCustomer: !!customerId && c.customerId === customerId,
+    summary: c.components.map(componentSummary).join(' + '),
+    score: 0,
+    matchReasons: reasons,
+    stale: ageDays > 183,
+    source: c.source ?? 'history',
+  }
+}
+
+/** 同客户优先，其次最近一次 */
+function byCustomerThenRecency(customerId: string | null | undefined) {
+  return (a: HistoryCandidate, b: HistoryCandidate) => {
+    const aSame = customerId && a.customerId === customerId ? 1 : 0
+    const bSame = customerId && b.customerId === customerId ? 1 : 0
+    if (aSame !== bSame) return bSame - aSame
+    // 历史订单优先于模板兜底（同客户维度内）
+    const aTpl = a.source === 'template' ? 1 : 0
+    const bTpl = b.source === 'template' ? 1 : 0
+    if (aTpl !== bTpl) return aTpl - bTpl
+    return b.orderDate.localeCompare(a.orderDate)
+  }
+}
+
+/**
+ * 按游戏名称解析自动加载目标（纯函数）：
+ * - 精确同名（或别名指向该商品名）：同客户最近一次优先，无同客户则跨客户最近一次，
+ *   autoLoad 直接给出，界面无需再点带入；
+ * - 无精确命中：模糊候选（名称互含/分词命中），按同客户、相近度、最近排序供点选；
+ * - 都没有：none。
+ * candidates 含历史订单与模板兜底（source='template'），历史优先于模板。
+ */
+export function resolveGameNameMatch(
+  candidates: HistoryCandidate[],
+  opts: {
+    name: string
+    customerId?: string | null
+    aliases?: AliasEntry[]
+    now?: Date
+    limit?: number
+  },
+): GameNameMatch {
+  const now = opts.now ?? new Date()
+  const limit = opts.limit ?? 5
+  const query = normalizeProductName(opts.name)
+  if (!query) return { kind: 'none', autoLoad: null, candidates: [] }
+
+  // 别名指向的商品名也算精确（客户专属别名只对该客户生效；未选客户时通用别名生效）
+  const aliasTargets = new Set<string>()
+  for (const a of opts.aliases ?? []) {
+    if (a.kind !== 'product') continue
+    if (a.customerId !== null && a.customerId !== opts.customerId) continue
+    if (normalizeProductName(a.alias) === query) aliasTargets.add(normalizeProductName(a.target))
+  }
+
+  const named = candidates.filter((c) => c.productName && normalizeProductName(c.productName))
+  const exact = named
+    .filter((c) => {
+      const n = normalizeProductName(c.productName as string)
+      return n === query || aliasTargets.has(n)
+    })
+    .sort(byCustomerThenRecency(opts.customerId))
+
+  if (exact.length > 0) {
+    const cards = exact
+      .slice(0, limit)
+      .map((c) =>
+        toCard(c, opts.customerId, now, [
+          aliasTargets.has(normalizeProductName(c.productName as string)) && normalizeProductName(c.productName as string) !== query
+            ? '别名精确命中'
+            : '游戏名精确命中',
+          ...(opts.customerId && c.customerId === opts.customerId ? ['同客户'] : ['其他客户']),
+        ]),
+      )
+    return { kind: 'exact', autoLoad: cards[0], candidates: cards }
+  }
+
+  // 模糊：名称互含或分词全部命中名称；相近度 = 互含长度比
+  const tokens = tokenizeKeyword(opts.name).map((t) => normalizeProductName(t))
+  const fuzzy = named
+    .map((c) => {
+      const n = normalizeProductName(c.productName as string)
+      let closeness = 0
+      if (n.includes(query) || query.includes(n)) {
+        closeness = Math.min(n.length, query.length) / Math.max(n.length, query.length)
+      } else if (tokens.length > 0 && tokens.every((t) => n.includes(t))) {
+        closeness = 0.5
+      }
+      return { c, closeness }
+    })
+    .filter((x) => x.closeness > 0)
+    .sort((a, b) => {
+      const aSame = opts.customerId && a.c.customerId === opts.customerId ? 1 : 0
+      const bSame = opts.customerId && b.c.customerId === opts.customerId ? 1 : 0
+      if (aSame !== bSame) return bSame - aSame
+      if (a.closeness !== b.closeness) return b.closeness - a.closeness
+      return b.c.orderDate.localeCompare(a.c.orderDate)
+    })
+    .slice(0, limit)
+    .map(({ c }) =>
+      toCard(c, opts.customerId, now, [
+        '名称相近',
+        ...(opts.customerId && c.customerId === opts.customerId ? ['同客户'] : ['其他客户']),
+      ]),
+    )
+
+  if (fuzzy.length > 0) return { kind: 'fuzzy', autoLoad: null, candidates: fuzzy }
+  return { kind: 'none', autoLoad: null, candidates: [] }
+}
+
+/** 深拷贝配件全部字段（卡牌/盒子/说明书等自定义配件），仅去掉实例 SKU */
+export function cloneHistoryComponents(
+  components: HistoryComponent[],
+): Array<{ type: string; alias: string | null; values: Record<string, unknown> }> {
+  return components.map((c) => {
+    const values = JSON.parse(JSON.stringify(c.values ?? {})) as Record<string, unknown>
+    delete values.sku
+    return { type: c.type, alias: c.alias, values }
+  })
+}
+
+/** 把一张历史卡片转成可直接填入商品表单的草稿（套数+全部配件全字段） */
+export function draftFromHistoryCard(card: HistoryProductCard): {
+  name: string | null
+  sets: number
+  components: Array<{ type: string; alias: string | null; values: Record<string, unknown> }>
+} {
+  return {
+    name: card.productName,
+    sets: card.sets ?? 1000,
+    components: cloneHistoryComponents(card.components),
+  }
+}
+
+/**
+ * 自动加载决策（纯函数，供界面状态机与测试共用）：
+ * - 无精确命中 → none；已加载同一来源 → skip（防重复触发）；
+ * - 表单已有手动内容且与上次自动加载快照不一致 → confirm（不自动覆盖）；
+ * - 其余（空白或仍是上次自动加载内容）→ load。
+ */
+export function decideGameNameAutoload(input: {
+  match: GameNameMatch
+  loadedSourceKey: string | null
+  hasManualContent: boolean
+}): 'load' | 'confirm' | 'skip' | 'none' {
+  const target = input.match.autoLoad
+  if (!target) return 'none'
+  const key = `${target.orderId}:${target.productName ?? ''}`
+  if (input.loadedSourceKey === key) return 'skip'
+  if (input.hasManualContent) return 'confirm'
+  return 'load'
+}
+
+export function gameNameSourceKey(card: HistoryProductCard): string {
+  return `${card.orderId}:${card.productName ?? ''}`
 }
 
 // ─── 一句话录入：结构与来源标注 ───────────────────────────────────────────────

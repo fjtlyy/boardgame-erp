@@ -87,6 +87,7 @@ export function NewOrderForm({
       ...a,
     ])
     toast.success(`已带入历史商品（来自 ${card.orderCode}），请确认套数与金额`)
+    return draft.draftId
   }
 
   function applyParsed(result: SmartParseResult) {
@@ -169,7 +170,9 @@ export function NewOrderForm({
     <div className="space-y-6">
       <SmartEntryPanel
         customerId={customerId}
+        existingProductNames={products.map((p) => p.name)}
         onApplyCard={applyHistoryCard}
+        onRemoveProduct={(draftId) => setProducts((ps) => ps.filter((p) => p.draftId !== draftId))}
         onApplyParsed={applyParsed}
       />
       {annotations.length > 0 && (
