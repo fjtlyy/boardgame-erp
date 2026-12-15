@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 
 import { logServerError } from '@/lib/server-errors'
 import { query } from '@/lib/db'
+import { containsLikePattern } from '@/lib/like-pattern'
 import { getCurrentUser } from '@/server/auth'
 
 export const dynamic = 'force-dynamic'
@@ -33,10 +34,10 @@ export async function GET(req: NextRequest) {
     const r = await query<{ name: string; default_unit: string | null; usage_count: number }>(
       `SELECT name::text, default_unit, usage_count
        FROM erp.invoice_item_catalog
-       WHERE name ILIKE $1
+       WHERE name ILIKE $1 ESCAPE '\\'
        ORDER BY usage_count DESC, last_used_at DESC
        LIMIT $2`,
-      [`%${q}%`, limit],
+      [containsLikePattern(q), limit],
     )
     return NextResponse.json({ ok: true, items: r.rows })
   } catch (e) {

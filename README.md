@@ -6,7 +6,7 @@ Next.js 16 + PostgreSQL：订单、BOM、拆单、分批发货。
 
 1. 复制环境变量：`cp .env.example .env.local`，填写 `DATABASE_URL`、`SESSION_SECRET`（≥32 字符）、`INITIAL_ADMIN_PASSWORD`（用于 `db:seed` 创建管理员 `fjt`）。
 2. 安装依赖：`pnpm install`
-3. 数据库：`pnpm db:migrate` → `pnpm db:seed`（种子含字典演示数据 + 初始管理员）
+3. 数据库：`pnpm db:migrate` → `pnpm db:seed`（本地默认含字典初始值 + 演示数据 + 初始管理员；生产环境默认跳过演示数据，字典与管理员照常写入，见下）
 4. 启动：`pnpm dev`
 
 - 单元测试（Vitest，无 DB）：`pnpm test`
@@ -36,6 +36,8 @@ Next.js 16 + PostgreSQL：订单、BOM、拆单、分批发货。
 pnpm db:migrate
 pnpm db:seed   # 需要 INITIAL_ADMIN_PASSWORD；会 upsert 管理员 fjt
 ```
+
+字典初始值（`db/seeds/0000_dictionary.sql`：纸型/工艺等通用默认值）与管理员种子在所有环境都写入。演示 seed（`db/seeds/0001_demo.sql`：假客户/假供应商）默认**仅非生产环境**写入；`NODE_ENV=production` 时 `db:seed` 自动跳过它、只写字典与管理员，避免部署脚本首次 seed 把演示数据写进正式库。字典与演示数据均为 `ON CONFLICT DO NOTHING`，重跑 `db:seed` 幂等。确需在生产写入演示数据时显式 `SEED_DEMO=1 pnpm db:seed`（慎用）；本地也不想要演示数据可设 `SEED_DEMO=0`。
 
 **禁止**在生产环境执行带 `--reset` 的迁移（`NODE_ENV=production` 时脚本会拒绝 `DROP SCHEMA`）。
 

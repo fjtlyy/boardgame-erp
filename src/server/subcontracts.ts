@@ -3,6 +3,7 @@
 import { z } from 'zod'
 
 import { ORDER_STATUSES_ALLOW_SUBCONTRACT, type OrderStatus } from '@/lib/order-status-workflow'
+import { optionalDateString } from '@/lib/date-input'
 import { withTransaction } from '@/lib/db'
 import { redactActionError } from '@/lib/server-errors'
 import { requireUser } from './auth'
@@ -20,7 +21,7 @@ const NewSubContractSchema = z.object({
   supplierId: z.string().uuid(),
   amount: z.number().nonnegative().optional().nullable(),
   currency: z.string().trim().length(3).optional(),
-  expectedDelivery: z.string().optional().nullable(),
+  expectedDelivery: optionalDateString,
   notes: z.string().trim().max(2000).optional().nullable(),
   items: z.array(SubContractItemSchema).min(1, '至少分配一个配件'),
 })
@@ -44,7 +45,7 @@ export type UpdateSubContractResult =
 export async function createSubContract(
   input: NewSubContractInput,
 ): Promise<CreateSubContractResult> {
-  await requireUser()
+  const user = await requireUser()
   const parsed = NewSubContractSchema.safeParse(input)
   if (!parsed.success) {
     return {
@@ -82,8 +83,8 @@ export async function createSubContract(
       }
 
       const ins = await client.query<{ id: string; code: string }>(
-        `INSERT INTO erp.sub_contracts (order_id, supplier_id, amount, currency, expected_delivery, notes)
-         VALUES ($1, $2, $3, COALESCE($4, 'USD'), $5, $6)
+        `INSERT INTO erp.sub_contracts (order_id, supplier_id, amount, currency, expected_delivery, notes, created_by)
+         VALUES ($1, $2, $3, COALESCE($4, 'USD'), $5, $6, $7)
          RETURNING id, code`,
         [
           data.orderId,
@@ -92,6 +93,7 @@ export async function createSubContract(
           data.currency ?? null,
           data.expectedDelivery ?? null,
           data.notes ?? null,
+          user.id,
         ],
       )
       const sub = ins.rows[0]

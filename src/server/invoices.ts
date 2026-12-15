@@ -11,6 +11,7 @@ import {
   normalizeContractJson,
   renderContractHtml,
 } from '@/lib/invoice-contract'
+import { optionalDateString } from '@/lib/date-input'
 import { query, withTransaction } from '@/lib/db'
 import { toCnUpperMoney } from '@/lib/money-cn'
 import { redactActionError } from '@/lib/server-errors'
@@ -27,7 +28,7 @@ const InvoiceLineSchema = z.object({
 const UpsertInvoiceSchema = z.object({
   shipmentId: z.string().uuid(),
   supplierId: z.string().uuid(),
-  invoiceDate: z.string().optional().nullable(),
+  invoiceDate: optionalDateString,
   currency: z.string().trim().length(3).optional().nullable(),
   orderNo: z.string().trim().max(100).optional().nullable(),
   memo: z.string().trim().max(2000).optional().nullable(),

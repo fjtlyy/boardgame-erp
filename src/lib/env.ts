@@ -7,9 +7,6 @@ const ServerEnvSchema = z.object({
   SESSION_SECRET: z
     .string()
     .min(32, 'SESSION_SECRET 必须至少 32 字符（建议 openssl rand -hex 32 生成）'),
-  NEXT_PUBLIC_SUPABASE_URL: z.string().url().optional(),
-  NEXT_PUBLIC_SUPABASE_ANON_KEY: z.string().min(1).optional(),
-  SUPABASE_SERVICE_ROLE_KEY: z.string().min(1).optional(),
 })
 
 type Env = z.infer<typeof ServerEnvSchema>
@@ -24,9 +21,6 @@ function parsed(): Env {
   cached = ServerEnvSchema.parse({
     DATABASE_URL: process.env.DATABASE_URL,
     SESSION_SECRET: process.env.SESSION_SECRET,
-    NEXT_PUBLIC_SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL,
-    NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
-    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
   })
   return cached
 }
@@ -35,7 +29,3 @@ export const env = new Proxy({} as Env, {
   get: (_t, p: string) => parsed()[p as keyof Env],
 }) as Env
 
-export const publicEnv = {
-  supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL,
-  supabaseAnonKey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
-} as const

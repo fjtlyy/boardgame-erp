@@ -3,6 +3,7 @@
 import { z } from 'zod'
 
 import { ORDER_STATUSES_ALLOW_SHIPMENT, type OrderStatus } from '@/lib/order-status-workflow'
+import { optionalDateString } from '@/lib/date-input'
 import { query, withTransaction } from '@/lib/db'
 import { redactActionError } from '@/lib/server-errors'
 import { requireUser } from './auth'
@@ -28,8 +29,8 @@ const NewShipmentSchema = z.object({
   orderId: z.string().uuid(),
   carrier: z.string().trim().max(100).optional().nullable(),
   trackingNo: z.string().trim().max(100).optional().nullable(),
-  shipDate: z.string().optional().nullable(),
-  estimatedArrival: z.string().optional().nullable(),
+  shipDate: optionalDateString,
+  estimatedArrival: optionalDateString,
   shipAddress: ShipAddressSchema,
   notes: z.string().trim().max(2000).optional().nullable(),
   items: z.array(ShipmentItemSchema).min(1, '至少装箱一个配件'),
@@ -42,7 +43,7 @@ export type CreateShipmentResult =
   | { ok: false; errors: Array<{ path: string[]; message: string }> }
 
 export async function createShipment(input: NewShipmentInput): Promise<CreateShipmentResult> {
-  await requireUser()
+  const user = await requireUser()
   const parsed = NewShipmentSchema.safeParse(input)
   if (!parsed.success) {
     return {
@@ -80,8 +81,8 @@ export async function createShipment(input: NewShipmentInput): Promise<CreateShi
 
       const ins = await client.query<{ id: string; code: string; batch_no: number }>(
         `INSERT INTO erp.shipments (order_id, carrier, tracking_no, ship_date, estimated_arrival,
-                                    ship_address, notes)
-         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
+                                    ship_address, notes, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
          RETURNING id, code, batch_no`,
         [
           data.orderId,
@@ -91,6 +92,7 @@ export async function createShipment(input: NewShipmentInput): Promise<CreateShi
           data.estimatedArrival ?? null,
           JSON.stringify(data.shipAddress ?? {}),
           data.notes ?? null,
+          user.id,
         ],
       )
       const ship = ins.rows[0]

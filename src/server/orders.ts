@@ -14,6 +14,7 @@ import {
 import type { DatalistField } from '@/config/accessory-types'
 import { generateAccessorySku } from '@/lib/accessory-sku'
 import { accessoryLastValuesKey } from '@/lib/accessory-last-values-key'
+import { optionalDateString } from '@/lib/date-input'
 import { query, withTransaction } from '@/lib/db'
 import { redactActionError } from '@/lib/server-errors'
 import {
@@ -133,7 +134,7 @@ const NewOrderSchema = z.object({
   poNumber: z.string().trim().max(64).optional().nullable(),
   currency: z.string().trim().length(3).optional(),
   totalAmount: z.number().nonnegative().optional().nullable(),
-  expectedShipDate: z.string().optional().nullable(),
+  expectedShipDate: optionalDateString,
   notes: z.string().trim().max(2000).optional().nullable(),
   components: z.array(NewComponentItemSchema).min(1, '至少添加一个配件'),
 })
@@ -299,7 +300,7 @@ export type CreateOrderResult =
   | { ok: false; errors: Array<{ path: string[]; message: string }> }
 
 export async function createOrder(input: NewOrderInput): Promise<CreateOrderResult> {
-  await requireUser()
+  const user = await requireUser()
   const parsed = NewOrderSchema.safeParse(input)
   if (!parsed.success) {
     return {
@@ -320,8 +321,8 @@ export async function createOrder(input: NewOrderInput): Promise<CreateOrderResu
   try {
     const result = await withTransaction(async (client) => {
       const ins = await client.query<{ id: string; code: string }>(
-        `INSERT INTO erp.orders (customer_id, title, po_number, currency, total_amount, expected_ship_date, notes, components)
-         VALUES ($1, $2, $3, COALESCE($4, 'USD'), $5, $6, $7, $8::jsonb)
+        `INSERT INTO erp.orders (customer_id, title, po_number, currency, total_amount, expected_ship_date, notes, components, created_by)
+         VALUES ($1, $2, $3, COALESCE($4, 'USD'), $5, $6, $7, $8::jsonb, $9)
          RETURNING id, code`,
         [
           data.customerId,
@@ -332,6 +333,7 @@ export async function createOrder(input: NewOrderInput): Promise<CreateOrderResu
           data.expectedShipDate ?? null,
           data.notes ?? null,
           JSON.stringify({ items: itemsWithIds }),
+          user.id,
         ],
       )
 

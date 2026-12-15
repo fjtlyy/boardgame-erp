@@ -3,6 +3,8 @@
  *
  *   pnpm tsx scripts/migrate.ts            # apply pending migrations
  *   pnpm tsx scripts/migrate.ts --seed     # apply migrations + seed data
+ *                                          # 演示 seed 默认仅非生产环境跑；
+ *                                          # 生产需显式 SEED_DEMO=1（见 src/lib/seed-policy.ts）
  *   pnpm tsx scripts/migrate.ts --status   # only print status (no writes)
  *   pnpm tsx scripts/migrate.ts --reset    # DROP SCHEMA erp CASCADE (危险!)
  *
@@ -18,6 +20,8 @@ import { join } from 'node:path'
 import { config as loadEnv } from 'dotenv'
 import bcrypt from 'bcryptjs'
 import { Client } from 'pg'
+
+import { isDemoSeedAllowed, isDemoSeedFile } from '../src/lib/seed-policy'
 
 loadEnv({ path: '.env.local' })
 loadEnv()
@@ -96,7 +100,16 @@ async function main() {
 
     // 0001 must run first to create erp.schema_migrations
     const migrations = listSql(MIGRATIONS_DIR)
-    const seeds = DO_SEED ? listSql(SEEDS_DIR) : []
+    const allSeeds = DO_SEED ? listSql(SEEDS_DIR) : []
+    const demoAllowed = isDemoSeedAllowed()
+    const seeds = allSeeds.filter((s) => demoAllowed || !isDemoSeedFile(s.file))
+    const skippedSeeds = allSeeds.filter((s) => !demoAllowed && isDemoSeedFile(s.file))
+    if (skippedSeeds.length) {
+      console.log(
+        `⏭  跳过演示 seed（${skippedSeeds.map((s) => s.file).join(', ')}）：` +
+          '生产环境默认不写入演示数据，确需写入请显式 SEED_DEMO=1',
+      )
+    }
 
     // 看看 schema_migrations 表存不存在
     const tableExists = (

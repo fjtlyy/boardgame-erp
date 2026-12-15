@@ -3,6 +3,7 @@
 import type { PackComponent } from '@/lib/pack-calc'
 import { extractOrderBoxes, type OrderBox } from '@/lib/pack-calc'
 import { query } from '@/lib/db'
+import { containsLikePattern } from '@/lib/like-pattern'
 import { redactActionError } from '@/lib/server-errors'
 
 import { requireUser } from './auth'
@@ -12,10 +13,6 @@ export type PackOrderHit = {
   code: string
   title: string
   customerName: string
-}
-
-function likePattern(keyword: string) {
-  return `%${keyword.replace(/[\\%_]/g, '\\$&')}%`
 }
 
 export async function searchPackOrders(
@@ -30,7 +27,7 @@ export async function searchPackOrders(
        WHERE ($1::text = '' OR code ILIKE $2 ESCAPE '\\' OR title ILIKE $2 ESCAPE '\\' OR customer_name ILIKE $2 ESCAPE '\\')
        ORDER BY created_at DESC
        LIMIT 15`,
-      [q, q ? likePattern(q) : ''],
+      [q, q ? containsLikePattern(q) : ''],
     )
     return {
       ok: true,

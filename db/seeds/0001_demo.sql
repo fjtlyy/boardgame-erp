@@ -1,5 +1,8 @@
 -- =============================================================================
 --  Seed · 演示数据（幂等：用 ON CONFLICT 处理）
+--
+--  仅假客户/假供应商；生产环境默认跳过（见 src/lib/seed-policy.ts）。
+--  字典初始值已拆到 0000_dictionary.sql，所有环境都写入。
 -- =============================================================================
 
 INSERT INTO erp.customers (code, name, contact_person, country, billing_address)
@@ -21,20 +24,3 @@ VALUES
   ('SUP-WOD-01', '义乌木艺工厂',  'wood',     'CN', ARRAY['木盒','木质棋子','激光雕刻'], 4),
   ('SUP-ASM-01', '深圳总装代工',  'assembly', 'CN', ARRAY['组装','热缩','打包'],     5)
 ON CONFLICT (code) DO NOTHING;
-
--- 字典初始值（少量种子；其余靠用户自学习）
-INSERT INTO erp.dictionary (group_key, value, usage_count)
-VALUES
-  ('card.paperType',      '300g黑芯纸',  10),
-  ('card.paperType',      '350g白卡',     5),
-  ('card.paperType',      '270g 蓝芯',    3),
-  ('card.finish',         '光膜',          8),
-  ('card.finish',         '哑膜',          7),
-  ('card.finish',         'UV局部',        4),
-  ('card.finish',         '烫金',          2),
-  ('box.outerPaper',      '157g铜版',      6),
-  ('box.outerPaper',      '128g哑粉',      4),
-  ('box.innerCardboard',  '1200g灰板',     8),
-  ('box.innerCardboard',  '1500g灰板',     5),
-  ('box.finish',          '哑膜+局部UV',   3)
-ON CONFLICT (group_key, value) DO NOTHING;

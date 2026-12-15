@@ -2,7 +2,9 @@
 
 import { z } from 'zod'
 
+import { optionalDateString } from '@/lib/date-input'
 import { query, withTransaction } from '@/lib/db'
+import { containsLikePattern } from '@/lib/like-pattern'
 import { logServerError, genericActionError } from '@/lib/server-errors'
 
 import { requireUser } from './auth'
@@ -72,10 +74,10 @@ const PaperOrderInputSchema = z.object({
   printQuantity: z.string().trim().max(254).optional().nullable(),
   wasteQuantity: z.string().trim().max(254).optional().nullable(),
   colorCount: z.coerce.number().int().nonnegative().optional().nullable(),
-  deliveryDate: z.string().optional().nullable(),
+  deliveryDate: optionalDateString,
   surfaceTreatment: z.string().trim().max(254).optional().nullable(),
   referenceSample: z.string().trim().max(254).optional().nullable(),
-  orderDate: z.string().optional().nullable(),
+  orderDate: optionalDateString,
   paperTotal: z.coerce.number().int().nonnegative().optional().nullable(),
   thicknessNote: z.string().trim().max(254).optional().nullable(),
   customerId: z.string().uuid(),
@@ -186,21 +188,21 @@ export async function listPaperOrders(filter?: PaperOrderListFilter): Promise<Pa
     params.push(filter.orderDate)
   }
   if (filter?.code?.trim()) {
-    conditions.push(`po.code ILIKE $${n++}`)
-    params.push(`%${filter.code.trim()}%`)
+    conditions.push(`po.code ILIKE $${n++} ESCAPE '\\'`)
+    params.push(containsLikePattern(filter.code.trim()))
   }
   if (filter?.plateName?.trim()) {
-    conditions.push(`po.plate_name ILIKE $${n++}`)
-    params.push(`%${filter.plateName.trim()}%`)
+    conditions.push(`po.plate_name ILIKE $${n++} ESCAPE '\\'`)
+    params.push(containsLikePattern(filter.plateName.trim()))
   }
   if (filter?.q?.trim() && filter.field) {
     const q = filter.q.trim()
     if (filter.field === 'code') {
-      conditions.push(`po.code ILIKE $${n++}`)
-      params.push(`%${q}%`)
+      conditions.push(`po.code ILIKE $${n++} ESCAPE '\\'`)
+      params.push(containsLikePattern(q))
     } else if (filter.field === 'plate_name') {
-      conditions.push(`po.plate_name ILIKE $${n++}`)
-      params.push(`%${q}%`)
+      conditions.push(`po.plate_name ILIKE $${n++} ESCAPE '\\'`)
+      params.push(containsLikePattern(q))
     } else if (filter.field === 'order_date') {
       conditions.push(`po.order_date = $${n++}::date`)
       params.push(q)
@@ -242,7 +244,7 @@ export async function resolveCustomerByPlateName(
     `SELECT r.customer_id, c.name::text AS customer_name, r.prefix::text AS prefix
      FROM erp.paper_customer_prefix_rules r
      JOIN erp.customers c ON c.id = r.customer_id
-     WHERE $1 ILIKE r.prefix || '%'
+     WHERE $1 ILIKE replace(replace(replace(r.prefix, '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '%' ESCAPE '\\'
      ORDER BY length(r.prefix) DESC, r.priority DESC
      LIMIT 1`,
     [plate],
