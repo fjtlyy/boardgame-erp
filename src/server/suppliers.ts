@@ -76,6 +76,7 @@ export async function listSuppliers(opts?: {
   category?: SupplierCategory
   activeOnly?: boolean
 }): Promise<Supplier[]> {
+  await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
   const where: string[] = []
   const params: unknown[] = []
   if (opts?.activeOnly !== false) where.push('active = true')
@@ -94,6 +95,7 @@ export async function listSuppliers(opts?: {
 }
 
 export async function getSupplier(id: string): Promise<Supplier | null> {
+  await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
   const r = await query<Row>(`SELECT ${ALL_COLS} FROM erp.suppliers WHERE id = $1`, [id])
   return r.rows.length === 0 ? null : rowToSupplier(r.rows[0])
 }

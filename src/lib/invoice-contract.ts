@@ -4,8 +4,56 @@
  * 合同 HTML 只由这里生成且字段全部转义，不接受客户端传入的 HTML。
  */
 
+/**
+ * 把 JS number 按其十进制字符串表示精确缩放为整数（四舍五入，半数远离零），
+ * 避免浮点误差（如 2.675 * 100 = 267.4999… 导致 round 成 2.67）。
+ * quantity / unit_price 在库里是 numeric(14,4)，故先各自精确到 4 位小数，
+ * 与数据库落库时的舍入一致，再做整数乘法。
+ */
+function toScaledInt(value: number, scaleDigits: number): bigint {
+  if (!Number.isFinite(value)) return BigInt(0)
+  const text = String(value)
+  const m = /^([+-]?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(text)
+  if (!m) return BigInt(0)
+  const sign = m[1] === '-' ? -BigInt(1) : BigInt(1)
+  const digits = m[2] + (m[3] ?? '')
+  const exponent = (m[4] ? Number(m[4]) : 0) - (m[3]?.length ?? 0) + scaleDigits
+  const magnitude = BigInt(digits)
+  if (exponent >= 0) return sign * magnitude * BigInt(10) ** BigInt(exponent)
+  const divisor = BigInt(10) ** BigInt(-exponent)
+  const quotient = magnitude / divisor
+  const remainder = magnitude % divisor
+  return sign * (remainder * BigInt(2) >= divisor ? quotient + BigInt(1) : quotient)
+}
+
+/** 精确到分的四舍五入（十进制口径，非浮点） */
 export function round2(n: number): number {
-  return Math.round(n * 100) / 100
+  return Number(toScaledInt(n, 2)) / 100
+}
+
+/**
+ * 一行发票金额（分，整数）：quantity 与 unitPrice 各精确到 4 位小数后整数相乘，
+ * 再四舍五入到分。总计 = 各行分之和，行小计与总计永远对得上，不差几分钱。
+ */
+export function invoiceLineCents(quantity: number, unitPrice: number): number {
+  const qtyScaled = toScaledInt(quantity, 4)
+  const priceScaled = toScaledInt(unitPrice, 4)
+  // qtyScaled * priceScaled 的量纲是 1e8 元 = 1e6 分
+  const product = qtyScaled * priceScaled
+  const divisor = BigInt(1_000_000)
+  const sign = product < BigInt(0) ? -BigInt(1) : BigInt(1)
+  const magnitude = product < BigInt(0) ? -product : product
+  const quotient = magnitude / divisor
+  const remainder = magnitude % divisor
+  return Number(sign * (remainder * BigInt(2) >= divisor ? quotient + BigInt(1) : quotient))
+}
+
+/** 发票总计（元）：各行先精确到分再求和 */
+export function invoiceTotalAmount(
+  lines: Array<{ quantity: number; unitPrice: number }>,
+): number {
+  const cents = lines.reduce((sum, ln) => sum + invoiceLineCents(ln.quantity, ln.unitPrice), 0)
+  return cents / 100
 }
 
 type ContractLine = {
@@ -136,7 +184,7 @@ export function normalizeContractJson(input: {
       quantity: ln.quantity,
       unit: (ln.unit ?? '').trim() || '件',
       unitPriceIncTax: ln.unitPrice,
-      lineTotal: round2(ln.quantity * ln.unitPrice),
+      lineTotal: invoiceLineCents(ln.quantity, ln.unitPrice) / 100,
     }
   })
 
@@ -157,7 +205,9 @@ export function normalizeContractJson(input: {
     contractNo: text(client.contractNo, 100),
     signedAt: text(client.signedAt, 32, input.signedAtFallback),
     lines,
-    totalAmount: input.total,
+    // 总金额以各行精确到分的小计之和为准（与发票总计同一口径），
+    // 不采用调用方传入的 total，避免行合计与总计差几分。
+    totalAmount: lines.reduce((sum, ln) => sum + Math.round(ln.lineTotal * 100), 0) / 100,
     clauses,
     confirmedAt: input.confirmedAt,
     confirmedBy: input.confirmedBy,

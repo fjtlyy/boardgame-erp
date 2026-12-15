@@ -5,11 +5,16 @@ import 'server-only'
 import { z } from 'zod'
 
 import { EXPORT_SUPPLY_CONTRACT_DEMAND_SIDE_NAME } from '@/lib/export-supply-contract-boilerplate'
-import { normalizeContractJson, renderContractHtml, round2 } from '@/lib/invoice-contract'
+import {
+  invoiceLineCents,
+  invoiceTotalAmount,
+  normalizeContractJson,
+  renderContractHtml,
+} from '@/lib/invoice-contract'
 import { query, withTransaction } from '@/lib/db'
 import { toCnUpperMoney } from '@/lib/money-cn'
 import { redactActionError } from '@/lib/server-errors'
-import { getCurrentUser } from '@/server/auth'
+import { getCurrentUser, requireUser } from '@/server/auth'
 
 const InvoiceLineSchema = z.object({
   itemName: z.string().trim().min(1).max(200),
@@ -66,12 +71,8 @@ export type InvoiceModel = {
 }
 
 function computeTotals(lines: InvoiceLineInput[]) {
-  let amountIncTax = 0
-  for (const ln of lines) {
-    const lineSubtotal = ln.quantity * ln.unitPrice
-    amountIncTax += lineSubtotal
-  }
-  amountIncTax = round2(amountIncTax)
+  // 整数分精确运算：各行先四舍五入到分，总计 = 行小计之和，不差几分钱
+  const amountIncTax = invoiceTotalAmount(lines)
   return {
     amountIncTax,
     amountIncTaxCnUpper: toCnUpperMoney(amountIncTax),
@@ -122,6 +123,7 @@ export async function getInvoiceByShipmentSupplier(input: {
   shipmentId: string
   supplierId: string
 }): Promise<InvoiceModel | null> {
+  await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
   const head = await query<{
     id: string
     shipment_id: string
@@ -181,21 +183,26 @@ export async function getInvoiceByShipmentSupplier(input: {
     [h.id],
   )
 
-  const totalsObj = (h.totals && typeof h.totals === 'object' ? h.totals : {}) as Record<string, unknown>
+  // 行小计与总计一律按整数分口径由数量/单价重算，不信任库里存的
+  // totals / line_subtotal（旧数据可能是浮点口径，行合计与总计会差几分）
+  const modelLines = lines.rows.map((r) => {
+    const quantity = Number(r.quantity)
+    const unitPrice = Number(r.unit_price)
+    return {
+      lineNo: r.line_no,
+      itemName: r.item_name,
+      unit: r.unit,
+      quantity,
+      unitPrice,
+      lineSubtotal: invoiceLineCents(quantity, unitPrice) / 100,
+      remark: r.remark,
+    }
+  })
+  const amountIncTax = invoiceTotalAmount(modelLines)
   const totals = {
-    amountIncTax: Number(totalsObj.amountIncTax ?? 0) || 0,
-    amountIncTaxCnUpper: String(totalsObj.amountIncTaxCnUpper ?? ''),
+    amountIncTax,
+    amountIncTaxCnUpper: toCnUpperMoney(amountIncTax),
   }
-
-  const modelLines = lines.rows.map((r) => ({
-    lineNo: r.line_no,
-    itemName: r.item_name,
-    unit: r.unit,
-    quantity: Number(r.quantity),
-    unitPrice: Number(r.unit_price),
-    lineSubtotal: r.line_subtotal === null ? Number(r.quantity) * Number(r.unit_price) : Number(r.line_subtotal),
-    remark: r.remark,
-  }))
 
   return {
     id: h.id,
@@ -223,6 +230,7 @@ export async function getInvoiceByShipmentSupplier(input: {
 }
 
 export async function getInvoiceById(id: string): Promise<InvoiceModel | null> {
+  await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
   const head = await query<{
     id: string
     shipment_id: string
@@ -282,21 +290,26 @@ export async function getInvoiceById(id: string): Promise<InvoiceModel | null> {
     [h.id],
   )
 
-  const totalsObj = (h.totals && typeof h.totals === 'object' ? h.totals : {}) as Record<string, unknown>
+  // 行小计与总计一律按整数分口径由数量/单价重算，不信任库里存的
+  // totals / line_subtotal（旧数据可能是浮点口径，行合计与总计会差几分）
+  const modelLines = lines.rows.map((r) => {
+    const quantity = Number(r.quantity)
+    const unitPrice = Number(r.unit_price)
+    return {
+      lineNo: r.line_no,
+      itemName: r.item_name,
+      unit: r.unit,
+      quantity,
+      unitPrice,
+      lineSubtotal: invoiceLineCents(quantity, unitPrice) / 100,
+      remark: r.remark,
+    }
+  })
+  const amountIncTax = invoiceTotalAmount(modelLines)
   const totals = {
-    amountIncTax: Number(totalsObj.amountIncTax ?? 0) || 0,
-    amountIncTaxCnUpper: String(totalsObj.amountIncTaxCnUpper ?? ''),
+    amountIncTax,
+    amountIncTaxCnUpper: toCnUpperMoney(amountIncTax),
   }
-
-  const modelLines = lines.rows.map((r) => ({
-    lineNo: r.line_no,
-    itemName: r.item_name,
-    unit: r.unit,
-    quantity: Number(r.quantity),
-    unitPrice: Number(r.unit_price),
-    lineSubtotal: r.line_subtotal === null ? Number(r.quantity) * Number(r.unit_price) : Number(r.line_subtotal),
-    remark: r.remark,
-  }))
 
   return {
     id: h.id,
@@ -341,6 +354,25 @@ export async function upsertInvoice(input: UpsertInvoiceInput): Promise<InvoiceR
 
   try {
     const invoiceId = await withTransaction(async (client) => {
+      // 供应商必须与该发货批次有关联（与开票页可选供应商同一口径：
+      // 发货明细配件经拆单分配归属到该供应商），防止给无关供应商开票。
+      const assoc = await client.query<{ ok: boolean }>(
+        `SELECT EXISTS (
+           SELECT 1
+           FROM erp.shipments s
+           JOIN erp.shipment_items si ON si.shipment_id = s.id
+           JOIN erp.sub_contract_items sci
+             ON sci.order_id = s.order_id
+            AND sci.component_id = si.component_id
+           JOIN erp.sub_contracts sc ON sc.id = sci.sub_contract_id
+           WHERE s.id = $1 AND sc.supplier_id = $2
+         ) AS ok`,
+        [data.shipmentId, data.supplierId],
+      )
+      if (!assoc.rows[0]?.ok) {
+        throw new Error('该供应商与此发货批次无关联，无法开票（请确认发货批次与拆单分配）')
+      }
+
       const up = await client.query<{ id: string }>(
         `INSERT INTO erp.invoices
            (shipment_id, supplier_id, buyer_name, invoice_date, currency, order_no, memo, totals, created_by)
@@ -371,7 +403,7 @@ export async function upsertInvoice(input: UpsertInvoiceInput): Promise<InvoiceR
       await client.query(`DELETE FROM erp.invoice_lines WHERE invoice_id = $1`, [id])
       for (let i = 0; i < data.lines.length; i++) {
         const ln = data.lines[i]
-        const lineSubtotal = ln.quantity * ln.unitPrice
+        const lineSubtotal = invoiceLineCents(ln.quantity, ln.unitPrice) / 100
         await client.query(
           `INSERT INTO erp.invoice_lines
              (invoice_id, line_no, item_name, unit, quantity, unit_price, line_subtotal, remark)

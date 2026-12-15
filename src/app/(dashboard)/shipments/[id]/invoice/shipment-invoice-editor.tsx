@@ -10,6 +10,7 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
+import { invoiceLineCents, invoiceTotalAmount } from '@/lib/invoice-contract'
 import { toCnUpperMoney } from '@/lib/money-cn'
 
 type SupplierLite = { id: string; code: string; name: string }
@@ -50,10 +51,6 @@ const BUYER_NAME_FIXED = '宁波皓驰进出口贸易有限公司'
 
 function uid() {
   return `${Date.now()}_${Math.random().toString(16).slice(2)}`
-}
-
-function round2(n: number): number {
-  return Math.round(n * 100) / 100
 }
 
 function parseNum(s: string): number | null {
@@ -168,14 +165,13 @@ export function ShipmentInvoiceEditor({
   }, [shipmentId, supplierId])
 
   const totals = useMemo(() => {
-    let amountIncTax = 0
-    for (const ln of lines) {
-      const qty = parseNum(ln.quantity) ?? 0
-      const up = parseNum(ln.unitPrice) ?? 0
-      const lineSubtotal = qty * up
-      amountIncTax += lineSubtotal
-    }
-    amountIncTax = round2(amountIncTax)
+    // 与服务端同一口径：整数分精确运算，行小计之和 = 总计
+    const amountIncTax = invoiceTotalAmount(
+      lines.map((ln) => ({
+        quantity: parseNum(ln.quantity) ?? 0,
+        unitPrice: parseNum(ln.unitPrice) ?? 0,
+      })),
+    )
     return {
       amountIncTax,
       amountIncTaxCnUpper: toCnUpperMoney(amountIncTax),
@@ -287,7 +283,7 @@ export function ShipmentInvoiceEditor({
             .map((l) => {
               const qty = parseNum(l.quantity) ?? 0
               const up = parseNum(l.unitPrice) ?? 0
-              const total = round2(qty * up)
+              const total = invoiceLineCents(qty, up) / 100
               return {
                 spec: l.contractSpec.trim() || l.itemName.trim(),
                 productName: l.contractProductName.trim() || l.itemName.trim(),
@@ -476,7 +472,7 @@ export function ShipmentInvoiceEditor({
                 </TableCell>
                 <TableCell>
                   <div className="h-9 flex items-center justify-end tabular-nums text-sm">
-                    {round2((parseNum(l.quantity) ?? 0) * (parseNum(l.unitPrice) ?? 0)).toFixed(2)}
+                    {(invoiceLineCents(parseNum(l.quantity) ?? 0, parseNum(l.unitPrice) ?? 0) / 100).toFixed(2)}
                   </div>
                 </TableCell>
                 <TableCell>
@@ -600,7 +596,7 @@ export function ShipmentInvoiceEditor({
               {lines.map((l) => {
                 const qty = parseNum(l.quantity) ?? 0
                 const up = parseNum(l.unitPrice) ?? 0
-                const total = round2(qty * up)
+                const total = invoiceLineCents(qty, up) / 100
                 return (
                   <tr key={l.id} className="border-t align-top">
                     <td className="p-2">

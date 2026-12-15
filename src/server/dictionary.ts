@@ -2,6 +2,8 @@ import 'server-only'
 
 import { query, withTransaction } from '@/lib/db'
 
+import { requireUser } from './auth'
+
 export type DictionaryEntry = {
   value: string
   label: string | null
@@ -10,6 +12,7 @@ export type DictionaryEntry = {
 
 /** 取某个 group 下的所有候选（按使用次数 / 最近使用排序） */
 export async function listDictionary(groupKey: string, limit = 50): Promise<DictionaryEntry[]> {
+  await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
   const r = await query<{ value: string; label: string | null; usage_count: number }>(
     `SELECT value, label, usage_count
      FROM erp.dictionary
@@ -25,6 +28,7 @@ export async function listDictionary(groupKey: string, limit = 50): Promise<Dict
 export async function listDictionaryGroups(
   groupKeys: readonly string[],
 ): Promise<Record<string, DictionaryEntry[]>> {
+  await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
   if (groupKeys.length === 0) return {}
   const r = await query<{ group_key: string; value: string; label: string | null; usage_count: number }>(
     `SELECT group_key, value, label, usage_count

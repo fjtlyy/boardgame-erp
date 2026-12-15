@@ -3,6 +3,8 @@
 import { query } from '@/lib/db'
 import { ORDER_STATUS_LABELS, type OrderStatus } from '@/lib/order-status-workflow'
 
+import { requireUser } from './auth'
+
 export type DashboardTodoCard = {
   key: 'confirm' | 'schedule' | 'ship' | 'logistics' | 'exceptions'
   title: string
@@ -50,6 +52,7 @@ function clamp01(n: number): number {
 }
 
 export async function getDashboardData(): Promise<DashboardData> {
+  await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
   const [
     todoCounts,
     logisticsCounts,

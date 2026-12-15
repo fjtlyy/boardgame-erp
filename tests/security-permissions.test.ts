@@ -9,6 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const state = vi.hoisted(() => ({
   token: undefined as string | undefined,
+  dbRole: 'staff' as string,
+  dbUsername: 'staff-user' as string,
   query: vi.fn(),
   txQuery: vi.fn(),
 }))
@@ -45,6 +47,8 @@ const SHIPMENT_ID = '22222222-2222-4222-8222-222222222222'
 const SUPPLIER_ID = '33333333-3333-4333-8333-333333333333'
 
 async function loginAs(role: 'admin' | 'staff', username = `${role}-user`) {
+  state.dbRole = role
+  state.dbUsername = username
   state.token = await new SignJWT({ username, role })
     .setProtectedHeader({ alg: 'HS256' })
     .setSubject('user-id-1')
@@ -70,6 +74,13 @@ function invoiceInput(extra: Record<string, unknown> = {}): UpsertInvoiceInput {
     },
     ...extra,
   } as UpsertInvoiceInput
+}
+
+/** 断言除会话查库外没有其它 query（即业务读写未发生） */
+function expectOnlySessionQueries() {
+  for (const call of state.query.mock.calls) {
+    expect(String(call[0])).toContain('FROM erp.users')
+  }
 }
 
 function headRow() {
@@ -114,8 +125,17 @@ function lineRows() {
 
 beforeEach(() => {
   state.token = undefined
+  state.dbRole = 'staff'
+  state.dbUsername = 'staff-user'
   state.query.mockReset()
   state.txQuery.mockReset()
+  // 会话校验查库：默认按 state.dbRole/dbUsername 返回当前用户行
+  state.query.mockImplementation(async (sql: string) => {
+    if (sql.includes('FROM erp.users')) {
+      return { rows: [{ id: 'user-id-1', username: state.dbUsername, role: state.dbRole }] }
+    }
+    return { rows: [] }
+  })
   delete process.env.ALLOW_PUBLIC_REGISTER
 })
 
@@ -165,6 +185,7 @@ describe('upsertInvoice 权限', () => {
     await loginAs('admin')
     let contractParams: unknown[] | undefined
     state.txQuery.mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (sql.includes('EXISTS')) return { rows: [{ ok: true }] } // 供应商与发货批次有关联
       if (sql.includes('INSERT INTO erp.invoices')) return { rows: [{ id: INVOICE_ID }] }
       if (sql.includes('FROM erp.suppliers')) return { rows: [{ name: '真实供方', code: 'SUP001' }] }
       if (sql.includes('INSERT INTO erp.invoice_contracts')) {
@@ -174,6 +195,9 @@ describe('upsertInvoice 权限', () => {
       return { rows: [] }
     })
     state.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM erp.users')) {
+        return { rows: [{ id: 'user-id-1', username: state.dbUsername, role: state.dbRole }] }
+      }
       if (sql.includes('FROM erp.invoices')) return { rows: [headRow()] }
       if (sql.includes('FROM erp.invoice_lines')) return { rows: lineRows() }
       if (sql.includes('FROM erp.invoice_contracts')) {
@@ -222,7 +246,7 @@ describe('客户/供应商归档权限', () => {
       expect(res.ok).toBe(false)
       if (!res.ok) expect(res.errors[0].message).toBe('需要管理员权限')
     }
-    expect(state.query).not.toHaveBeenCalled()
+    expectOnlySessionQueries()
   })
 
   it('staff 归档/恢复供应商被拒且不写库', async () => {
@@ -232,7 +256,7 @@ describe('客户/供应商归档权限', () => {
       expect(res.ok).toBe(false)
       if (!res.ok) expect(res.errors[0].message).toBe('需要管理员权限')
     }
-    expect(state.query).not.toHaveBeenCalled()
+    expectOnlySessionQueries()
   })
 
   it('未登录归档客户被拒', async () => {
@@ -260,7 +284,6 @@ describe('发票导出路由权限', () => {
 
   it('admin 通过权限门（发票不存在时 404，而非 401/403）', async () => {
     await loginAs('admin')
-    state.query.mockResolvedValue({ rows: [] })
     const res = await exportInvoice(req(), ctx())
     expect(res.status).toBe(404)
   })
@@ -268,7 +291,11 @@ describe('发票导出路由权限', () => {
 
 describe('读取旧合同（库里已存的注入 HTML 不被信任）', () => {
   it('getInvoiceById 重新生成 HTML 并重算金额', async () => {
+    await loginAs('staff')
     state.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM erp.users')) {
+        return { rows: [{ id: 'user-id-1', username: state.dbUsername, role: state.dbRole }] }
+      }
       if (sql.includes('FROM erp.invoices')) return { rows: [headRow()] }
       if (sql.includes('FROM erp.invoice_lines')) return { rows: lineRows() }
       if (sql.includes('FROM erp.invoice_contracts')) {

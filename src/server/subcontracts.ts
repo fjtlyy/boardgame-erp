@@ -148,6 +148,29 @@ export async function updateSubContractDraft(input: UpdateSubContractInput): Pro
 
   try {
     await withTransaction(async (client) => {
+      // 先无锁读出所属订单，再按与新建拆单一致的顺序加锁（订单行 → 子合同行）：
+      // 两个草稿子合同并发修改、或修改与新建并发时，都在订单行上串行化，
+      // 触发器的"累计分配 ≤ BOM"检查才能看到对方已提交的数据，不会超分配。
+      const peek = await client.query<{ order_id: string }>(
+        `SELECT order_id FROM erp.sub_contracts WHERE id = $1`,
+        [data.subContractId],
+      )
+      if (!peek.rows.length) throw new Error('子合同不存在')
+      const orderId = peek.rows[0].order_id
+      if (orderId !== data.orderId) {
+        throw new Error('订单与子合同不匹配')
+      }
+
+      const ord = await client.query<{ status: string }>(
+        `SELECT status::text AS status FROM erp.orders WHERE id = $1 FOR UPDATE`,
+        [orderId],
+      )
+      if (!ord.rows.length) throw new Error('订单不存在')
+      const orderStatus = ord.rows[0].status as OrderStatus
+      if (!ORDER_STATUSES_ALLOW_SUBCONTRACT.has(orderStatus)) {
+        throw new Error('当前订单状态不允许修改拆单，请在「入库 / 发货」之前完成外协分配')
+      }
+
       const cur = await client.query<{ order_id: string; status: string }>(
         `SELECT order_id, status::text AS status FROM erp.sub_contracts WHERE id = $1 FOR UPDATE`,
         [data.subContractId],
@@ -156,8 +179,7 @@ export async function updateSubContractDraft(input: UpdateSubContractInput): Pro
       if (cur.rows[0].status !== 'draft') {
         throw new Error('仅草稿状态的子合同允许修改')
       }
-      const orderId = cur.rows[0].order_id
-      if (orderId !== data.orderId) {
+      if (cur.rows[0].order_id !== orderId) {
         throw new Error('订单与子合同不匹配')
       }
 

@@ -18,7 +18,7 @@ export default async function LoginPage(props: {
     const username = String(formData.get('username') ?? '')
     const password = String(formData.get('password') ?? '')
     const res = await loginAction(username, password)
-    if (!res.ok) redirect('/login?error=INVALID_CREDENTIALS')
+    if (!res.ok) redirect(`/login?error=${res.error}`)
     redirect('/')
   }
 
@@ -36,7 +36,11 @@ export default async function LoginPage(props: {
           </CardHeader>
           <CardContent>
             <form className="space-y-4" action={action}>
-              {searchParams?.error ? (
+              {searchParams?.error === 'ACCOUNT_LOCKED' ? (
+                <div className="text-sm text-destructive">
+                  尝试次数过多，账号已临时锁定，请 15 分钟后再试。
+                </div>
+              ) : searchParams?.error ? (
                 <div className="text-sm text-destructive">用户名或密码不正确</div>
               ) : null}
               <div className="space-y-2">

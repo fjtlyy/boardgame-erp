@@ -4,6 +4,7 @@ import type { PoolClient } from 'pg'
 
 import { ACCESSORY_REGISTRY } from '@/config/accessoryConfig'
 import { query } from '@/lib/db'
+import { requireUser } from './auth'
 import {
   componentLabelFromValues,
   sortComponentsByAccessoryOrder,
@@ -37,6 +38,7 @@ type Row = {
 const ALL_COLS = 'id, name, components, usage_count, last_used_at'
 
 export async function listProductTemplates(): Promise<ProductTemplateSummary[]> {
+  await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
   const r = await query<Row>(
     `SELECT ${ALL_COLS} FROM erp.product_templates ORDER BY usage_count DESC, last_used_at DESC`,
   )
@@ -54,6 +56,7 @@ export async function listProductTemplates(): Promise<ProductTemplateSummary[]> 
  * 来源：商品模板 `product_templates.components` 与历史订单 `orders.components.items`。
  */
 export async function listAccessoryCodesWithPersistedSku(): Promise<string[]> {
+  await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
   const known = new Set(Object.keys(ACCESSORY_REGISTRY))
   const r = await query<{ code: string }>(
     `
@@ -87,6 +90,7 @@ export async function listAccessoryCodesWithPersistedSku(): Promise<string[]> {
 }
 
 export async function getProductTemplate(name: string): Promise<ProductTemplate | null> {
+  await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
   const trimmed = name.trim()
   if (!trimmed) return null
   const r = await query<Row>(`SELECT ${ALL_COLS} FROM erp.product_templates WHERE name = $1`, [

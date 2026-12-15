@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 
 import { logServerError } from '@/lib/server-errors'
 import { query } from '@/lib/db'
+import { getCurrentUser } from '@/server/auth'
 
 export const dynamic = 'force-dynamic'
 
@@ -9,6 +10,11 @@ export const dynamic = 'force-dynamic'
  * GET /api/invoice-item-catalog?query=纸箱
  */
 export async function GET(req: NextRequest) {
+  // 纵深防御：不只靠 middleware，路由自身校验登录（返回 401 JSON 而非重定向）
+  const user = await getCurrentUser()
+  if (!user) {
+    return NextResponse.json({ ok: false, error: 'UNAUTHORIZED' }, { status: 401 })
+  }
   const url = new URL(req.url)
   const q = (url.searchParams.get('query') ?? '').trim()
   const limit = Math.min(50, Math.max(1, Number(url.searchParams.get('limit') ?? '20') || 20))

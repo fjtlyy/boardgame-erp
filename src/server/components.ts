@@ -82,5 +82,6 @@ export async function validateAndPersistAccessoryValues(
 
 /** 公开版本：列出当前注册的所有 dict keys（首屏预取用）*/
 export async function getAllDictKeys(): Promise<string[]> {
+  await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
   return collectDictKeys()
 }

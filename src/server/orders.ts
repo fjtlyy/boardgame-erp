@@ -166,6 +166,22 @@ function prepareOrderItemsFromInput(
     { name: string; components: ProductTemplateComponent[] }
   >()
 
+  // 配件 id 重复会让发货/分配触发器与分配视图匹配到任意一行、数量口径错乱，
+  // 与拆单/发货入口一致：直接拒绝（不静默去重，避免掩盖客户端数据错误）。
+  const seenComponentIds = new Set<string>()
+  for (let i = 0; i < components.length; i++) {
+    const cid = components[i].id
+    if (!cid) continue
+    if (seenComponentIds.has(cid)) {
+      errors.push({
+        path: ['components', String(i), 'id'],
+        message: `配件 id 重复: ${cid}`,
+      })
+    }
+    seenComponentIds.add(cid)
+  }
+  if (errors.length > 0) return { ok: false, errors }
+
   for (let i = 0; i < components.length; i++) {
     const raw = components[i]
     const def = getAccessoryDef(raw.type)
@@ -531,6 +547,7 @@ export type OrderListFilter = {
 }
 
 export async function listOrders(filter?: OrderListFilter): Promise<OrderSummary[]> {
+  await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
   const where: string[] = []
   const params: unknown[] = []
   const P = (v: unknown) => {
@@ -646,6 +663,7 @@ export async function listOrders(filter?: OrderListFilter): Promise<OrderSummary
 }
 
 export async function getOrder(id: string): Promise<OrderDetail | null> {
+  await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
   const head = await query<{
     id: string
     code: string

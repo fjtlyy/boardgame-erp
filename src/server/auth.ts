@@ -7,6 +7,7 @@ import { redirect } from 'next/navigation'
 
 import { query } from '@/lib/db'
 import { isPublicRegisterAllowed } from '@/lib/register-policy'
+import { sessionSecretKey } from '@/lib/session-secret'
 
 const SESSION_COOKIE = 'erp_session'
 
@@ -16,15 +17,17 @@ type SessionUser = {
   role: string
 }
 
-function requireEnv(name: string) {
-  const v = process.env[name]
-  if (!v) throw new Error(`${name} is required`)
-  return v
-}
+// 登录失败锁定：同一账号连续失败达到上限后锁定一段时间。
+// 计数存数据库（erp.users.failed_login_attempts / locked_until，迁移 0023），
+// 重启不丢失、多实例也一致；不引入新依赖。
+// 注意：这防的是针对单个账号的在线爆破；跨账号喷洒（password spraying）
+// 仍建议在 nginx / 网关层对 /login 做 limit_req。
+const MAX_FAILED_LOGIN_ATTEMPTS = 5
+const LOGIN_LOCK_MINUTES = 15
 
-function sessionSecretKey() {
-  return new TextEncoder().encode(requireEnv('SESSION_SECRET'))
-}
+// 用户不存在时也跑一次 bcrypt 校验（与真实校验同成本），
+// 避免响应时间差异泄露用户名是否存在。此哈希对应一个无意义口令，不是真实凭据。
+const DUMMY_PASSWORD_HASH = '$2b$10$FBClNu9PD9ddWi2XFaj6wuLPdza6uVlgA/vO8bSMDP3brSGmxYlGe'
 
 async function setSessionCookie(user: SessionUser) {
   const token = await new SignJWT({ username: user.username, role: user.role })
@@ -57,17 +60,66 @@ export async function loginAction(username: string, password: string) {
   const u = username.trim()
   if (!u || !password) return { ok: false as const, error: 'INVALID_CREDENTIALS' as const }
 
-  const r = await query<{ id: string; username: string; role: string; password_hash: string }>(
-    'SELECT id, username, role, password_hash FROM erp.users WHERE username = $1 LIMIT 1',
+  const r = await query<{
+    id: string
+    username: string
+    role: string
+    password_hash: string
+    locked_until: string | null
+  }>(
+    `SELECT id, username, role, password_hash, locked_until::text AS locked_until
+     FROM erp.users WHERE username = $1 LIMIT 1`,
     [u],
   )
   const row = r.rows[0]
-  if (!row) return { ok: false as const, error: 'INVALID_CREDENTIALS' as const }
+  if (!row) {
+    // 与密码错误走同样的 bcrypt 成本，消除计时枚举
+    await bcrypt.compare(password, DUMMY_PASSWORD_HASH)
+    return { ok: false as const, error: 'INVALID_CREDENTIALS' as const }
+  }
+
+  const lockedUntilMs = row.locked_until ? Date.parse(row.locked_until) : NaN
+  const isLocked = Number.isFinite(lockedUntilMs) && lockedUntilMs > Date.now()
 
   const ok = await bcrypt.compare(password, row.password_hash)
-  if (!ok) return { ok: false as const, error: 'INVALID_CREDENTIALS' as const }
+  if (isLocked) {
+    // 锁定期间即使密码正确也拒绝；不更新计数，锁定到期自动解除
+    return { ok: false as const, error: 'ACCOUNT_LOCKED' as const }
+  }
+  if (!ok) {
+    // 原子递增失败计数；上一次锁定已到期时从 1 重新计。
+    // 达到上限即写入 locked_until，本次直接返回锁定提示。
+    const upd = await query<{ failed_login_attempts: number; locked_until: string | null }>(
+      `WITH cur AS (
+         SELECT CASE
+                  WHEN locked_until IS NOT NULL AND locked_until <= now() THEN 1
+                  ELSE failed_login_attempts + 1
+                END AS n
+         FROM erp.users WHERE id = $1
+       )
+       UPDATE erp.users
+       SET failed_login_attempts = (SELECT n FROM cur),
+           locked_until = CASE
+             WHEN (SELECT n FROM cur) >= $2
+             THEN now() + ($3::int * interval '1 minute')
+             ELSE NULL
+           END
+       WHERE id = $1
+       RETURNING failed_login_attempts, locked_until::text AS locked_until`,
+      [row.id, MAX_FAILED_LOGIN_ATTEMPTS, LOGIN_LOCK_MINUTES],
+    )
+    if (upd.rows[0]?.locked_until) {
+      return { ok: false as const, error: 'ACCOUNT_LOCKED' as const }
+    }
+    return { ok: false as const, error: 'INVALID_CREDENTIALS' as const }
+  }
 
-  await query('UPDATE erp.users SET last_login_at = now() WHERE id = $1', [row.id])
+  await query(
+    `UPDATE erp.users
+     SET last_login_at = now(), failed_login_attempts = 0, locked_until = NULL
+     WHERE id = $1`,
+    [row.id],
+  )
   await setSessionCookie({ id: row.id, username: row.username, role: row.role })
   return { ok: true as const }
 }
@@ -105,17 +157,29 @@ export async function getCurrentUser(): Promise<SessionUser | null> {
   const token = cookieStore.get(SESSION_COOKIE)?.value
   if (!token) return null
 
-  try {
-    const { payload } = await jwtVerify(token, sessionSecretKey())
-    const id = payload.sub
-    const username = payload.username
-    const role = payload.role
+  // 密钥配置错误（缺失/太短）要显式抛错，不能被下面的 catch 吞成"未登录"
+  const key = sessionSecretKey()
 
-    if (typeof id !== 'string' || typeof username !== 'string' || typeof role !== 'string') return null
-    return { id, username, role }
+  let id: unknown
+  try {
+    const { payload } = await jwtVerify(token, key)
+    id = payload.sub
   } catch {
     return null
   }
+  if (typeof id !== 'string' || !id) return null
+
+  // 查库确认用户仍存在，username / role 以数据库为准：
+  // 删用户、改角色后旧 token 立即按新状态生效，不再信任 token 里的旧声明。
+  // 代价是每次调用多一次主键查询（内网低并发可接受）；
+  // middleware 只验签名不查库（edge 无 DB 连接），真正的拦截靠这里和各入口的 requireUser。
+  const r = await query<{ id: string; username: string; role: string }>(
+    'SELECT id, username, role FROM erp.users WHERE id = $1 LIMIT 1',
+    [id],
+  )
+  const row = r.rows[0]
+  if (!row) return null
+  return { id: row.id, username: row.username, role: row.role }
 }
 
 export async function requireUser(): Promise<SessionUser> {

@@ -76,10 +76,17 @@ pnpm db:seed   # 需要 INITIAL_ADMIN_PASSWORD；会 upsert 管理员 fjt
 ### 方式 B：Docker
 
 ```bash
-# 准备 erp.env（同 systemd）
-docker build -t boardgame-erp --build-arg SESSION_SECRET="$(grep SESSION_SECRET erp.env | cut -d= -f2-)" .
+# 准备 erp.env（同 systemd，含 DATABASE_URL / SESSION_SECRET，勿提交）
+# 构建时不需要真实密钥：Dockerfile 里有占位 SESSION_SECRET 仅供 build 阶段校验
+docker build -t boardgame-erp .
+# 真实密钥只在运行时通过 --env-file 注入
 docker run --env-file erp.env -p 3000:3000 boardgame-erp
 ```
+
+> ⚠️ **不要**用 `--build-arg SESSION_SECRET=...` 传真实密钥：build-arg 会留在镜像历史元数据里，
+> 拿到镜像的人可用 `docker history` 读出密钥并伪造任意用户（含管理员）会话。
+> 如果曾经按旧指令构建并分发过镜像，请立即轮换 `SESSION_SECRET`（换新随机串并重启，
+> 所有已登录会话失效）并重新构建镜像。
 
 或使用根目录 [`docker-compose.yml`](docker-compose.yml)（先对库执行迁移/种子）。
 
@@ -100,7 +107,7 @@ sudo DB_USER=erp_app DB_NAME=postgres deploy/install-pg-backup.sh
 以下建议在对外开放前完成：
 
 1. **RBAC / 多租户**：`erp.users.role` 已存在；按需为业务表加 `tenant_id`，在 Server Action 内按角色/租户过滤。可使用 [`requireAdmin`](src/server/auth.ts) 保护管理类接口。
-2. **注册与限流**：自助注册默认关闭（`ALLOW_PUBLIC_REGISTER=1` 才开放）；对登录、导出等接口在 nginx 或网关做 `limit_req`，`/api/*` 视情况加 CSRF 或仅允许同源。
+2. **注册与限流**：自助注册默认关闭（`ALLOW_PUBLIC_REGISTER=1` 才开放）；登录已内置失败锁定（5 次失败锁 15 分钟）；跨账号喷洒仍建议在 nginx 或网关对登录、导出等接口做 `limit_req`，`/api/*` 视情况加 CSRF 或仅允许同源。
 3. **HTTPS + HSTS**：nginx / Caddy + Let’s Encrypt，设置 `ENABLE_HSTS=1`。
 4. **审计**：新增 `erp.audit_log` 表，记录关键写操作。
 5. **CI**：已提供 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)（lint、typecheck、`pnpm test`、build）。数据库集成测试仍用 `pnpm test:*` 在预发布环境执行。

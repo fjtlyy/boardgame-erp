@@ -159,6 +159,7 @@ function rowToPaperOrder(row: PaperOrderRow): PaperOrder {
 }
 
 export async function listPaperTypes(): Promise<PaperType[]> {
+  await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
   const r = await query<{ id: string; name: string; weight_gsm: string | null; thickness_mm: string | null }>(
     `SELECT id, name, weight_gsm, thickness_mm FROM erp.paper_types ORDER BY name, weight_gsm NULLS LAST`,
   )
@@ -171,6 +172,7 @@ export async function listPaperTypes(): Promise<PaperType[]> {
 }
 
 export async function listPaperOrders(filter?: PaperOrderListFilter): Promise<PaperOrder[]> {
+  await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
   const conditions: string[] = []
   const params: unknown[] = []
   let n = 1
@@ -219,6 +221,7 @@ export async function listPaperOrders(filter?: PaperOrderListFilter): Promise<Pa
 }
 
 export async function getPaperOrder(id: string): Promise<PaperOrder | null> {
+  await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
   const r = await query<PaperOrderRow>(
     `SELECT ${LIST_COLS}
      FROM erp.paper_orders po
@@ -232,6 +235,7 @@ export async function getPaperOrder(id: string): Promise<PaperOrder | null> {
 export async function resolveCustomerByPlateName(
   plateName: string,
 ): Promise<{ customerId: string | null; customerName: string | null; matchedPrefix: string | null }> {
+  await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
   const plate = plateName.trim()
   if (!plate) return { customerId: null, customerName: null, matchedPrefix: null }
   const r = await query<{ customer_id: string; customer_name: string; prefix: string }>(
@@ -437,6 +441,7 @@ export async function updatePaperOrder(input: UpdatePaperOrderInput): Promise<Pa
 }
 
 export async function listPaperCustomerPrefixRules(): Promise<PaperCustomerPrefixRule[]> {
+  await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
   const r = await query<{
     id: string
     prefix: string

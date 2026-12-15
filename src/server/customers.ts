@@ -73,6 +73,7 @@ const ALL_COLS =
   'id, code, name, contact_person, phone, email, country, billing_address, notes, active, created_at'
 
 export async function listCustomers(opts?: { activeOnly?: boolean }): Promise<Customer[]> {
+  await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
   const sql = `
     SELECT ${ALL_COLS}
     FROM erp.customers
@@ -84,6 +85,7 @@ export async function listCustomers(opts?: { activeOnly?: boolean }): Promise<Cu
 }
 
 export async function getCustomer(id: string): Promise<Customer | null> {
+  await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
   const r = await query<Row>(`SELECT ${ALL_COLS} FROM erp.customers WHERE id = $1`, [id])
   return r.rows.length === 0 ? null : rowToCustomer(r.rows[0])
 }

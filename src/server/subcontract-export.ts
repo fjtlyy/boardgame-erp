@@ -24,6 +24,7 @@ import {
 } from '@/lib/export-supply-contract-boilerplate'
 import { accessorySpecFirstImageUrl, accessorySpecPlainText } from '@/lib/accessory-spec-summary'
 import { query } from '@/lib/db'
+import { requireUser } from '@/server/auth'
 
 export type SubContractPrintLine = {
   componentId: string
@@ -287,6 +288,7 @@ function collapseFullProductGroupPrintLines(
 }
 
 export async function getSubContractPrintModel(id: string): Promise<SubContractPrintModel | null> {
+  await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
   const head = await query<{
     order_id: string
     sc_id: string

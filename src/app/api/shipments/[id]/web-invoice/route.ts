@@ -1,11 +1,17 @@
 import { NextResponse, type NextRequest } from 'next/server'
 
 import { logServerError } from '@/lib/server-errors'
+import { getCurrentUser } from '@/server/auth'
 import { getInvoiceByShipmentSupplier, upsertInvoice, type UpsertInvoiceInput } from '@/server/invoices'
 
 export const dynamic = 'force-dynamic'
 
 export async function GET(req: NextRequest, context: { params: Promise<{ id: string }> }) {
+  // 纵深防御：不只靠 middleware，路由自身校验登录（返回 401 JSON 而非重定向）
+  const user = await getCurrentUser()
+  if (!user) {
+    return NextResponse.json({ ok: false, error: 'UNAUTHORIZED' }, { status: 401 })
+  }
   const { id } = await context.params
   const url = new URL(req.url)
   const supplierId = url.searchParams.get('supplierId')
@@ -22,6 +28,11 @@ export async function GET(req: NextRequest, context: { params: Promise<{ id: str
 }
 
 export async function POST(req: NextRequest, context: { params: Promise<{ id: string }> }) {
+  // 纵深防御：不只靠 middleware，路由自身校验登录（返回 401 JSON 而非重定向）
+  const user = await getCurrentUser()
+  if (!user) {
+    return NextResponse.json({ ok: false, error: 'UNAUTHORIZED' }, { status: 401 })
+  }
   const { id } = await context.params
   try {
     const body = (await req.json()) as unknown

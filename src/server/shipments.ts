@@ -138,6 +138,7 @@ export async function createShipment(input: NewShipmentInput): Promise<CreateShi
 export async function getUnshippedAllocations(orderId: string): Promise<
   Array<{ componentId: string; alias: string | null; bomQuantity: number; unshippedQuantity: number }>
 > {
+  await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
   const r = await query<{
     component_id: string
     alias: string | null

@@ -16,12 +16,14 @@ import {
 
 import type { ComponentsBom } from '@/config/accessoryConfig'
 import { query } from '@/lib/db'
+import { requireUser } from '@/server/auth'
 
 type Align = (typeof AlignmentType)[keyof typeof AlignmentType]
 
 type SupplierLite = { id: string; code: string; name: string }
 
 export async function listInvoiceSuppliersForShipment(shipmentId: string): Promise<SupplierLite[]> {
+  await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
   const r = await query<SupplierLite>(
     `SELECT DISTINCT sup.id, sup.code, sup.name
      FROM erp.shipments s

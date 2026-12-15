@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { jwtVerify } from 'jose'
 
 import { isPublicRegisterAllowed } from '@/lib/register-policy'
+import { sessionSecretKey } from '@/lib/session-secret'
 
 const SESSION_COOKIE = 'erp_session'
 
@@ -9,12 +10,6 @@ const PUBLIC_PREFIXES = ['/login', '/register', '/api/health']
 
 function isPublicPath(pathname: string) {
   return PUBLIC_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`))
-}
-
-function sessionSecretKey() {
-  const v = process.env.SESSION_SECRET
-  if (!v) throw new Error('SESSION_SECRET is required')
-  return new TextEncoder().encode(v)
 }
 
 export async function middleware(req: NextRequest) {
@@ -34,8 +29,10 @@ export async function middleware(req: NextRequest) {
     return NextResponse.redirect(new URL('/login', req.url))
   }
 
+  // 密钥缺失/太短在此显式抛错（500 + 日志指引），不被 catch 吞成 401
+  const key = sessionSecretKey()
   try {
-    await jwtVerify(token, sessionSecretKey())
+    await jwtVerify(token, key)
     return NextResponse.next()
   } catch {
     if (pathname.startsWith('/api/')) {

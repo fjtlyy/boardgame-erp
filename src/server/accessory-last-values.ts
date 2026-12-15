@@ -4,6 +4,8 @@ import type { PoolClient } from 'pg'
 
 import { query } from '@/lib/db'
 
+import { requireUser } from './auth'
+
 export type AccessoryLastValuesRow = {
   accessoryCode: string
   values: Record<string, unknown>
@@ -19,6 +21,7 @@ type Row = {
 }
 
 export async function getAccessoryLastValues(accessoryCode: string): Promise<AccessoryLastValuesRow | null> {
+  await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
   const code = accessoryCode.trim()
   if (!code) return null
   const r = await query<Row>(
