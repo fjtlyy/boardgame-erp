@@ -15,6 +15,11 @@ import type { DatalistField } from '@/config/accessory-types'
 import { generateAccessorySku } from '@/lib/accessory-sku'
 import { accessoryLastValuesKey } from '@/lib/accessory-last-values-key'
 import { optionalDateString } from '@/lib/date-input'
+import {
+  ORDER_AWAITING_SHIPMENT_STATUSES,
+  ORDER_TERMINAL_STATUSES,
+  SUBCONTRACT_OPEN_STATUSES,
+} from '@/lib/delivery-board'
 import { query, withTransaction } from '@/lib/db'
 import { redactActionError } from '@/lib/server-errors'
 import {
@@ -32,6 +37,7 @@ import {
 import { touchProductTemplateInTx, type ProductTemplateComponent } from './products'
 import { touchAccessoryLastValuesInTx } from './accessory-last-values'
 import { requireUser } from './auth'
+import { getDeliveryReminderSettings } from './dashboard'
 
 export type { OrderStatus } from '@/lib/order-status-workflow'
 
@@ -559,6 +565,16 @@ export type OrderListFilter = {
   shipmentDelayed?: boolean
   partialThenIdle6m?: boolean
   unshipped?: boolean
+  /** 生产看板：预计出货日已过且未发完 */
+  deliveryOverdue?: boolean
+  /** 生产看板：预计出货日在提醒提前天数内且未发完 */
+  deliveryDueSoon?: boolean
+  /** 生产看板：已有发货批次但未发完 */
+  partialUnfinished?: boolean
+  /** 生产看板：待发货但未填预计出货日 */
+  missingShipDate?: boolean
+  /** 生产看板：子合同交付日在提醒提前天数内 */
+  subcontractDueSoon?: boolean
 }
 
 export async function listOrders(filter?: OrderListFilter): Promise<OrderSummary[]> {
@@ -590,6 +606,42 @@ export async function listOrders(filter?: OrderListFilter): Promise<OrderSummary
   }
   if (filter?.unshipped) {
     where.push(`o.shipped_sets < o.total_sets`)
+  }
+  // 生产看板筛选：口径与 lib/delivery-board.ts / server/dashboard.ts 一致
+  // 惰性生成：不用看板筛选时不能白占一个参数（pg 会报参数个数不匹配）
+  let awaitingWhereCache: string | null = null
+  const awaitingWhere = () => {
+    awaitingWhereCache ??= `o.status::text = ANY(${P([...ORDER_AWAITING_SHIPMENT_STATUSES])})
+      AND NOT (o.total_sets > 0 AND o.shipped_sets >= o.total_sets)`
+    return awaitingWhereCache
+  }
+  if (filter?.deliveryOverdue) {
+    where.push(`(${awaitingWhere()}
+      AND o.expected_ship_date IS NOT NULL AND o.expected_ship_date < current_date)`)
+  }
+  if (filter?.missingShipDate) {
+    where.push(`(${awaitingWhere()} AND o.expected_ship_date IS NULL)`)
+  }
+  if (filter?.deliveryDueSoon || filter?.subcontractDueSoon) {
+    const { settings } = await getDeliveryReminderSettings()
+    if (filter.deliveryDueSoon) {
+      where.push(`(${awaitingWhere()}
+        AND o.expected_ship_date >= current_date
+        AND o.expected_ship_date <= current_date + ${P(settings.orderLeadDays)}::int)`)
+    }
+    if (filter.subcontractDueSoon) {
+      where.push(`EXISTS (SELECT 1 FROM erp.sub_contracts sc
+        WHERE sc.order_id = o.id
+          AND sc.status::text = ANY(${P([...SUBCONTRACT_OPEN_STATUSES])})
+          AND sc.expected_delivery >= current_date
+          AND sc.expected_delivery <= current_date + ${P(settings.subcontractLeadDays)}::int)`)
+    }
+  }
+  if (filter?.partialUnfinished) {
+    where.push(`(o.status::text <> ALL(${P([...ORDER_TERMINAL_STATUSES])})
+      AND o.total_sets > 0 AND o.shipped_sets < o.total_sets
+      AND EXISTS (SELECT 1 FROM erp.shipments s
+        WHERE s.order_id = o.id AND s.status::text <> 'cancelled'))`)
   }
   if (filter?.shipmentException) {
     where.push(

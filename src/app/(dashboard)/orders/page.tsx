@@ -43,6 +43,11 @@ export default async function OrdersListPage(props: {
     shipmentDelayed: isOn('shipmentDelayed'),
     partialThenIdle6m: isOn('partialThenIdle6m'),
     unshipped: isOn('unshipped'),
+    deliveryOverdue: isOn('deliveryOverdue'),
+    deliveryDueSoon: isOn('deliveryDueSoon'),
+    partialUnfinished: isOn('partialUnfinished'),
+    missingShipDate: isOn('missingShipDate'),
+    subcontractDueSoon: isOn('subcontractDueSoon'),
   }
   const hasFilter =
     !!keyword ||
@@ -55,7 +60,12 @@ export default async function OrdersListPage(props: {
     !!filter.shipmentException ||
     !!filter.shipmentDelayed ||
     !!filter.partialThenIdle6m ||
-    !!filter.unshipped
+    !!filter.unshipped ||
+    !!filter.deliveryOverdue ||
+    !!filter.deliveryDueSoon ||
+    !!filter.partialUnfinished ||
+    !!filter.missingShipDate ||
+    !!filter.subcontractDueSoon
 
   const orders = await listOrders(filter)
 
@@ -67,7 +77,7 @@ export default async function OrdersListPage(props: {
     )
   }
   if (filter.exceptions) activeFilters.push('异常处理')
-  if (filter.overdue) activeFilters.push('交期逾期')
+  if (filter.overdue) activeFilters.push('拆单交期逾期（旧筛选）')
   if (filter.subcontractDue3) activeFilters.push('拆单交期 D-3')
   if (filter.subcontractOverdue) activeFilters.push('拆单逾期')
   if (filter.subcontractBehindProgress) activeFilters.push('拆单进度滞后')
@@ -75,6 +85,11 @@ export default async function OrdersListPage(props: {
   if (filter.shipmentDelayed) activeFilters.push('物流延误')
   if (filter.partialThenIdle6m) activeFilters.push('部分发货后半年无新批次')
   if (filter.unshipped) activeFilters.push('未发完')
+  if (filter.deliveryOverdue) activeFilters.push('出货逾期未发完')
+  if (filter.deliveryDueSoon) activeFilters.push('临近出货未发完')
+  if (filter.partialUnfinished) activeFilters.push('批次未发完')
+  if (filter.missingShipDate) activeFilters.push('未填预计出货日')
+  if (filter.subcontractDueSoon) activeFilters.push('子合同临近交付')
 
   return (
     <main className="mx-auto w-full max-w-6xl px-4 py-6 md:px-8 space-y-6">
