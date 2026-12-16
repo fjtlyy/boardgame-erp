@@ -74,6 +74,8 @@ pnpm db:seed   # 需要 INITIAL_ADMIN_PASSWORD；会 upsert 管理员 fjt
 
    通过则 `/api/health`、未登录 302/401、安全响应头都正常。
 
+   核对部署版本：脚本构建时把当前 git commit 与构建时间注入产物，登录后控制台标题旁显示 `v<版本> · <短 commit> · <构建日期>`，悬停看完整 commit；与仓库 `git log --oneline -1` 对照一致即已更新到最新。无 git 的构建仅显示版本号，本地 `pnpm dev` 显示 `dev`。
+
 如需手动操作（脚本拒绝执行某一步时），可参考 [`deploy/erp.service`](deploy/erp.service) 自己装 systemd unit、自己写 `/etc/erp.env`。进程监听 `PORT`（默认 3000），`HOSTNAME=0.0.0.0`。
 
 ### 方式 B：Docker

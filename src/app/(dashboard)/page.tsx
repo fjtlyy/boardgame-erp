@@ -20,6 +20,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { formatVersionDetail, formatVersionLabel, getAppVersion } from '@/lib/app-version'
 import { orderStatusBadgeVariant } from '@/lib/order-status-workflow'
 import { loadArApAlerts, type ArApAlerts } from '@/server/ar-ap'
 import { loadTaxRebateAlerts, type TaxRebateAlerts } from '@/server/tax-rebate'
@@ -164,7 +165,16 @@ export default async function HomePage(props: {
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div className="space-y-1">
           <p className="text-xs uppercase tracking-widest text-muted-foreground">Console · {board.today}</p>
-          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">控制台</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">控制台</h1>
+            <Badge
+              variant="outline"
+              className="font-mono text-[11px] font-normal text-muted-foreground"
+              title={formatVersionDetail(getAppVersion())}
+            >
+              {formatVersionLabel(getAppVersion())}
+            </Badge>
+          </div>
           <p className="max-w-2xl text-sm text-muted-foreground">
             共 {totalOrders} 个订单。逾期与异常优先，点指标卡直达对应筛选列表。
           </p>

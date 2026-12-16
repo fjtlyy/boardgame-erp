@@ -84,6 +84,19 @@ rsync -a --delete \
   "$SRC_DIR/" "$APP_DIR/"
 chown -R "$APP_USER:$APP_USER" "$APP_DIR"
 
+# 版本注入：rsync 不带 .git，构建目录里没有 git 信息，
+# 必须在源 checkout 先取当前 commit 与构建时间，传给 pnpm build，
+# next.config.ts 会把它们注入产物，控制台主页据此显示部署版本。
+BUILD_COMMIT=""
+if command -v git >/dev/null 2>&1; then
+  BUILD_COMMIT="$(git -C "$SRC_DIR" rev-parse HEAD 2>/dev/null || true)"
+  if [[ -n "$BUILD_COMMIT" && -n "$(git -C "$SRC_DIR" status --porcelain 2>/dev/null)" ]]; then
+    BUILD_COMMIT="${BUILD_COMMIT}+dirty"
+  fi
+fi
+BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+echo "部署版本 commit: ${BUILD_COMMIT:-未知（无 git，仅显示 package 版本号）}  构建时间: $BUILD_TIME"
+
 step "4) pnpm install + build + 拷贝 standalone 静态资源"
 # Next.js output: 'standalone' 不会自动把 .next/static 与 public 放进
 # .next/standalone/，但 server.js 启动时是按自身 __dirname 找静态资源。
@@ -91,7 +104,7 @@ step "4) pnpm install + build + 拷贝 standalone 静态资源"
 # 行做的是同一件事，这里只是把它复刻到 systemd 部署路径上。
 sudo -iu "$APP_USER" -- bash -lc "cd '$APP_DIR' \
   && pnpm install --frozen-lockfile \
-  && pnpm build \
+  && APP_BUILD_COMMIT='$BUILD_COMMIT' APP_BUILD_TIME='$BUILD_TIME' pnpm build \
   && rm -rf .next/standalone/.next/static .next/standalone/public \
   && cp -r .next/static .next/standalone/.next/static \
   && cp -r public        .next/standalone/public"
@@ -152,7 +165,8 @@ systemctl --no-pager status erp || true
 LAN_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 cat <<EOF
 
-==> 完成。下一步：
+==> 完成。部署版本 commit: ${BUILD_COMMIT:-未知}（控制台主页标题旁应显示相同短 commit）
+下一步：
   1. 同 LAN 内访问  http://${LAN_IP:-APP_HOST}:3000/login
   2. 防火墙放行（按需）：
        sudo ufw allow from 192.168.50.0/24 to any port 3000 proto tcp
