@@ -115,7 +115,7 @@ async function llmClassifyIntent(text: string, today: string): Promise<IntentRes
         {
           role: 'system',
           content:
-            '你是桌游印刷 ERP 控制台助手的意图分类器。只输出 JSON：{"intent":"create_order|query_orders|finance_query|tax_rebate_query|invoice_query|delivery_query|navigate|unknown","keyword":string|null,"navLabel":string|null}。keyword 只抽原文出现的客户名/游戏名/订单号，没有填 null，绝不编造。',
+            '你是桌游印刷 ERP 控制台助手的意图分类器。只输出 JSON：{"intent":"create_order|query_orders|finance_query|tax_rebate_query|invoice_query|delivery_query|navigate|unknown","keyword":string|null,"navLabel":string|null,"quantityKind":"sets|cardsPerSet|amount"|null,"minQuantity":number|null,"maxQuantity":number|null,"countOnly":boolean}。字段对齐：sets=订单总套数(orders total_sets)，cardsPerSet=单套卡牌张数(components 中 type=card 的 values.quantity)，amount=订单金额(total_amount)。超过20张 => quantityKind=cardsPerSet,minQuantity=21；不少于/以上含本数，少于/以下按语义换算整数区间。统计问法 countOnly=true。keyword 只抽原文出现的客户名/游戏名/订单号并去掉所有/全部/名下/客户/相关/有关等停用词，没有填 null，绝不编造数值。',
         },
         { role: 'user', content: safeText },
       ],
@@ -145,18 +145,18 @@ export async function runDashboardAssistant(input: {
   let engine: 'rule' | 'llm' = 'rule'
   const warnings: string[] = []
 
-  if (result.intent === 'unknown') {
+  if (result.intent === 'unknown' || result.needsLlm) {
     try {
       const llmResult = await llmClassifyIntent(text, today)
       if (llmResult && llmResult.intent !== 'unknown') {
         result = llmResult
         engine = 'llm'
       } else if (!process.env.LLM_API_BASE_URL || !process.env.LLM_MODEL) {
-        warnings.push('未配置大模型（LLM_API_BASE_URL/LLM_MODEL），当前为规则识别')
+        warnings.push(result.needsLlm ? '未配置大模型，复杂数量条件已用规则解析降级，请核对筛选标签' : '未配置大模型（LLM_API_BASE_URL/LLM_MODEL），当前为规则识别')
       }
     } catch (e) {
       logServerError('runDashboardAssistant LLM intent', e)
-      warnings.push('AI 意图识别调用失败，已降级为规则识别')
+      warnings.push(result.needsLlm ? 'AI 解析调用失败，复杂数量条件已用规则解析降级，请核对筛选标签' : 'AI 意图识别调用失败，已降级为规则识别')
     }
   }
 
@@ -204,6 +204,9 @@ export async function runDashboardAssistant(input: {
     }
     case 'query_orders': {
       const filter = result.orderFilter!
+      if (filter.quantityKind === 'amount' && !isAdmin) {
+        return emptyReply({ intent: result.intent, engine, message: '按金额筛选仅管理员可用。', warnings })
+      }
       const orders = await listOrders({
         keyword: filter.keyword || undefined,
         statuses: filter.statuses.length ? filter.statuses : undefined,
@@ -211,6 +214,12 @@ export async function runDashboardAssistant(input: {
         deliveryOverdue: filter.deliveryOverdue || undefined,
         deliveryDueSoon: filter.deliveryDueSoon || undefined,
         partialUnfinished: filter.partialUnfinished || undefined,
+        minSets: filter.quantityKind==='sets' ? filter.minQuantity ?? undefined : undefined,
+        maxSets: filter.quantityKind==='sets' ? filter.maxQuantity ?? undefined : undefined,
+        minCardsPerSet: filter.quantityKind==='cardsPerSet' ? filter.minQuantity ?? undefined : undefined,
+        maxCardsPerSet: filter.quantityKind==='cardsPerSet' ? filter.maxQuantity ?? undefined : undefined,
+        minAmount: filter.quantityKind==='amount' ? filter.minQuantity ?? undefined : undefined,
+        maxAmount: filter.quantityKind==='amount' ? filter.maxQuantity ?? undefined : undefined,
       })
       const inRange = orders.filter((o) => {
         const created = o.createdAt.slice(0, 10)
@@ -235,7 +244,9 @@ export async function runDashboardAssistant(input: {
         message:
           inRange.length === 0
             ? '没有符合条件的订单。可以换个说法，或去掉部分条件再查。'
-            : `找到 ${inRange.length} 个订单${inRange.length > cards.length ? `，先列最靠前的 ${cards.length} 个` : ''}。可以追问「其中未发货的」。`,
+            : filter.countOnly
+              ? `符合条件的订单共 ${inRange.length} 个${inRange.length > cards.length ? `，先列最靠前的 ${cards.length} 个` : ''}。`
+              : `找到 ${inRange.length} 个订单${inRange.length > cards.length ? `，先列最靠前的 ${cards.length} 个` : ''}。可以追问「其中未发货的」。`,
         filterLabels: filter.labels,
         orders: cards,
         orderTotal: inRange.length,

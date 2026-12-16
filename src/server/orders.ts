@@ -592,6 +592,12 @@ export type OrderListFilter = {
   missingShipDate?: boolean
   /** 生产看板：子合同交付日在提醒提前天数内 */
   subcontractDueSoon?: boolean
+  minSets?: number
+  maxSets?: number
+  minCardsPerSet?: number
+  maxCardsPerSet?: number
+  minAmount?: number
+  maxAmount?: number
 }
 
 export async function listOrders(filter?: OrderListFilter): Promise<OrderSummary[]> {
@@ -620,6 +626,16 @@ export async function listOrders(filter?: OrderListFilter): Promise<OrderSummary
                OR oo.components::text ILIKE ${like} ESCAPE '\\')
       )
     )`)
+  }
+  if (filter?.minSets != null) where.push(`o.total_sets >= ${P(filter.minSets)}`)
+  if (filter?.maxSets != null) where.push(`o.total_sets <= ${P(filter.maxSets)}`)
+  if (filter?.minAmount != null) where.push(`o.total_amount >= ${P(filter.minAmount)}`)
+  if (filter?.maxAmount != null) where.push(`o.total_amount <= ${P(filter.maxAmount)}`)
+  if (filter?.minCardsPerSet != null || filter?.maxCardsPerSet != null) {
+    const conds: string[] = []
+    if (filter.minCardsPerSet != null) conds.push(`(it->'values'->>'quantity')::numeric >= ${P(filter.minCardsPerSet)}`)
+    if (filter.maxCardsPerSet != null) conds.push(`(it->'values'->>'quantity')::numeric <= ${P(filter.maxCardsPerSet)}`)
+    where.push(`EXISTS (SELECT 1 FROM erp.orders oo, jsonb_array_elements(COALESCE(oo.components->'items','[]'::jsonb)) it WHERE oo.id=o.id AND it->>'type'='card' AND (it->'values'->>'quantity') ~ '^[0-9]+(\.[0-9]+)?$' AND ${conds.join(' AND ')})`)
   }
   if (filter?.unshipped) {
     where.push(`o.shipped_sets < o.total_sets`)

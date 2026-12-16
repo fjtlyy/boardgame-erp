@@ -36,6 +36,12 @@ export type OrderQueryFilter = {
   /** 创建日期范围（含），YYYY-MM-DD */
   createdFrom: string | null
   createdTo: string | null
+  /** 数量筛选语义：sets=订单总套数(total_sets)，cardsPerSet=单套卡牌张数(components card values.quantity)，amount=订单金额 */
+  quantityKind: 'sets' | 'cardsPerSet' | 'amount' | null
+  minQuantity: number | null
+  maxQuantity: number | null
+  /** 统计问法：直接报符合条件订单数量+列表 */
+  countOnly: boolean
   /** 人类可读的筛选说明，展示给用户核对 */
   labels: string[]
 }
@@ -50,6 +56,10 @@ export function emptyOrderQueryFilter(): OrderQueryFilter {
     partialUnfinished: false,
     createdFrom: null,
     createdTo: null,
+    quantityKind: null,
+    minQuantity: null,
+    maxQuantity: null,
+    countOnly: false,
     labels: [],
   }
 }
@@ -71,6 +81,8 @@ export type IntentResult = {
   financeKind: 'receivable' | 'payable' | 'profit' | null
   /** 是否为追问（合并了上一轮上下文） */
   followUp: boolean
+  /** 复杂数值/统计问法：优先交 LLM 解析结构化条件，规则仅作降级 */
+  needsLlm: boolean
 }
 
 export const ASSISTANT_EXAMPLES = [
@@ -145,14 +157,17 @@ export function parseRelativeDateRange(
 }
 
 const QUERY_STOPWORDS = [
-  '查一下', '查一查', '查询', '查', '看一下', '看看', '列出', '显示', '有哪些', '哪些',
+  '查看一下', '查看', '查一下', '查一查', '查询', '查', '看一下', '看看', '列出', '显示', '有哪些', '哪些',
   '多少', '几张', '几个', '到哪一步了', '到哪一步', '进度', '状态', '的订单', '订单',
   '其中', '这些', '那些', '只看', '再', '帮我', '请', '一下', '了', '吗', '呢', '的',
+  '所有', '全部', '名下', '相关', '有关',
 ]
 
 /** 从查询句里剥掉功能词，剩下的作为关键词（客户名/游戏名/订单号） */
 export function extractQueryKeyword(text: string): string {
-  let s = text
+  // 「客户」仅作功能词时清洗，避免误伤含客户二字的客户名
+  let s = text.replace(/查看客户|客户名下|客户所有|客户全部/g, ' ')
+  s = s.replace(/(^|\s)客户(?=\s|$)/g, ' ')
   for (const w of [
     '上个月', '上月', '这个月', '本月', '今年', '去年', '未发货', '没发货', '还没发',
     '出货逾期', '逾期', '临近出货', '交期临近', '交期', '临近', '快到期', '部分发货', '发了一部分', '未发完',
@@ -164,6 +179,34 @@ export function extractQueryKeyword(text: string): string {
   s = s.replace(/最近\s*\d{1,3}\s*天/g, ' ')
   for (const w of QUERY_STOPWORDS) s = s.split(w).join(' ')
   return s.replace(/[，。？?！!、：:；;「」『』“”"'（）()]/g, ' ').replace(/\s+/g, ' ').trim()
+}
+
+const COMPARE_RE = /超过|大于|多于|少于|低于|不少于|不低于|不超过|不高于|至少|至多|以上|以下|大于等于|小于等于/
+const STATS_RE = /多少个|多少单|数量|合计|总计|总数|一共/
+const NUM_UNIT_RE = /\d+(?:\.\d+)?\s*(?:张|套|个|元|块)/
+
+/** 复杂数值/统计问法判定：命中则优先 LLM，本地规则不截胡整句当关键词 */
+export function needsLlmQuery(text: string): boolean {
+  return COMPARE_RE.test(text) || NUM_UNIT_RE.test(text) && STATS_RE.test(text) || STATS_RE.test(text) && /订单|卡牌|套数|金额/.test(text)
+}
+
+/** 规则降级数量条件解析（LLM 未配置/失败时用），整数严格大于转 min+1 */
+export function parseQuantityCondition(text: string): Pick<OrderQueryFilter,'quantityKind'|'minQuantity'|'maxQuantity'|'countOnly'|'labels'> | null {
+  const m = text.match(/(超过|大于|多于|少于|低于|不少于|不低于|不超过|不高于|至少|至多|大于等于|小于等于)?\s*(\d+(?:\.\d+)?)\s*(张|套|个|元|块)?\s*(以上|以下|以内|以外)?/)
+  const hasCompare = COMPARE_RE.test(text)
+  if (!m || !hasCompare) return null
+  const op = m[1] ?? m[4] ?? ''
+  const n = Number(m[2]); const unit = m[3] ?? ''
+  const kind: OrderQueryFilter['quantityKind'] = unit==='张'||/卡牌/.test(text) ? 'cardsPerSet' : unit==='元'||unit==='块'||/金额/.test(text) ? 'amount' : 'sets'
+  let min: number|null=null, max: number|null=null
+  if (/超过|大于|多于/.test(op) && !/等于/.test(op)) min = kind==='amount'? n : Math.floor(n)+1
+  else if (/不少于|不低于|至少|大于等于|以上/.test(op)) min=n
+  else if (/少于|低于/.test(op) && !/等于/.test(op)) max = kind==='amount'? n : Math.ceil(n)-1
+  else if (/不超过|不高于|至多|小于等于|以下|以内/.test(op)) max=n
+  else return null
+  const kindLabel = kind==='cardsPerSet'?'单套卡牌张数':kind==='amount'?'订单金额':'订单总套数'
+  const range = min!=null&&max!=null?`${min}–${max}`:min!=null?`≥${min}`:`≤${max}`
+  return { quantityKind:kind, minQuantity:min, maxQuantity:max, countOnly:STATS_RE.test(text), labels:[`${kindLabel} ${range}${kind==='cardsPerSet'?' 张':kind==='sets'?' 套':' 元'}`] }
 }
 
 export function parseOrderQueryFilter(text: string, today: string): OrderQueryFilter {
@@ -197,7 +240,10 @@ export function parseOrderQueryFilter(text: string, today: string): OrderQueryFi
     filter.createdTo = range.to
     filter.labels.push(range.label)
   }
-  filter.keyword = extractQueryKeyword(text)
+  const qty = parseQuantityCondition(text)
+  if (qty) { Object.assign(filter, qty); filter.labels.push(...qty.labels) }
+  if (STATS_RE.test(text)) filter.countOnly = true
+  filter.keyword = needsLlmQuery(text) ? '' : extractQueryKeyword(text)
   if (filter.keyword) filter.labels.push(`关键词「${filter.keyword}」`)
   return filter
 }
@@ -216,6 +262,10 @@ export function mergeOrderFilters(
     partialUnfinished: prev.partialUnfinished || next.partialUnfinished,
     createdFrom: next.createdFrom ?? prev.createdFrom,
     createdTo: next.createdTo ?? prev.createdTo,
+    quantityKind: next.quantityKind ?? prev.quantityKind,
+    minQuantity: next.minQuantity ?? prev.minQuantity,
+    maxQuantity: next.maxQuantity ?? prev.maxQuantity,
+    countOnly: prev.countOnly || next.countOnly,
     labels: [...new Set([...prev.labels, ...next.labels])],
   }
 }
@@ -240,6 +290,7 @@ export function classifyIntent(
     navLabel: null,
     financeKind: null,
     followUp: false,
+    needsLlm: false,
   }
   if (!text) return base
 
@@ -284,6 +335,11 @@ export function classifyIntent(
         return { ...base, intent: 'navigate', navHref: t.href, navLabel: t.label, basis: '导航关键词' }
       }
     }
+  }
+
+  // 复杂数值/统计查询优先 LLM（服务端处理），规则结果仅降级
+  if (needsLlmQuery(text) && /订单|卡牌|套数|金额|数量/.test(text) && !/^(新建|创建|生成|录入)/.test(text)) {
+    return { ...base, intent:'query_orders', basis:'复杂数值/统计问法，优先 AI 解析', needsLlm:true, orderFilter: parseOrderQueryFilter(text,today) }
   }
 
   // 建单：一句话订单描述（数量+套/明确建单动词），且不是查询句
@@ -334,6 +390,10 @@ export const LlmIntentSchema = z.object({
   ]),
   keyword: z.string().max(100).nullable().optional(),
   navLabel: z.string().max(50).nullable().optional(),
+  quantityKind: z.enum(['sets','cardsPerSet','amount']).nullable().optional(),
+  minQuantity: z.number().nonnegative().nullable().optional(),
+  maxQuantity: z.number().nonnegative().nullable().optional(),
+  countOnly: z.boolean().optional(),
 })
 
 export type LlmIntent = z.infer<typeof LlmIntentSchema>
@@ -346,7 +406,7 @@ export function intentFromLlm(
 ): IntentResult | null {
   const parsed = LlmIntentSchema.safeParse(raw)
   if (!parsed.success) return null
-  const { intent, keyword, navLabel } = parsed.data
+  const { intent, keyword, navLabel, quantityKind, minQuantity, maxQuantity, countOnly } = parsed.data
   const base: IntentResult = {
     intent,
     basis: 'AI 意图识别',
@@ -355,6 +415,7 @@ export function intentFromLlm(
     navLabel: null,
     financeKind: null,
     followUp: false,
+    needsLlm: false,
   }
   if (intent === 'query_orders' || intent === 'delivery_query') {
     const filter = parseOrderQueryFilter(text, today)
@@ -365,6 +426,22 @@ export function intentFromLlm(
         filter.labels.push(`关键词「${keyword}」`)
       }
     }
+    // 数量条件：数值须在原文出现（防编造），区间须合法
+    const numInText = (n:number|null|undefined)=> n!=null && new RegExp(`(^|[^0-9])${String(n).replace('.','\\.')}([^0-9]|$)`).test(text)
+    if (quantityKind && (numInText(minQuantity)||numInText(maxQuantity))) {
+      filter.quantityKind = quantityKind
+      filter.minQuantity = numInText(minQuantity) ? minQuantity! : filter.minQuantity
+      filter.maxQuantity = numInText(maxQuantity) ? maxQuantity! : filter.maxQuantity
+      if (filter.minQuantity!=null && filter.maxQuantity!=null && filter.minQuantity>filter.maxQuantity) {
+        filter.minQuantity=null; filter.maxQuantity=null; filter.quantityKind=null
+      } else {
+        const kl = quantityKind==='cardsPerSet'?'单套卡牌张数':quantityKind==='amount'?'订单金额':'订单总套数'
+        filter.labels.push(`${kl} ${filter.minQuantity!=null?`≥${filter.minQuantity}`:''}${filter.maxQuantity!=null?` ≤${filter.maxQuantity}`:''}`.trim())
+      }
+    }
+    if (countOnly) filter.countOnly = true
+    // 复杂问法关键词清洗：去掉数量短语残留
+    if (needsLlmQuery(text) && !keyword) filter.keyword = ''
     return { ...base, intent: 'query_orders', orderFilter: filter }
   }
   if (intent === 'navigate') {

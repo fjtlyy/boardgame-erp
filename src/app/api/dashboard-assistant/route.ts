@@ -16,6 +16,10 @@ const OrderFilterSchema = z.object({
   partialUnfinished: z.boolean(),
   createdFrom: z.string().max(10).nullable(),
   createdTo: z.string().max(10).nullable(),
+  quantityKind: z.enum(['sets', 'cardsPerSet', 'amount']).nullable().optional().default(null),
+  minQuantity: z.number().nonnegative().nullable().optional().default(null),
+  maxQuantity: z.number().nonnegative().nullable().optional().default(null),
+  countOnly: z.boolean().optional().default(false),
   labels: z.array(z.string().max(100)).max(20),
 })
 

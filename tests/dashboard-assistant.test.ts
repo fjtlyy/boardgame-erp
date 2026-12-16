@@ -144,3 +144,40 @@ describe('写操作只出草稿（静态核查）', () => {
     expect(src).toContain('401')
   })
 })
+
+describe('助手查询优化：停用词/复杂数值/数量区间', () => {
+  it('客户所有订单只提取纯客户名', async () => {
+    const { extractQueryKeyword } = await import('@/lib/dashboard-assistant')
+    expect(extractQueryKeyword('查看一下 ExampleCo 的所有订单')).toBe('ExampleCo')
+    expect(extractQueryKeyword('查看客户 ExampleCo 名下全部相关订单')).toBe('ExampleCo')
+    expect(classifyIntent('查看一下 ExampleCo 的所有订单', TODAY).orderFilter?.keyword).toBe('ExampleCo')
+  })
+  it('卡牌超过20张统计问法放行 LLM 且规则降级解析数量', async () => {
+    const { needsLlmQuery, parseQuantityCondition } = await import('@/lib/dashboard-assistant')
+    const text = '查看一下卡牌数量，超过 20 张的订单数量'
+    expect(needsLlmQuery(text)).toBe(true)
+    const r = classifyIntent(text, TODAY)
+    expect(r.intent).toBe('query_orders'); expect(r.needsLlm).toBe(true)
+    expect(r.orderFilter?.keyword).toBe('')
+    expect(r.orderFilter?.quantityKind).toBe('cardsPerSet')
+    expect(r.orderFilter?.minQuantity).toBe(21); expect(r.orderFilter?.countOnly).toBe(true)
+    expect(parseQuantityCondition('套数不少于 1000 套的订单有多少个')).toMatchObject({quantityKind:'sets',minQuantity:1000,countOnly:true})
+    expect(parseQuantityCondition('卡牌 30 张以下的订单')).toMatchObject({quantityKind:'cardsPerSet',maxQuantity:30})
+  })
+  it('LLM 数量区间校验：数值须在原文，编造丢弃', () => {
+    const ok = intentFromLlm({intent:'query_orders',keyword:null,quantityKind:'cardsPerSet',minQuantity:21,countOnly:true},'卡牌超过 21 张的订单数量',TODAY)
+    expect(ok?.orderFilter).toMatchObject({quantityKind:'cardsPerSet',minQuantity:21,countOnly:true})
+    const bad = intentFromLlm({intent:'query_orders',keyword:null,quantityKind:'sets',minQuantity:9999},'查订单数量',TODAY)
+    expect(bad?.orderFilter?.minQuantity).not.toBe(9999)
+  })
+  it('数量筛选字段对齐与 PWA 放行静态核查', () => {
+    const orders = readFileSync(join(process.cwd(),'src/server/orders.ts'),'utf8')
+    expect(orders).toContain('o.total_sets >=')
+    expect(orders).toContain("it->>'type'='card'")
+    expect(orders).toContain("it->'values'->>'quantity'")
+    const mw = readFileSync(join(process.cwd(),'middleware.ts'),'utf8')
+    expect(mw).toContain('/manifest.webmanifest'); expect(mw).toContain('/icons')
+    const ws = readFileSync(join(process.cwd(),'pnpm-workspace.yaml'),'utf8')
+    expect(ws).toContain('allowBuilds:'); expect(ws).toContain('esbuild: true')
+  })
+})

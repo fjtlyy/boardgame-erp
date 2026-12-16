@@ -6,7 +6,7 @@ import { sessionSecretKey } from '@/lib/session-secret'
 
 const SESSION_COOKIE = 'erp_session'
 
-const PUBLIC_PREFIXES = ['/login', '/register', '/api/health']
+const PUBLIC_PREFIXES = ['/login', '/register', '/api/health', '/manifest.webmanifest', '/icons', '/sw.js', '/offline.html']
 
 function isPublicPath(pathname: string) {
   return PUBLIC_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`))
