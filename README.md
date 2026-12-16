@@ -30,6 +30,7 @@ Next.js 16 + PostgreSQL：订单、BOM、拆单、分批发货。
 - `ALLOW_PUBLIC_REGISTER=1` — 开放 `/register` 自助注册（默认关闭；仅在确需新账号自助注册时临时开启）
 - `ENABLE_HSTS=1` — 已上 HTTPS 时开启 HSTS（见 `next.config.ts`）
 - `LOG_LEVEL` — 默认生产 `info`
+- 语音助手 + PWA（可选）：控制台 AI 助手可语音输入，双方案可在「语音设置」里切换对比——方案A 浏览器语音（Web Speech API，免费即时，需 HTTPS/localhost，Chrome/Edge/安卓 Chrome 较好）与方案B 录音模型转写（录音上传服务端走 OpenAI 兼容 `/audio/transcriptions`，需另设 `LLM_AUDIO_MODEL` 语音转写模型，未配置明示不可用；录音发送给模型服务、服务端不落库）。转写先填输入框可编辑，写操作默认仍需点按确认，语音说“确认/取消”默认关、可在设置开启。站点带 PWA manifest/service worker（只缓存静态资源，不缓存 API 业务数据），HTTPS 下手机可安装到桌面；局域网 HTTP 访问时麦克风与安装不可用，需配 HTTPS（反向代理加证书）后手机测试。
 - 智能录入大模型（可选，不配则一句话录入走本地规则解析）：`LLM_API_BASE_URL`（OpenAI 兼容接口，如云厂商 `https://api.example.com/v1` 或本地 Ollama `http://localhost:11434/v1`）、`LLM_MODEL`、`LLM_API_KEY`（本地 Ollama 可不填）；`LLM_SEND_AMOUNTS=1` 时才把金额发给模型（默认遮蔽，金额由本地规则提取）。客户名/邮箱/电话发给模型前自动脱敏
 
 **不要把** `.env.local` 或 `erp.env` 打进 Docker 镜像；在宿主机用 `EnvironmentFile` 或 `docker --env-file` 注入。

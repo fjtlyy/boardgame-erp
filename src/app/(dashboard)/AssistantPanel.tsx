@@ -1,9 +1,21 @@
 'use client'
 
-import { useRef, useState } from 'react'
+import { startTransition, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { ArrowRight, Loader2, Paperclip, SendHorizonal, Sparkles, X } from 'lucide-react'
+import {
+  ArrowRight,
+  Loader2,
+  Mic,
+  Paperclip,
+  SendHorizonal,
+  Settings2,
+  Sparkles,
+  Square,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -20,6 +32,19 @@ import {
   isInvoiceImageFileName,
 } from '@/lib/incoming-invoice-image'
 import { componentSummary } from '@/lib/smart-order-entry'
+import {
+  browserSpeechFallbackHint,
+  cleanTranscript,
+  DEFAULT_VOICE_SETTINGS,
+  detectVoiceConfirmIntent,
+  MAX_RECORDING_MS,
+  parseVoiceSettings,
+  VOICE_PRIVACY_NOTICE,
+  VOICE_SCHEME_INFO,
+  VOICE_SETTINGS_STORAGE_KEY,
+  type VoiceScheme,
+  type VoiceSettings,
+} from '@/lib/voice-assistant'
 import type {
   ImportConfirmResultItem,
   ImportPreviewItem,
@@ -27,6 +52,30 @@ import type {
 import type { AssistantReply } from '@/server/dashboard-assistant'
 
 type Turn = { question: string; reply: AssistantReply }
+
+/** Web Speech API 最小类型（TS DOM 库未含 SpeechRecognition） */
+type SpeechRecognitionLike = {
+  lang: string
+  continuous: boolean
+  interimResults: boolean
+  start: () => void
+  stop: () => void
+  onresult: ((e: {
+    resultIndex: number
+    results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>
+  }) => void) | null
+  onerror: ((e: { error: string }) => void) | null
+  onend: (() => void) | null
+}
+
+function speechRecognitionCtor(): (new () => SpeechRecognitionLike) | null {
+  if (typeof window === 'undefined') return null
+  const w = window as unknown as Record<string, unknown>
+  const ctor = w.SpeechRecognition ?? w.webkitSpeechRecognition
+  return typeof ctor === 'function'
+    ? (ctor as new () => SpeechRecognitionLike)
+    : null
+}
 
 /**
  * 控制台 AI 自然语言输入窗口：一句话建单草稿 / 查订单 / 查财务退税发票交期 / 导航。
@@ -46,6 +95,210 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
   const [importBusy, setImportBusy] = useState<string | null>(null)
   const [uploadPct, setUploadPct] = useState<number | null>(null)
   const [importResults, setImportResults] = useState<ImportConfirmResultItem[]>([])
+  // 语音双方案对比测试：A 浏览器语音 / B 录音模型转写，设置存本机
+  const [voice, setVoice] = useState<VoiceSettings>(DEFAULT_VOICE_SETTINGS)
+  const [showVoiceSettings, setShowVoiceSettings] = useState(false)
+  const [listening, setListening] = useState(false)
+  const [recording, setRecording] = useState(false)
+  const [transcribing, setTranscribing] = useState(false)
+  const [interim, setInterim] = useState('')
+  const [voiceHint, setVoiceHint] = useState<string | null>(null)
+  const [dismissedDraftAt, setDismissedDraftAt] = useState<number | null>(null)
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null)
+  const recorderRef = useRef<MediaRecorder | null>(null)
+  const recordChunksRef = useRef<Blob[]>([])
+  const recordStartedRef = useRef(0)
+  const recordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const voiceRef = useRef(voice)
+  voiceRef.current = voice
+  const turnsRef = useRef(turns)
+  turnsRef.current = turns
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(VOICE_SETTINGS_STORAGE_KEY)
+      if (raw) startTransition(() => setVoice(parseVoiceSettings(JSON.parse(raw))))
+    } catch {
+      // 本机设置读不到就用默认（方案A、播报关、语音确认关）
+    }
+  }, [])
+
+  function updateVoice(patch: Partial<VoiceSettings>) {
+    setVoice((v) => {
+      const next = parseVoiceSettings({ ...v, ...patch })
+      try {
+        localStorage.setItem(VOICE_SETTINGS_STORAGE_KEY, JSON.stringify(next))
+      } catch {
+        // 存不了不影响本次使用
+      }
+      return next
+    })
+  }
+
+  function speak(message: string) {
+    if (!voiceRef.current.ttsEnabled || typeof window === 'undefined') return
+    if (!('speechSynthesis' in window)) return
+    window.speechSynthesis.cancel()
+    const utter = new SpeechSynthesisUtterance(message)
+    utter.lang = 'zh-CN'
+    utter.rate = voiceRef.current.ttsRate
+    window.speechSynthesis.speak(utter)
+  }
+
+  /** 转写落入输入框可编辑；语音确认开启且整句是确认/取消时操作最新确认卡 */
+  function handleTranscript(raw: string) {
+    const transcript = cleanTranscript(raw)
+    if (!transcript) return
+    if (voiceRef.current.voiceConfirmEnabled) {
+      const intent = detectVoiceConfirmIntent(transcript)
+      const last = turnsRef.current[turnsRef.current.length - 1]
+      if (intent && last?.reply.draft) {
+        if (intent === 'confirm') {
+          confirmDraft(last.reply)
+        } else {
+          setDismissedDraftAt(turnsRef.current.length - 1)
+          setVoiceHint('已语音取消草稿确认，草稿未保存。')
+        }
+        return
+      }
+    }
+    setText((t) => (t.trim() ? `${t.trim()} ${transcript}` : transcript))
+    setVoiceHint('转写已填入输入框，核对修改后点发送。')
+  }
+
+  function startBrowserSpeech() {
+    setVoiceHint(null)
+    if (typeof window !== 'undefined' && !window.isSecureContext) {
+      setVoiceHint(browserSpeechFallbackHint('insecure'))
+      return
+    }
+    const Ctor = speechRecognitionCtor()
+    if (!Ctor) {
+      setVoiceHint(browserSpeechFallbackHint('unsupported'))
+      return
+    }
+    const rec = new Ctor()
+    rec.lang = 'zh-CN'
+    rec.continuous = voice.continuous
+    rec.interimResults = true
+    let finalText = ''
+    rec.onresult = (e) => {
+      let interimText = ''
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const r = e.results[i]
+        if (r.isFinal) finalText += r[0].transcript
+        else interimText += r[0].transcript
+      }
+      setInterim(interimText)
+      if (finalText && !voiceRef.current.continuous) {
+        handleTranscript(finalText)
+        finalText = ''
+      }
+    }
+    rec.onerror = (e) => {
+      setListening(false)
+      setInterim('')
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+        setVoiceHint(browserSpeechFallbackHint('denied'))
+      } else if (e.error !== 'aborted' && e.error !== 'no-speech') {
+        setVoiceHint(`语音识别出错（${e.error}），可重试或切换方案B / 打字输入。`)
+      }
+    }
+    rec.onend = () => {
+      setListening(false)
+      setInterim('')
+      if (finalText) handleTranscript(finalText)
+    }
+    recognitionRef.current = rec
+    try {
+      rec.start()
+      setListening(true)
+    } catch {
+      setVoiceHint(browserSpeechFallbackHint('unsupported'))
+    }
+  }
+
+  function stopBrowserSpeech() {
+    recognitionRef.current?.stop()
+    setListening(false)
+  }
+
+  async function startRecording() {
+    setVoiceHint(null)
+    if (typeof window !== 'undefined' && !window.isSecureContext) {
+      setVoiceHint(browserSpeechFallbackHint('insecure'))
+      return
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setVoiceHint('当前浏览器不支持录音，请切换方案A或打字输入。')
+      return
+    }
+    if (!window.confirm(VOICE_PRIVACY_NOTICE)) return
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const recorder = new MediaRecorder(stream)
+      recordChunksRef.current = []
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) recordChunksRef.current.push(e.data)
+      }
+      recorder.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop())
+        if (recordTimerRef.current) clearTimeout(recordTimerRef.current)
+        const durationMs = Date.now() - recordStartedRef.current
+        const blob = new Blob(recordChunksRef.current, { type: recorder.mimeType })
+        void uploadRecording(blob, durationMs)
+      }
+      recorderRef.current = recorder
+      recordStartedRef.current = Date.now()
+      recorder.start()
+      setRecording(true)
+      recordTimerRef.current = setTimeout(() => stopRecording(), MAX_RECORDING_MS)
+    } catch {
+      setVoiceHint(browserSpeechFallbackHint('denied'))
+    }
+  }
+
+  function stopRecording() {
+    if (recorderRef.current?.state === 'recording') recorderRef.current.stop()
+    setRecording(false)
+  }
+
+  async function uploadRecording(blob: Blob, durationMs: number) {
+    setTranscribing(true)
+    try {
+      const form = new FormData()
+      form.set('file', blob, 'recording')
+      form.set('privacyAck', '1')
+      form.set('durationMs', String(durationMs))
+      const res = await fetch('/api/dashboard-assistant/transcribe', {
+        method: 'POST',
+        body: form,
+      })
+      const j = await res.json().catch(() => null)
+      if (!res.ok || !j?.ok) {
+        setVoiceHint(
+          typeof j?.error === 'string' ? j.error : '录音转写失败，可重试或切换方案A。',
+        )
+        return
+      }
+      handleTranscript(String(j.text ?? ''))
+    } catch {
+      setVoiceHint('录音上传失败，请检查连接后重试，或切换方案A。')
+    } finally {
+      setTranscribing(false)
+    }
+  }
+
+  function toggleVoice() {
+    if (voice.scheme === 'browser') {
+      if (listening) stopBrowserSpeech()
+      else startBrowserSpeech()
+    } else if (recording) {
+      stopRecording()
+    } else {
+      void startRecording()
+    }
+  }
 
   function postImport(form: FormData): Promise<{ ok: boolean; [k: string]: unknown }> {
     return new Promise((resolve, reject) => {
@@ -169,6 +422,8 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
       const reply = j.reply as AssistantReply
       if (reply.orderFilter) lastFilterRef.current = reply.orderFilter
       setTurns((t) => [...t.slice(-4), { question, reply }])
+      setDismissedDraftAt(null)
+      speak(reply.message)
       setText('')
       if (reply.intent === 'navigate' && reply.navHref) {
         router.push(reply.navHref)
@@ -203,19 +458,106 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
         setDragOver(false)
         void previewFiles([...e.dataTransfer.files])
       }}
+      style={{ paddingBottom: 'max(1rem, env(safe-area-inset-bottom))' }}
       className={`rounded-2xl border bg-card p-4 shadow-sm sm:p-5 space-y-4 ${dragOver ? 'border-primary ring-2 ring-primary/30' : ''}`}
     >
       <div className="flex flex-wrap items-center gap-2">
         <span className="flex size-9 items-center justify-center rounded-xl bg-primary/10 text-primary">
           <Sparkles className="size-5" />
         </span>
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <h2 className="text-base font-semibold leading-tight">AI 智能助手</h2>
           <p className="text-xs text-muted-foreground">
             一句话建单草稿、查订单、问交期{isAdmin ? '、应收退税' : ''}；也可上传发票/合同/Excel 导入，先预览确认后才写入
           </p>
         </div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="shrink-0"
+          aria-expanded={showVoiceSettings}
+          onClick={() => setShowVoiceSettings((s) => !s)}
+        >
+          <Settings2 className="size-4" />
+          <span className="hidden sm:inline">语音设置</span>
+        </Button>
       </div>
+
+      {showVoiceSettings ? (
+        <div className="space-y-3 rounded-xl border bg-muted/20 p-3 text-sm sm:p-4">
+          <p className="font-medium">语音方案对比测试（切换即生效，设置存本机）</p>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {(Object.keys(VOICE_SCHEME_INFO) as VoiceScheme[]).map((scheme) => (
+              <button
+                key={scheme}
+                type="button"
+                aria-pressed={voice.scheme === scheme}
+                onClick={() => updateVoice({ scheme })}
+                className={`rounded-lg border p-3 text-left transition ${
+                  voice.scheme === scheme
+                    ? 'border-primary bg-primary/5 ring-1 ring-primary/40'
+                    : 'bg-background hover:border-primary/40'
+                }`}
+              >
+                <span className="font-medium">{VOICE_SCHEME_INFO[scheme].label}</span>
+                {voice.scheme === scheme ? (
+                  <Badge variant="secondary" className="ml-2">使用中</Badge>
+                ) : null}
+                <ul className="mt-1.5 list-inside list-disc space-y-0.5 text-xs text-muted-foreground">
+                  {VOICE_SCHEME_INFO[scheme].points.map((p) => (
+                    <li key={p}>{p}</li>
+                  ))}
+                </ul>
+              </button>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={voice.ttsEnabled}
+                onChange={(e) => updateVoice({ ttsEnabled: e.target.checked })}
+              />
+              语音播报结果
+            </label>
+            <label className="flex items-center gap-2">
+              语速
+              <input
+                type="range"
+                min={0.7}
+                max={1.4}
+                step={0.1}
+                value={voice.ttsRate}
+                disabled={!voice.ttsEnabled}
+                onChange={(e) => updateVoice({ ttsRate: Number(e.target.value) })}
+                aria-label="播报语速"
+              />
+              <span className="tabular-nums text-muted-foreground">{voice.ttsRate.toFixed(1)}x</span>
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={voice.continuous}
+                disabled={voice.scheme !== 'browser'}
+                onChange={(e) => updateVoice({ continuous: e.target.checked })}
+              />
+              连续识别（方案A）
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={voice.voiceConfirmEnabled}
+                onChange={(e) => updateVoice({ voiceConfirmEnabled: e.target.checked })}
+              />
+              允许语音说“确认/取消”（默认关，防误操作）
+            </label>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            语音需 HTTPS（或 localhost）；手机同局域网用 HTTP 打开时麦克风与安装到桌面都不可用，需给站点配 HTTPS。转写文字先填输入框可编辑，写操作默认仍需点按确认。
+          </p>
+        </div>
+      ) : null}
 
       <form
         onSubmit={(e) => {
@@ -252,6 +594,36 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
         />
         <Button
           type="button"
+          variant={listening || recording ? 'destructive' : 'outline'}
+          disabled={transcribing || loading}
+          onClick={toggleVoice}
+          aria-label={
+            listening
+              ? '停止语音识别'
+              : recording
+                ? '停止录音并转写'
+                : voice.scheme === 'browser'
+                  ? '开始语音识别（方案A）'
+                  : '开始录音转写（方案B）'
+          }
+          aria-pressed={listening || recording}
+          className="size-12 shrink-0 rounded-full sm:size-11"
+          title={
+            voice.scheme === 'browser'
+              ? '方案A 浏览器语音：点按开始说话，再点停止'
+              : '方案B 录音转写：点按开始录音，再点停止上传转写'
+          }
+        >
+          {transcribing ? (
+            <Loader2 className="size-5 animate-spin" />
+          ) : listening || recording ? (
+            <Square className="size-5" />
+          ) : (
+            <Mic className="size-5" />
+          )}
+        </Button>
+        <Button
+          type="button"
           variant="outline"
           disabled={Boolean(importBusy)}
           onClick={() => fileInputRef.current?.click()}
@@ -266,6 +638,32 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
           <span className="hidden sm:inline">发送</span>
         </Button>
       </form>
+
+      {listening || recording || transcribing || interim || voiceHint ? (
+        <p
+          role="status"
+          className={`flex items-start gap-2 rounded-md border px-3 py-2 text-sm ${
+            listening || recording
+              ? 'border-destructive/40 bg-destructive/10 text-destructive'
+              : 'bg-muted/30 text-muted-foreground'
+          }`}
+        >
+          {voice.ttsEnabled ? (
+            <Volume2 className="mt-0.5 size-4 shrink-0" />
+          ) : (
+            <VolumeX className="mt-0.5 size-4 shrink-0" />
+          )}
+          <span>
+            {listening
+              ? `正在听（方案A${voice.continuous ? '连续' : '单次'}识别）…${interim ? ` ${interim}` : ''}`
+              : recording
+                ? '正在录音（方案B，最长 60 秒），再点麦克风停止并转写…'
+                : transcribing
+                  ? '录音已上传，正在模型转写…'
+                  : voiceHint}
+          </span>
+        </p>
+      ) : null}
 
       <div className="flex flex-wrap gap-1.5">
         {ASSISTANT_EXAMPLES.slice(0, isAdmin ? 7 : 5).map((ex) => (
@@ -369,7 +767,11 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
                 <span className="font-medium">你：</span>
                 {turn.question}
               </p>
-              <ReplyCard reply={turn.reply} onConfirmDraft={() => confirmDraft(turn.reply)} />
+              <ReplyCard
+                reply={turn.reply}
+                draftDismissed={dismissedDraftAt === i}
+                onConfirmDraft={() => confirmDraft(turn.reply)}
+              />
             </div>
           ))}
         </div>
@@ -380,9 +782,11 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
 
 function ReplyCard({
   reply,
+  draftDismissed,
   onConfirmDraft,
 }: {
   reply: AssistantReply
+  draftDismissed?: boolean
   onConfirmDraft: () => void
 }) {
   return (
@@ -453,7 +857,7 @@ function ReplyCard({
         </ul>
       ) : null}
 
-      {reply.draft ? (
+      {reply.draft && !draftDismissed ? (
         <div className="flex flex-wrap items-center gap-2">
           <Button type="button" size="sm" onClick={onConfirmDraft}>
             去确认草稿
@@ -461,6 +865,9 @@ function ReplyCard({
           </Button>
           <span className="text-xs text-muted-foreground">草稿未保存，确认页可改可弃</span>
         </div>
+      ) : null}
+      {reply.draft && draftDismissed ? (
+        <p className="text-xs text-muted-foreground">已取消确认，草稿未保存。</p>
       ) : null}
 
       {reply.examples.length > 0 ? (
