@@ -12,6 +12,7 @@ import {
   Landmark,
   LayoutDashboard,
   LogOut,
+  MessageCircle,
   Package,
   PackagePlus,
   Receipt,
@@ -25,6 +26,7 @@ import { cn } from '@/lib/utils'
 
 const mainNav = [
   { href: '/', label: '控制台', icon: LayoutDashboard, match: (p: string) => p === '/' },
+  { href: '/m', label: '手机一问一答', icon: MessageCircle, match: (p: string) => p === '/m' },
   {
     href: '/orders',
     label: '订单',
