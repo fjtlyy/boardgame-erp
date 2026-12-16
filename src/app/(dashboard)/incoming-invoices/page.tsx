@@ -31,6 +31,7 @@ export default async function IncomingInvoicesPage({
     supplierId: one(sp.supplierId),
     category: one(sp.category),
     keyword: one(sp.keyword),
+    includeDeleted: one(sp.deleted) === '1',
     status:
       one(sp.status) === 'pending' || one(sp.status) === 'confirmed'
         ? (one(sp.status) as 'pending' | 'confirmed')
@@ -97,6 +98,10 @@ export default async function IncomingInvoicesPage({
         <label className="text-sm">
           关键词（发票号码/销方）
           <Input name="keyword" defaultValue={filters.keyword ?? ''} />
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" name="deleted" value="1" defaultChecked={filters.includeDeleted} />
+          只看已删除
         </label>
         <Button type="submit" variant="outline">
           筛选

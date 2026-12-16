@@ -13,12 +13,17 @@ export type ParsedInvoiceLine = {
   unit: string | null
   quantity: number | null
   unitPrice: number | null // 元
-  taxRate: number // 小数，如 0.13
-  amountCents: number // 不含税，折扣行为负
+  taxRate: number // 小数，如 0.13；免税/不征税行为 0
+  taxExempt: boolean // 税率栏为 免税/不征税/*** 
+  amountCents: number // 不含税，折扣/红字行为负
   taxCents: number
 }
 
+export type InvoiceKind = 'special' | 'ordinary' | 'unknown'
+
 export type ParsedIncomingInvoice = {
+  invoiceKind: InvoiceKind
+  isRedLetter: boolean
   invoiceNumber: string | null
   invoiceDate: string | null // YYYY-MM-DD
   buyerName: string | null
@@ -60,6 +65,15 @@ const UNITS = '支个台套件箱张本批项次月年公斤克吨米平方米�
 
 function parseHeader(lines: string[], out: ParsedIncomingInvoice) {
   const text = lines.join('\n')
+
+  if (/增值税专用发票|电子发票\s*[（(]\s*增值税专用发票|专用发票/.test(text)) {
+    out.invoiceKind = 'special'
+  } else if (/普通发票/.test(text)) {
+    out.invoiceKind = 'ordinary'
+  } else {
+    out.warnings.push('未识别到发票种类（专票/普票），请在核对时选择')
+  }
+  if (/红字/.test(text)) out.isRedLetter = true
 
   const num = /发票号码\s*[:：]\s*([0-9A-Za-z]+)/.exec(text)
   if (num) out.invoiceNumber = num[1]
@@ -134,15 +148,18 @@ function parseTotals(lines: string[], out: ParsedIncomingInvoice) {
  */
 function parseLines(lines: string[], out: ParsedIncomingInvoice) {
   const start = lines.findIndex((l) => /项目名称/.test(l) && /税率/.test(l))
-  const end = lines.findIndex((l, i) => i > start && /合\s*计/.test(l) && !/价税合计/.test(l))
   if (start < 0) {
     out.warnings.push('未找到明细表头（项目名称/税率），明细需手动录入')
     return
   }
+  // 多页明细：取到最后一页的「合计」为止，中间分页表头/页脚跳过，不截断
+  let end = -1
+  for (let i = lines.length - 1; i > start; i--) {
+    if (/合\s*计/.test(lines[i]) && !/价税合计/.test(lines[i])) { end = i; break }
+  }
   const section = lines.slice(start + 1, end > start ? end : undefined)
 
   let pendingName: string[] = []
-
   const flushContinuation = (line: string) => {
     if (pendingName.length === 0 && out.lines.length > 0) {
       out.lines[out.lines.length - 1].itemName += line
@@ -154,22 +171,27 @@ function parseLines(lines: string[], out: ParsedIncomingInvoice) {
   for (const raw of section) {
     const line = raw.trim()
     if (!line) continue
-    const rateMatch = /(\d+(?:\.\d+)?)\s*%/.exec(line)
-    const moneyTokens = rateMatch ? [...line.slice(0, rateMatch.index).matchAll(MONEY_RE)] : []
-    const taxAfter = rateMatch
-      ? /(-?[\d,]+\.\d{2})/.exec(line.slice(rateMatch.index + rateMatch[0].length))
-      : null
+    if (/项目名称/.test(line) && /税率/.test(line)) continue // 分页重复表头
+    if (/^第\s*\d+\s*页/.test(line) || /发票号码/.test(line)) continue // 页脚/续页头
 
-    const isDataRow = Boolean(rateMatch && taxAfter && moneyTokens.length >= 1)
-    if (!isDataRow || !rateMatch || !taxAfter) {
+    const rateMatch = /(\d+(?:\.\d+)?)\s*%/.exec(line)
+    const exemptMatch = rateMatch ? null : /(免税|不征税|\*\*\*)/.exec(line)
+    const rateToken = rateMatch ?? exemptMatch
+    const moneyTokens = rateToken ? [...line.slice(0, rateToken.index).matchAll(MONEY_RE)] : []
+    const taxAfter = rateToken
+      ? /(-?[\d,]+\.\d{2})/.exec(line.slice(rateToken.index + rateToken[0].length))
+      : null
+    const isDataRow = Boolean(rateToken && moneyTokens.length >= 1 && (taxAfter || exemptMatch))
+    if (!isDataRow || !rateToken) {
       if (line.startsWith('*')) pendingName = [line]
       else flushContinuation(line)
       continue
     }
 
-    const taxRate = Number(rateMatch[1]) / 100
-    const taxCents = moneyToCents(taxAfter[1])
-    const before = line.slice(0, rateMatch.index).trim()
+    const taxExempt = Boolean(exemptMatch)
+    const taxRate = rateMatch ? Number(rateMatch[1]) / 100 : 0
+    const taxCents = taxAfter ? moneyToCents(taxAfter[1]) : 0
+    const before = line.slice(0, rateToken.index).trim()
     const numbers = moneyTokens.map((m) => m[0])
 
     let quantity: number | null = null
@@ -178,20 +200,18 @@ function parseLines(lines: string[], out: ParsedIncomingInvoice) {
     let unit: string | null = null
     let nameHead = ''
 
-    // 常规行：… 数量 单价 金额 税率 税额（数量可为整数，单价可多位小数）
-    const fullRow = /(\d+(?:\.\d+)?)\s+(-?[\d,]+\.\d{2,4})\s+(-?[\d,]+\.\d{2})\s*$/.exec(before)
+    // 常规行：… 数量 单价 金额 税率 税额（红字发票数量为负）
+    const fullRow = /(-?\d+(?:\.\d+)?)\s+(-?[\d,]+\.\d{2,4})\s+(-?[\d,]+\.\d{2})\s*$/.exec(before)
     if (fullRow) {
       quantity = Number(fullRow[1])
       unitPrice = Number(fullRow[2].replace(/,/g, ''))
       amountCents = moneyToCents(fullRow[3])
       nameHead = before.slice(0, fullRow.index).trim()
     } else {
-      // 折扣行：金额 税率 税额
       amountCents = moneyToCents(numbers[numbers.length - 1])
       nameHead = before.slice(0, before.lastIndexOf(numbers[numbers.length - 1])).trim()
     }
 
-    // nameHead 尾部可能是「规格 单位」或只有单位
     let spec: string | null = null
     const unitMatch = new RegExp(`([${UNITS}])$`).exec(nameHead)
     if (unitMatch && quantity !== null) {
@@ -203,7 +223,6 @@ function parseLines(lines: string[], out: ParsedIncomingInvoice) {
     if (nameHead) nameParts.push(nameHead)
     pendingName = []
 
-    // 品名尾部的规格型号 token（如 NT-PNH202BK）拆出来
     let itemName = nameParts.join('')
     const specMatch = /\s([A-Za-z0-9][A-Za-z0-9\-/]{3,})$/.exec(itemName)
     if (specMatch && quantity !== null) {
@@ -218,6 +237,7 @@ function parseLines(lines: string[], out: ParsedIncomingInvoice) {
       quantity,
       unitPrice,
       taxRate,
+      taxExempt,
       amountCents,
       taxCents,
     })
@@ -257,6 +277,8 @@ export function parseIncomingInvoiceText(text: string): ParsedIncomingInvoice {
     .map((l) => l.replace(/\s+/g, ' ').trim())
     .filter(Boolean)
   const out: ParsedIncomingInvoice = {
+    invoiceKind: 'unknown',
+    isRedLetter: false,
     invoiceNumber: null,
     invoiceDate: null,
     buyerName: null,
@@ -273,6 +295,7 @@ export function parseIncomingInvoiceText(text: string): ParsedIncomingInvoice {
   parseHeader(lines, out)
   parseTotals(lines, out)
   parseLines(lines, out)
+  if (out.totalCents !== null && out.totalCents < 0) out.isRedLetter = true
   validate(out)
   return out
 }

@@ -125,7 +125,7 @@ export async function listOrderProfits(
       `SELECT order_id, invoice_number, invoice_type, expense_category,
               total_cents::text, seller_name
        FROM erp.incoming_invoices
-       WHERE order_id = ANY($1) AND status = 'confirmed'`,
+       WHERE order_id = ANY($1) AND status = 'confirmed' AND deleted_at IS NULL`,
       [ids],
     ),
     query<{

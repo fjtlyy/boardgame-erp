@@ -26,6 +26,8 @@ export async function GET(
         'Content-Type': 'application/pdf',
         'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(pdf.fileName)}`,
         'Cache-Control': 'private, no-store',
+        'Content-Security-Policy': 'sandbox',
+        'X-Content-Type-Options': 'nosniff',
       },
     })
   } catch (e) {

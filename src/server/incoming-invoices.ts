@@ -1,17 +1,26 @@
 import 'server-only'
 
+import { createHash } from 'node:crypto'
+
 import { z } from 'zod'
 
 import { query, withTransaction } from '@/lib/db'
 import {
   parseIncomingInvoiceText,
   type IncomingInvoiceType,
+  type InvoiceKind,
   type ParsedIncomingInvoice,
 } from '@/lib/incoming-invoice-parse'
 import {
+  checkBuyerTitle,
+  DEFAULT_COMPANY_NAME,
+  validateInvoiceSave,
+  type BuyerTitleCheck,
+  type CompanyIdentity,
+} from '@/lib/incoming-invoice-validate'
+import {
   defaultClassification,
   rankOrderCandidates,
-  statusOnSave,
   type IncomingInvoiceStatus,
   type OrderCandidateInput,
   type OrderMatchResult,
@@ -46,7 +55,44 @@ export type ParseUploadResult = {
   matchedSupplier: MatchedSupplier | null
   /** 供应商参与订单的候选（已排序）与自动匹配结果；未匹配供应商时为空 */
   orderMatch: OrderMatchResult
-  duplicate: { id: string; invoiceNumber: string } | null
+  duplicate: { id: string; invoiceNumber: string; deleted: boolean } | null
+  /** 原 PDF 的 sha256，保存时回传校验附件与解析数据一致 */
+  pdfSha256: string
+  company: CompanyIdentity
+  buyerCheck: BuyerTitleCheck
+}
+
+export function pdfSha256(buffer: Uint8Array): string {
+  return createHash('sha256').update(buffer).digest('hex')
+}
+
+/** 本公司抬头：读出口单证设置（卖方名称/统一社会信用代码），未维护时用默认名称。 */
+export async function getCompanyIdentity(): Promise<CompanyIdentity> {
+  try {
+    const r = await query<{ seller_name: string | null; seller_uscc: string | null }>(
+      'SELECT seller_name, seller_uscc FROM erp.customs_settings WHERE id = 1',
+    )
+    const row = r.rows[0]
+    return {
+      name: row?.seller_name?.trim() || DEFAULT_COMPANY_NAME,
+      taxNo: row?.seller_uscc?.trim() || null,
+    }
+  } catch {
+    return { name: DEFAULT_COMPANY_NAME, taxNo: null }
+  }
+}
+
+function todayShanghai(): string {
+  return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Shanghai' })
+}
+
+export class InvoiceValidationError extends Error {
+  code = 'VALIDATION' as const
+  errors: string[]
+  constructor(errors: string[]) {
+    super(errors.join('；'))
+    this.errors = errors
+  }
 }
 
 function assertPdf(buffer: Uint8Array) {
@@ -154,13 +200,17 @@ export async function parseUploadedInvoice(buffer: Uint8Array): Promise<ParseUpl
 
   let duplicate: ParseUploadResult['duplicate'] = null
   if (parsed.invoiceNumber) {
-    const r = await query<{ id: string; invoice_number: string }>(
-      'SELECT id, invoice_number FROM erp.incoming_invoices WHERE invoice_number = $1 LIMIT 1',
+    const r = await query<{ id: string; invoice_number: string; deleted: boolean }>(
+      `SELECT id, invoice_number, (deleted_at IS NOT NULL) AS deleted
+       FROM erp.incoming_invoices WHERE invoice_number = $1 LIMIT 1`,
       [parsed.invoiceNumber],
     )
-    if (r.rows[0]) duplicate = { id: r.rows[0].id, invoiceNumber: r.rows[0].invoice_number }
+    if (r.rows[0]) {
+      duplicate = { id: r.rows[0].id, invoiceNumber: r.rows[0].invoice_number, deleted: r.rows[0].deleted }
+    }
   }
 
+  const company = await getCompanyIdentity()
   return {
     parsed,
     suggestedType: classification.type,
@@ -168,6 +218,9 @@ export async function parseUploadedInvoice(buffer: Uint8Array): Promise<ParseUpl
     matchedSupplier,
     orderMatch,
     duplicate,
+    pdfSha256: pdfSha256(buffer),
+    company,
+    buyerCheck: checkBuyerTitle(parsed.buyerName, parsed.buyerTaxNo, company),
   }
 }
 
@@ -175,9 +228,10 @@ const lineSchema = z.object({
   itemName: z.string().trim().min(1),
   spec: z.string().trim().nullable().optional(),
   unit: z.string().trim().nullable().optional(),
-  quantity: z.number().positive().nullable().optional(),
+  quantity: z.number().nullable().optional(), // 红字发票数量为负
   unitPrice: z.number().nonnegative().nullable().optional(),
   taxRate: z.number().min(0).max(1),
+  taxExempt: z.boolean().optional(),
   amountCents: z.number().int(),
   taxCents: z.number().int(),
 })
@@ -185,6 +239,9 @@ const lineSchema = z.object({
 export const saveIncomingInvoiceSchema = z.object({
   invoiceNumber: z.string().trim().min(1),
   invoiceType: z.enum(['supplier', 'expense']),
+  invoiceKind: z.enum(['special', 'ordinary', 'unknown']).default('unknown'),
+  buyerTitleAck: z.boolean().optional(),
+  pdfSha256: z.string().regex(/^[0-9a-f]{64}$/).nullable().optional(),
   sellerName: z.string().trim().min(1),
   sellerTaxNo: z.string().trim().nullable().optional(),
   buyerName: z.string().trim().nullable().optional(),
@@ -210,77 +267,224 @@ export class DuplicateInvoiceError extends Error {
   }
 }
 
-/** 核对保存（调用方须先校验管理员权限）。供应商发票直接 confirmed；费用发票先 pending 待管理员确认。发票号码唯一，重复抛 DuplicateInvoiceError。 */
+type PreparedSave = ReturnType<typeof validateInvoiceSave>
+
+async function prepareSave(input: SaveIncomingInvoiceInput): Promise<PreparedSave> {
+  const company = await getCompanyIdentity()
+  const v = validateInvoiceSave(input, company, todayShanghai())
+  if (v.errors.length > 0) throw new InvoiceValidationError(v.errors)
+  return v
+}
+
+async function insertLines(
+  client: { query: (sql: string, params?: unknown[]) => Promise<unknown> },
+  invoiceId: string,
+  lines: SaveIncomingInvoiceInput['lines'],
+) {
+  for (const [i, line] of lines.entries()) {
+    await client.query(
+      `INSERT INTO erp.incoming_invoice_lines (
+         invoice_id, line_no, item_name, spec, unit, quantity, unit_price,
+         tax_rate, tax_exempt, amount_cents, tax_cents
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+      [invoiceId, i + 1, line.itemName, line.spec || null, line.unit || null,
+       line.quantity ?? null, line.unitPrice ?? null, line.taxRate,
+       line.taxExempt ?? false, line.amountCents, line.taxCents],
+    )
+  }
+}
+
+async function audit(
+  client: { query: (sql: string, params?: unknown[]) => Promise<unknown> },
+  invoiceId: string, action: string, actorId: string, summary: string,
+) {
+  await client.query(
+    'INSERT INTO erp.incoming_invoice_audit (invoice_id, action, actor_id, summary) VALUES ($1,$2,$3,$4)',
+    [invoiceId, action, actorId, summary],
+  )
+}
+
+/**
+ * 核对保存（调用方须先校验管理员权限）。服务端重跑勾稽/抬头/日期等校验；
+ * 附件哈希与解析时不一致拒绝保存。费用发票 pending；供应商发票未关联
+ * 供应商 pending，关联后 confirmed。
+ */
 export async function saveIncomingInvoice(
   input: SaveIncomingInvoiceInput,
   pdf: { buffer: Uint8Array; fileName: string },
   createdBy: string,
-): Promise<{ id: string }> {
+): Promise<{ id: string; status: string }> {
   assertPdf(pdf.buffer)
+  const hash = pdfSha256(pdf.buffer)
+  if (input.pdfSha256 && input.pdfSha256 !== hash) {
+    throw new InvoiceValidationError(['附件与解析的 PDF 不一致（哈希校验失败），请重新上传核对'])
+  }
+  const v = await prepareSave(input)
   try {
     return await withTransaction(async (client) => {
       const head = await client.query<{ id: string }>(
         `INSERT INTO erp.incoming_invoices (
-           invoice_number, invoice_type, status, seller_name, seller_tax_no,
-           buyer_name, buyer_tax_no, invoice_date,
-           amount_cents, tax_cents, total_cents,
+           invoice_number, invoice_type, invoice_kind, status, seller_name, seller_tax_no,
+           buyer_name, buyer_tax_no, buyer_title_abnormal, buyer_title_ack,
+           is_red_letter, invoice_date, amount_cents, tax_cents, total_cents,
            expense_category, supplier_id, order_id, shipment_id,
-           remark, source_file_name, source_pdf, source_pdf_size, created_by
-         ) VALUES ($1,$2,$20,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+           remark, source_file_name, source_pdf, source_pdf_size, source_pdf_sha256,
+           created_by, updated_by
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$24)
          RETURNING id`,
         [
-          input.invoiceNumber,
-          input.invoiceType,
-          input.sellerName,
-          input.sellerTaxNo || null,
-          input.buyerName || null,
-          input.buyerTaxNo || null,
-          input.invoiceDate,
-          input.amountCents,
-          input.taxCents,
-          input.totalCents,
+          input.invoiceNumber, input.invoiceType, input.invoiceKind, v.status,
+          input.sellerName, input.sellerTaxNo || null,
+          input.buyerName || null, input.buyerTaxNo || null,
+          v.buyerCheck.abnormal, Boolean(input.buyerTitleAck), v.isRedLetter,
+          input.invoiceDate, input.amountCents, input.taxCents, input.totalCents,
           input.invoiceType === 'expense' ? input.expenseCategory || '其他' : null,
-          input.supplierId || null,
-          input.orderId || null,
-          input.shipmentId || null,
-          input.remark || null,
-          pdf.fileName,
-          Buffer.from(pdf.buffer),
-          pdf.buffer.byteLength,
-          createdBy,
-          statusOnSave(input.invoiceType),
+          v.associations.supplierId, v.associations.orderId, v.associations.shipmentId,
+          input.remark || null, pdf.fileName, Buffer.from(pdf.buffer),
+          pdf.buffer.byteLength, hash, createdBy,
         ],
       )
       const id = head.rows[0].id
-      for (const [i, line] of input.lines.entries()) {
-        await client.query(
-          `INSERT INTO erp.incoming_invoice_lines (
-             invoice_id, line_no, item_name, spec, unit, quantity, unit_price,
-             tax_rate, amount_cents, tax_cents
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-          [
-            id,
-            i + 1,
-            line.itemName,
-            line.spec || null,
-            line.unit || null,
-            line.quantity ?? null,
-            line.unitPrice ?? null,
-            line.taxRate,
-            line.amountCents,
-            line.taxCents,
-          ],
-        )
-      }
-      return { id }
+      await insertLines(client, id, input.lines)
+      await audit(client, id, 'create', createdBy,
+        `录入${input.invoiceType === 'expense' ? '费用' : '供应商'}发票，状态 ${v.status}` +
+        (v.buyerCheck.abnormal ? `；抬头异常已确认（${v.buyerCheck.reasons.join('；')}）` : ''))
+      return { id, status: v.status }
     })
   } catch (e) {
-    if (
-      typeof e === 'object' &&
-      e !== null &&
-      'code' in e &&
-      (e as { code?: string }).code === '23505'
-    ) {
+    if (typeof e === 'object' && e !== null && 'code' in e &&
+        (e as { code?: string }).code === '23505') {
+      throw new DuplicateInvoiceError(input.invoiceNumber)
+    }
+    throw e
+  }
+}
+
+export type IncomingInvoiceDetail = SaveIncomingInvoiceInput & {
+  id: string
+  status: string
+  buyerTitleAbnormal: boolean
+  isRedLetter: boolean
+  deleted: boolean
+  lines: (SaveIncomingInvoiceInput['lines'][number] & { spec: string | null; unit: string | null })[]
+}
+
+/** 编辑预填：头 + 明细（管理员编辑用）。 */
+export async function getIncomingInvoiceDetail(id: string): Promise<IncomingInvoiceDetail | null> {
+  const r = await query<Record<string, unknown>>(
+    `SELECT id, invoice_number, invoice_type, invoice_kind, status, seller_name,
+            seller_tax_no, buyer_name, buyer_tax_no, buyer_title_abnormal,
+            buyer_title_ack, is_red_letter, invoice_date::text AS invoice_date,
+            amount_cents::text, tax_cents::text, total_cents::text,
+            expense_category, supplier_id, order_id, shipment_id, remark,
+            (deleted_at IS NOT NULL) AS deleted
+     FROM erp.incoming_invoices WHERE id = $1 LIMIT 1`,
+    [id],
+  )
+  const h = r.rows[0]
+  if (!h) return null
+  const lr = await query<Record<string, unknown>>(
+    `SELECT item_name, spec, unit, quantity::text, unit_price::text,
+            tax_rate::text, tax_exempt, amount_cents::text, tax_cents::text
+     FROM erp.incoming_invoice_lines WHERE invoice_id = $1 ORDER BY line_no`,
+    [id],
+  )
+  return {
+    id: h.id as string,
+    invoiceNumber: h.invoice_number as string,
+    invoiceType: h.invoice_type as IncomingInvoiceType,
+    invoiceKind: h.invoice_kind as InvoiceKind,
+    buyerTitleAck: Boolean(h.buyer_title_ack),
+    status: h.status as string,
+    sellerName: h.seller_name as string,
+    sellerTaxNo: (h.seller_tax_no as string) ?? null,
+    buyerName: (h.buyer_name as string) ?? null,
+    buyerTaxNo: (h.buyer_tax_no as string) ?? null,
+    buyerTitleAbnormal: Boolean(h.buyer_title_abnormal),
+    isRedLetter: Boolean(h.is_red_letter),
+    deleted: Boolean(h.deleted),
+    invoiceDate: h.invoice_date as string,
+    amountCents: Number(h.amount_cents),
+    taxCents: Number(h.tax_cents),
+    totalCents: Number(h.total_cents),
+    expenseCategory: (h.expense_category as string) ?? null,
+    supplierId: (h.supplier_id as string) ?? null,
+    orderId: (h.order_id as string) ?? null,
+    shipmentId: (h.shipment_id as string) ?? null,
+    remark: (h.remark as string) ?? null,
+    lines: lr.rows.map((l) => ({
+      itemName: l.item_name as string,
+      spec: (l.spec as string) ?? null,
+      unit: (l.unit as string) ?? null,
+      quantity: l.quantity !== null ? Number(l.quantity) : null,
+      unitPrice: l.unit_price !== null ? Number(l.unit_price) : null,
+      taxRate: Number(l.tax_rate),
+      taxExempt: Boolean(l.tax_exempt),
+      amountCents: Number(l.amount_cents),
+      taxCents: Number(l.tax_cents),
+    })),
+  }
+}
+
+function diffSummary(before: IncomingInvoiceDetail, input: SaveIncomingInvoiceInput): string {
+  const parts: string[] = []
+  const cmp = (label: string, a: unknown, b: unknown) => {
+    if (String(a ?? '') !== String(b ?? '')) parts.push(`${label}：${a ?? '空'} → ${b ?? '空'}`)
+  }
+  cmp('发票号码', before.invoiceNumber, input.invoiceNumber)
+  cmp('类型', before.invoiceType, input.invoiceType)
+  cmp('种类', before.invoiceKind, input.invoiceKind)
+  cmp('销方', before.sellerName, input.sellerName)
+  cmp('购方', before.buyerName, input.buyerName)
+  cmp('开票日期', before.invoiceDate, input.invoiceDate)
+  cmp('价税合计(分)', before.totalCents, input.totalCents)
+  cmp('费用类别', before.expenseCategory, input.expenseCategory)
+  cmp('关联供应商', before.supplierId, input.supplierId)
+  cmp('关联订单', before.orderId, input.orderId)
+  if (before.lines.length !== input.lines.length) {
+    parts.push(`明细行数：${before.lines.length} → ${input.lines.length}`)
+  }
+  return parts.length ? parts.join('；') : '无关键字段变化（明细/备注等）'
+}
+
+/** 管理员编辑已保存发票：重跑全部校验，状态按规则重算，写审计摘要。 */
+export async function updateIncomingInvoice(
+  id: string,
+  input: SaveIncomingInvoiceInput,
+  updatedBy: string,
+): Promise<{ status: string } | null> {
+  const before = await getIncomingInvoiceDetail(id)
+  if (!before || before.deleted) return null
+  const v = await prepareSave(input)
+  try {
+    return await withTransaction(async (client) => {
+      const r = await client.query(
+        `UPDATE erp.incoming_invoices SET
+           invoice_number=$2, invoice_type=$3, invoice_kind=$4, status=$5,
+           seller_name=$6, seller_tax_no=$7, buyer_name=$8, buyer_tax_no=$9,
+           buyer_title_abnormal=$10, buyer_title_ack=$11, is_red_letter=$12,
+           invoice_date=$13, amount_cents=$14, tax_cents=$15, total_cents=$16,
+           expense_category=$17, supplier_id=$18, order_id=$19, shipment_id=$20,
+           remark=$21, updated_by=$22
+         WHERE id=$1 AND deleted_at IS NULL`,
+        [id, input.invoiceNumber, input.invoiceType, input.invoiceKind, v.status,
+         input.sellerName, input.sellerTaxNo || null, input.buyerName || null,
+         input.buyerTaxNo || null, v.buyerCheck.abnormal, Boolean(input.buyerTitleAck),
+         v.isRedLetter, input.invoiceDate, input.amountCents, input.taxCents,
+         input.totalCents,
+         input.invoiceType === 'expense' ? input.expenseCategory || '其他' : null,
+         v.associations.supplierId, v.associations.orderId, v.associations.shipmentId,
+         input.remark || null, updatedBy],
+      )
+      if ((r.rowCount ?? 0) === 0) return null
+      await client.query('DELETE FROM erp.incoming_invoice_lines WHERE invoice_id = $1', [id])
+      await insertLines(client, id, input.lines)
+      await audit(client, id, 'update', updatedBy, diffSummary(before, input))
+      return { status: v.status }
+    })
+  } catch (e) {
+    if (typeof e === 'object' && e !== null && 'code' in e &&
+        (e as { code?: string }).code === '23505') {
       throw new DuplicateInvoiceError(input.invoiceNumber)
     }
     throw e
@@ -291,6 +495,10 @@ export type IncomingInvoiceListItem = {
   id: string
   invoiceNumber: string
   invoiceType: IncomingInvoiceType
+  invoiceKind: InvoiceKind
+  buyerTitleAbnormal: boolean
+  isRedLetter: boolean
+  deleted: boolean
   status: string
   sellerName: string
   sellerTaxNo: string | null
@@ -313,13 +521,20 @@ export type IncomingInvoiceFilters = {
   category?: string
   keyword?: string
   status?: IncomingInvoiceStatus
+  includeDeleted?: boolean
 }
 
 export async function listIncomingInvoices(filters: IncomingInvoiceFilters): Promise<{
   items: IncomingInvoiceListItem[]
-  summary: { count: number; amountCents: number; taxCents: number; totalCents: number }
+  summary: {
+    count: number; amountCents: number; taxCents: number; totalCents: number
+    /** 可抵扣税额：仅增值税专用发票税额 */
+    deductibleTaxCents: number
+    /** 种类未补录（unknown）张数，其税额未计入可抵扣 */
+    unknownKindCount: number
+  }
 }> {
-  const where: string[] = []
+  const where: string[] = filters.includeDeleted ? ['i.deleted_at IS NOT NULL'] : ['i.deleted_at IS NULL']
   const params: unknown[] = []
   const push = (clause: string, value: unknown) => {
     params.push(value)
@@ -333,7 +548,7 @@ export async function listIncomingInvoices(filters: IncomingInvoiceFilters): Pro
   if (filters.category) push('i.expense_category = $?', filters.category)
   if (filters.status) push('i.status = $?', filters.status)
   if (filters.keyword) {
-    params.push(`%${filters.keyword}%`)
+    params.push(`%${filters.keyword.replace(/[%_\\]/g, '\\$&')}%`)
     where.push(
       `(i.invoice_number ILIKE $${params.length} OR i.seller_name ILIKE $${params.length})`,
     )
@@ -344,6 +559,10 @@ export async function listIncomingInvoices(filters: IncomingInvoiceFilters): Pro
     id: string
     invoice_number: string
     invoice_type: IncomingInvoiceType
+    invoice_kind: InvoiceKind
+    buyer_title_abnormal: boolean
+    is_red_letter: boolean
+    deleted: boolean
     status: string
     seller_name: string
     seller_tax_no: string | null
@@ -358,7 +577,8 @@ export async function listIncomingInvoices(filters: IncomingInvoiceFilters): Pro
     has_pdf: boolean
     created_at: string
   }>(
-    `SELECT i.id, i.invoice_number, i.invoice_type, i.status, i.seller_name,
+    `SELECT i.id, i.invoice_number, i.invoice_type, i.invoice_kind, i.buyer_title_abnormal,
+            i.is_red_letter, (i.deleted_at IS NOT NULL) AS deleted, i.status, i.seller_name,
             i.seller_tax_no, i.invoice_date::text AS invoice_date,
             i.amount_cents::text, i.tax_cents::text, i.total_cents::text,
             i.expense_category, s.name AS supplier_name,
@@ -378,6 +598,10 @@ export async function listIncomingInvoices(filters: IncomingInvoiceFilters): Pro
     id: row.id,
     invoiceNumber: row.invoice_number,
     invoiceType: row.invoice_type,
+    invoiceKind: row.invoice_kind,
+    buyerTitleAbnormal: row.buyer_title_abnormal,
+    isRedLetter: row.is_red_letter,
+    deleted: row.deleted,
     status: row.status,
     sellerName: row.seller_name,
     sellerTaxNo: row.seller_tax_no,
@@ -393,11 +617,16 @@ export async function listIncomingInvoices(filters: IncomingInvoiceFilters): Pro
     createdAt: row.created_at,
   }))
 
-  const sum = await query<{ count: string; amount: string; tax: string; total: string }>(
+  const sum = await query<{
+    count: string; amount: string; tax: string; total: string
+    deductible: string; unknown_kind: string
+  }>(
     `SELECT count(*)::text AS count,
             coalesce(sum(i.amount_cents),0)::text AS amount,
             coalesce(sum(i.tax_cents),0)::text AS tax,
-            coalesce(sum(i.total_cents),0)::text AS total
+            coalesce(sum(i.total_cents),0)::text AS total,
+            coalesce(sum(i.tax_cents) FILTER (WHERE i.invoice_kind = 'special'),0)::text AS deductible,
+            count(*) FILTER (WHERE i.invoice_kind = 'unknown')::text AS unknown_kind
      FROM erp.incoming_invoices i ${whereSql}`,
     params,
   )
@@ -409,23 +638,63 @@ export async function listIncomingInvoices(filters: IncomingInvoiceFilters): Pro
       amountCents: Number(sum.rows[0].amount),
       taxCents: Number(sum.rows[0].tax),
       totalCents: Number(sum.rows[0].total),
+      deductibleTaxCents: Number(sum.rows[0].deductible),
+      unknownKindCount: Number(sum.rows[0].unknown_kind),
     },
   }
 }
 
-export async function deleteIncomingInvoice(id: string): Promise<boolean> {
-  const r = await query('DELETE FROM erp.incoming_invoices WHERE id = $1', [id])
-  return (r.rowCount ?? 0) > 0
+/** 软删除（管理员）：保留数据与附件，可恢复，写审计。 */
+export async function deleteIncomingInvoice(id: string, actorId: string): Promise<boolean> {
+  return withTransaction(async (client) => {
+    const r = await client.query<{ invoice_number: string }>(
+      `UPDATE erp.incoming_invoices
+       SET deleted_at = now(), deleted_by = $2, updated_by = $2
+       WHERE id = $1 AND deleted_at IS NULL RETURNING invoice_number`,
+      [id, actorId],
+    )
+    if (!r.rows[0]) return false
+    await audit(client, id, 'delete', actorId, `软删除发票 ${r.rows[0].invoice_number}`)
+    return true
+  })
 }
 
-/** 管理员确认待确认发票：pending → confirmed。返回是否实际更新。 */
-export async function confirmIncomingInvoice(id: string): Promise<boolean> {
-  const r = await query(
-    `UPDATE erp.incoming_invoices SET status = 'confirmed'
-     WHERE id = $1 AND status = 'pending'`,
-    [id],
-  )
-  return (r.rowCount ?? 0) > 0
+export async function restoreIncomingInvoice(id: string, actorId: string): Promise<boolean> {
+  return withTransaction(async (client) => {
+    const r = await client.query<{ invoice_number: string }>(
+      `UPDATE erp.incoming_invoices
+       SET deleted_at = NULL, deleted_by = NULL, updated_by = $2
+       WHERE id = $1 AND deleted_at IS NOT NULL RETURNING invoice_number`,
+      [id, actorId],
+    )
+    if (!r.rows[0]) return false
+    await audit(client, id, 'restore', actorId, `恢复发票 ${r.rows[0].invoice_number}`)
+    return true
+  })
+}
+
+/**
+ * 管理员确认待确认发票：pending → confirmed。
+ * 供应商发票未关联供应商时拒绝确认（先编辑关联供应商）。
+ */
+export async function confirmIncomingInvoice(id: string, actorId: string): Promise<boolean> {
+  return withTransaction(async (client) => {
+    const cur = await client.query<{ invoice_type: string; supplier_id: string | null; status: string }>(
+      'SELECT invoice_type, supplier_id, status FROM erp.incoming_invoices WHERE id = $1 AND deleted_at IS NULL',
+      [id],
+    )
+    const row = cur.rows[0]
+    if (!row || row.status !== 'pending') return false
+    if (row.invoice_type === 'supplier' && !row.supplier_id) {
+      throw new InvoiceValidationError(['供应商发票未关联供应商，不能确认，请先编辑关联'])
+    }
+    await client.query(
+      `UPDATE erp.incoming_invoices SET status = 'confirmed', updated_by = $2 WHERE id = $1`,
+      [id, actorId],
+    )
+    await audit(client, id, 'confirm', actorId, '确认待确认发票')
+    return true
+  })
 }
 
 export async function getIncomingInvoicePdf(

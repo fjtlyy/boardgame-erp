@@ -3,7 +3,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { logServerError } from '@/lib/server-errors'
 import { getCurrentUser } from '@/server/auth'
 import { parseUploadedInvoice } from '@/server/incoming-invoices'
-import { NoTextLayerError } from '@/server/incoming-invoice-pdf'
+import { InvalidPdfError, NoTextLayerError } from '@/server/incoming-invoice-pdf'
 
 export const dynamic = 'force-dynamic'
 
@@ -26,6 +26,9 @@ export async function POST(req: NextRequest) {
     const result = await parseUploadedInvoice(buffer)
     return NextResponse.json({ ok: true, ...result })
   } catch (e) {
+    if (e instanceof InvalidPdfError) {
+      return NextResponse.json({ ok: false, error: e.message, code: e.code }, { status: 400 })
+    }
     if (e instanceof NoTextLayerError) {
       return NextResponse.json({ ok: false, error: e.message, code: e.code }, { status: 422 })
     }

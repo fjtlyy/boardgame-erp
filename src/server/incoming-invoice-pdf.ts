@@ -11,6 +11,13 @@ import { getDocumentProxy } from 'unpdf'
  * 无文字层（扫描件/图片 PDF）时抛 NO_TEXT_LAYER：本期不做 OCR，
  * 后续可在调用方 catch 后接 OCR 服务兜底。
  */
+export const MAX_PDF_PAGES = 20
+
+export class InvalidPdfError extends Error {
+  code = 'INVALID_PDF' as const
+  constructor(message: string) { super(message) }
+}
+
 export class NoTextLayerError extends Error {
   code = 'NO_TEXT_LAYER' as const
   constructor() {
@@ -21,7 +28,15 @@ export class NoTextLayerError extends Error {
 type TextItem = { str: string; x: number; y: number; width: number }
 
 export async function extractPdfTextLines(buffer: Uint8Array): Promise<string> {
-  const pdf = await getDocumentProxy(buffer)
+  let pdf
+  try {
+    pdf = await getDocumentProxy(buffer)
+  } catch {
+    throw new InvalidPdfError('PDF 文件损坏或无法解析，请换电子发票原件')
+  }
+  if (pdf.numPages > MAX_PDF_PAGES) {
+    throw new InvalidPdfError(`PDF 页数 ${pdf.numPages} 超过 ${MAX_PDF_PAGES} 页上限`)
+  }
   const allLines: string[] = []
 
   for (let pageNo = 1; pageNo <= pdf.numPages; pageNo++) {

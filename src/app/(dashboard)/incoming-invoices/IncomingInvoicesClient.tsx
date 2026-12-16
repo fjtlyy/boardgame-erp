@@ -2,7 +2,7 @@
 
 import { useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { FileUp, Trash2 } from 'lucide-react'
+import { FileUp, Pencil, RotateCcw, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Badge } from '@/components/ui/badge'
@@ -21,8 +21,14 @@ import {
   centsToYuan,
   moneyToCents,
   type IncomingInvoiceType,
+  type InvoiceKind,
   type ParsedIncomingInvoice,
 } from '@/lib/incoming-invoice-parse'
+import {
+  checkBuyerTitle,
+  DEFAULT_COMPANY_NAME,
+  type CompanyIdentity,
+} from '@/lib/incoming-invoice-validate'
 import type { ScoredOrderCandidate } from '@/lib/incoming-invoice-match'
 import type { IncomingInvoiceListItem } from '@/server/incoming-invoices'
 
@@ -39,6 +45,7 @@ type LineForm = {
   quantity: string
   unitPrice: string
   taxRatePercent: string
+  taxExempt: boolean
   amountYuan: string
   taxYuan: string
 }
@@ -54,6 +61,8 @@ type ReviewForm = {
   taxYuan: string
   totalYuan: string
   invoiceType: IncomingInvoiceType
+  invoiceKind: InvoiceKind
+  buyerTitleAck: boolean
   expenseCategory: string
   supplierId: string
   orderId: string
@@ -76,6 +85,10 @@ type QueueItem = {
   autoMatchedOrderCode: string | null
   matchConfidence: 'strong' | 'weak' | null
   matchBasis: string | null
+  pdfSha256: string | null
+  company: CompanyIdentity | null
+  /** 非空表示编辑已保存发票（走 PUT，不带文件） */
+  editingId: string | null
   form: ReviewForm | null
 }
 
@@ -100,6 +113,8 @@ function formFromParsed(
     taxYuan: parsed.taxCents !== null ? centsToYuan(parsed.taxCents) : '',
     totalYuan: parsed.totalCents !== null ? centsToYuan(parsed.totalCents) : '',
     invoiceType: suggestedType,
+    invoiceKind: parsed.invoiceKind,
+    buyerTitleAck: false,
     expenseCategory: '其他',
     supplierId: matchedSupplierId ?? '',
     orderId: autoMatchedOrderId ?? '',
@@ -112,6 +127,7 @@ function formFromParsed(
       quantity: l.quantity !== null ? String(l.quantity) : '',
       unitPrice: l.unitPrice !== null ? String(l.unitPrice) : '',
       taxRatePercent: String(Math.round(l.taxRate * 10000) / 100),
+      taxExempt: l.taxExempt,
       amountYuan: centsToYuan(l.amountCents),
       taxYuan: centsToYuan(l.taxCents),
     })),
@@ -125,7 +141,7 @@ export function IncomingInvoicesClient({
   isAdmin,
 }: {
   items: IncomingInvoiceListItem[]
-  summary: { count: number; amountCents: number; taxCents: number; totalCents: number }
+  summary: { count: number; amountCents: number; taxCents: number; totalCents: number; deductibleTaxCents: number; unknownKindCount: number }
   options: Options
   isAdmin: boolean
 }) {
@@ -164,6 +180,9 @@ export function IncomingInvoicesClient({
       autoMatchedOrderCode: null,
       matchConfidence: null,
       matchBasis: null,
+      pdfSha256: null,
+      company: null,
+      editingId: null,
       form: null,
     }))
     setQueue((prev) => [...prev, ...newItems])
@@ -219,6 +238,9 @@ export function IncomingInvoicesClient({
       const payload = {
         invoiceNumber: f.invoiceNumber.trim(),
         invoiceType: f.invoiceType,
+        invoiceKind: f.invoiceKind,
+        buyerTitleAck: f.buyerTitleAck,
+        pdfSha256: item.pdfSha256,
         sellerName: f.sellerName.trim(),
         sellerTaxNo: f.sellerTaxNo.trim() || null,
         buyerName: f.buyerName.trim() || null,
@@ -238,20 +260,30 @@ export function IncomingInvoicesClient({
           unit: l.unit.trim() || null,
           quantity: l.quantity ? Number(l.quantity) : null,
           unitPrice: l.unitPrice ? Number(l.unitPrice) : null,
-          taxRate: Number(l.taxRatePercent || '0') / 100,
+          taxRate: l.taxExempt ? 0 : Number(l.taxRatePercent || '0') / 100,
+          taxExempt: l.taxExempt,
           amountCents: moneyToCents(l.amountYuan),
           taxCents: moneyToCents(l.taxYuan),
         })),
       }
-      const fd = new FormData()
-      fd.append('file', item.file)
-      fd.append('data', JSON.stringify(payload))
-      const res = await fetch('/api/incoming-invoices', { method: 'POST', body: fd })
+      let res: Response
+      if (item.editingId) {
+        res = await fetch(`/api/incoming-invoices/${item.editingId}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        })
+      } else {
+        const fd = new FormData()
+        fd.append('file', item.file)
+        fd.append('data', JSON.stringify(payload))
+        res = await fetch('/api/incoming-invoices', { method: 'POST', body: fd })
+      }
       const data = await res.json()
       if (!data.ok) throw new Error(data.error || '保存失败')
       patchItem(item.key, { status: 'saved' })
       toast.success(
-        f.invoiceType === 'expense'
+        data.status === 'pending'
           ? `发票 ${f.invoiceNumber} 已保存为待确认，请在台账中确认`
           : `发票 ${f.invoiceNumber} 已保存`,
       )
@@ -262,19 +294,103 @@ export function IncomingInvoicesClient({
     }
   }
 
-  async function remove(id: string, invoiceNumber: string) {
-    if (!window.confirm(`确定删除发票 ${invoiceNumber}？原 PDF 附件也会一并删除。`)) return
-    setDeletingId(id)
+  async function remove(item: IncomingInvoiceListItem) {
+    const ok = window.confirm(
+      `确定删除发票 ${item.invoiceNumber}？\n销方：${item.sellerName}\n价税合计：¥${centsToYuan(item.totalCents)}\n开票日期：${item.invoiceDate}\n\n软删除：数据与原 PDF 保留，可在「已删除」中恢复。`,
+    )
+    if (!ok) return
+    setDeletingId(item.id)
     try {
-      const res = await fetch(`/api/incoming-invoices/${id}`, { method: 'DELETE' })
+      const res = await fetch(`/api/incoming-invoices/${item.id}`, { method: 'DELETE' })
       const data = await res.json()
       if (!data.ok) throw new Error(data.error || '删除失败')
-      toast.success('已删除')
+      toast.success('已删除（可恢复）')
       router.refresh()
     } catch (e) {
       toast.error(e instanceof Error ? e.message : '删除失败')
     } finally {
       setDeletingId(null)
+    }
+  }
+
+  async function restore(item: IncomingInvoiceListItem) {
+    try {
+      const res = await fetch(`/api/incoming-invoices/${item.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'restore' }),
+      })
+      const data = await res.json()
+      if (!data.ok) throw new Error(data.error || '恢复失败')
+      toast.success(`发票 ${item.invoiceNumber} 已恢复`)
+      router.refresh()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : '恢复失败')
+    }
+  }
+
+  async function startEdit(item: IncomingInvoiceListItem) {
+    try {
+      const res = await fetch(`/api/incoming-invoices/${item.id}`)
+      const data = await res.json()
+      if (!data.ok) throw new Error(data.error || '读取失败')
+      const d = data.detail
+      const key = `edit-${item.id}`
+      const form: ReviewForm = {
+        invoiceNumber: d.invoiceNumber,
+        invoiceDate: d.invoiceDate,
+        sellerName: d.sellerName,
+        sellerTaxNo: d.sellerTaxNo ?? '',
+        buyerName: d.buyerName ?? '',
+        buyerTaxNo: d.buyerTaxNo ?? '',
+        amountYuan: centsToYuan(d.amountCents),
+        taxYuan: centsToYuan(d.taxCents),
+        totalYuan: centsToYuan(d.totalCents),
+        invoiceType: d.invoiceType,
+        invoiceKind: d.invoiceKind,
+        buyerTitleAck: d.buyerTitleAck,
+        expenseCategory: d.expenseCategory ?? '其他',
+        supplierId: d.supplierId ?? '',
+        orderId: d.orderId ?? '',
+        shipmentId: d.shipmentId ?? '',
+        remark: d.remark ?? '',
+        lines: d.lines.map((l: Record<string, unknown>) => ({
+          itemName: String(l.itemName),
+          spec: String(l.spec ?? ''),
+          unit: String(l.unit ?? ''),
+          quantity: l.quantity !== null && l.quantity !== undefined ? String(l.quantity) : '',
+          unitPrice: l.unitPrice !== null && l.unitPrice !== undefined ? String(l.unitPrice) : '',
+          taxRatePercent: String(Math.round(Number(l.taxRate) * 10000) / 100),
+          taxExempt: Boolean(l.taxExempt),
+          amountYuan: centsToYuan(Number(l.amountCents)),
+          taxYuan: centsToYuan(Number(l.taxCents)),
+        })),
+      }
+      setQueue((prev) => [
+        ...prev.filter((q) => q.key !== key),
+        {
+          key,
+          file: new File([], `编辑 ${item.invoiceNumber}`),
+          previewUrl: item.hasPdf ? `/api/incoming-invoices/${item.id}/pdf` : '',
+          status: 'review',
+          warnings: d.invoiceKind === 'unknown' ? ['发票种类未补录（专票/普票），请核对原票后选择'] : [],
+          duplicate: false,
+          matchedSupplierName: null,
+          supplierMatchBasis: null,
+          orderCandidates: [],
+          autoMatchedOrderCode: null,
+          matchConfidence: null,
+          matchBasis: null,
+          pdfSha256: null,
+          company: null,
+          editingId: item.id,
+          form,
+        },
+      ])
+      setCurrentKey(key)
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : '读取失败')
     }
   }
 
@@ -296,6 +412,9 @@ export function IncomingInvoicesClient({
   }
 
   const f = current?.form
+  const buyerCheck = f
+    ? checkBuyerTitle(f.buyerName, f.buyerTaxNo, current?.company ?? { name: DEFAULT_COMPANY_NAME, taxNo: null })
+    : null
 
   return (
     <div className="space-y-6">
@@ -398,6 +517,19 @@ export function IncomingInvoicesClient({
                     未匹配到供应商，已默认为费用发票，请确认。保存后为待确认状态，管理员确认后才转已确认。
                   </p>
                 )}
+                {buyerCheck?.abnormal && (
+                  <div className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                    <p>⚠ 购方抬头异常：{buyerCheck.reasons.join('；')}</p>
+                    <label className="mt-1 flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={f.buyerTitleAck}
+                        onChange={(e) => patchForm(current.key, { buyerTitleAck: e.target.checked })}
+                      />
+                      确认抬头异常仍录入
+                    </label>
+                  </div>
+                )}
                 {current.warnings.length > 0 && (
                   <ul className="rounded-md bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-400">
                     {current.warnings.map((w) => (
@@ -435,6 +567,32 @@ export function IncomingInvoicesClient({
                       value={f.sellerTaxNo}
                       onChange={(e) => patchForm(current.key, { sellerTaxNo: e.target.value })}
                     />
+                  </label>
+                  <label className="text-sm">
+                    购方名称（抬头）
+                    <Input
+                      value={f.buyerName}
+                      onChange={(e) => patchForm(current.key, { buyerName: e.target.value })}
+                    />
+                  </label>
+                  <label className="text-sm">
+                    购方税号
+                    <Input
+                      value={f.buyerTaxNo}
+                      onChange={(e) => patchForm(current.key, { buyerTaxNo: e.target.value })}
+                    />
+                  </label>
+                  <label className="text-sm">
+                    发票种类
+                    <select
+                      className={selectClass}
+                      value={f.invoiceKind}
+                      onChange={(e) => patchForm(current.key, { invoiceKind: e.target.value as InvoiceKind })}
+                    >
+                      <option value="special">增值税专用发票（可抵扣）</option>
+                      <option value="ordinary">普通发票</option>
+                      <option value="unknown">未识别/待补录</option>
+                    </select>
                   </label>
                   <label className="text-sm">
                     金额（不含税）
@@ -595,14 +753,16 @@ export function IncomingInvoicesClient({
 
                 <Button
                   type="button"
-                  disabled={!isAdmin || current.status === 'saving' || current.duplicate}
+                  disabled={!isAdmin || current.status === 'saving' || current.duplicate || (buyerCheck?.abnormal && !f.buyerTitleAck)}
                   onClick={() => save(current)}
                 >
                   {!isAdmin
                     ? '保存需管理员权限'
-                    : f.invoiceType === 'expense'
-                      ? '保存为待确认'
-                      : '核对无误，保存'}
+                    : current.editingId
+                      ? '保存修改'
+                      : f.invoiceType === 'expense' || !f.supplierId
+                        ? '保存为待确认'
+                        : '核对无误，保存'}
                 </Button>
               </div>
             </div>
@@ -614,7 +774,9 @@ export function IncomingInvoicesClient({
         <CardHeader>
           <CardTitle className="text-base">
             台账（{summary.count} 张 · 金额 ¥{centsToYuan(summary.amountCents)} · 税额 ¥
-            {centsToYuan(summary.taxCents)} · 价税合计 ¥{centsToYuan(summary.totalCents)}）
+            {centsToYuan(summary.taxCents)} · 可抵扣税额（专票）¥
+            {centsToYuan(summary.deductibleTaxCents)} · 价税合计 ¥{centsToYuan(summary.totalCents)}
+            {summary.unknownKindCount > 0 && ` · ${summary.unknownKindCount} 张种类待补录`}）
           </CardTitle>
         </CardHeader>
         <CardContent>
@@ -641,9 +803,19 @@ export function IncomingInvoicesClient({
                     <TableCell>{item.invoiceDate}</TableCell>
                     <TableCell className="font-mono text-xs">{item.invoiceNumber}</TableCell>
                     <TableCell>
-                      <Badge variant={item.invoiceType === 'supplier' ? 'default' : 'secondary'}>
-                        {item.invoiceType === 'supplier' ? '供应商' : '费用'}
-                      </Badge>
+                      <div className="flex flex-wrap gap-1">
+                        <Badge variant={item.invoiceType === 'supplier' ? 'default' : 'secondary'}>
+                          {item.invoiceType === 'supplier' ? '供应商' : '费用'}
+                        </Badge>
+                        <Badge variant="outline">
+                          {item.invoiceKind === 'special' ? '专票' : item.invoiceKind === 'ordinary' ? '普票' : '种类待补录'}
+                        </Badge>
+                        {item.isRedLetter && <Badge variant="destructive">红字</Badge>}
+                        {item.buyerTitleAbnormal && (
+                          <Badge variant="outline" className="border-destructive text-destructive">抬头异常</Badge>
+                        )}
+                        {item.deleted && <Badge variant="secondary">已删除</Badge>}
+                      </div>
                     </TableCell>
                     <TableCell>
                       {item.status === 'pending' ? (
@@ -680,7 +852,17 @@ export function IncomingInvoicesClient({
                     {isAdmin && (
                       <TableCell>
                         <div className="flex items-center gap-1">
-                          {item.status === 'pending' && (
+                          {!item.deleted && (
+                            <Button type="button" size="icon" variant="ghost" onClick={() => startEdit(item)} aria-label="编辑">
+                              <Pencil className="size-4" />
+                            </Button>
+                          )}
+                          {item.deleted && (
+                            <Button type="button" size="sm" variant="outline" onClick={() => restore(item)}>
+                              <RotateCcw className="size-4" /> 恢复
+                            </Button>
+                          )}
+                          {item.status === 'pending' && !item.deleted && (
                             <Button
                               type="button"
                               size="sm"
@@ -691,16 +873,18 @@ export function IncomingInvoicesClient({
                               确认
                             </Button>
                           )}
+                          {!item.deleted && (
                           <Button
                             type="button"
                             size="icon"
                             variant="ghost"
                             disabled={deletingId === item.id}
-                          onClick={() => remove(item.id, item.invoiceNumber)}
+                          onClick={() => remove(item)}
                           aria-label="删除"
                         >
                             <Trash2 className="size-4" />
                           </Button>
+                          )}
                         </div>
                       </TableCell>
                     )}

@@ -4,6 +4,7 @@ import { logServerError } from '@/lib/server-errors'
 import { getAdminUser } from '@/server/auth'
 import {
   DuplicateInvoiceError,
+  InvoiceValidationError,
   saveIncomingInvoice,
   saveIncomingInvoiceSchema,
 } from '@/server/incoming-invoices'
@@ -34,13 +35,16 @@ export async function POST(req: NextRequest) {
       )
     }
     const buffer = new Uint8Array(await file.arrayBuffer())
-    const { id } = await saveIncomingInvoice(
+    const { id, status } = await saveIncomingInvoice(
       parsed.data,
       { buffer, fileName: file.name },
       admin.id,
     )
-    return NextResponse.json({ ok: true, id })
+    return NextResponse.json({ ok: true, id, status })
   } catch (e) {
+    if (e instanceof InvoiceValidationError) {
+      return NextResponse.json({ ok: false, error: e.message, code: e.code, errors: e.errors }, { status: 422 })
+    }
     if (e instanceof DuplicateInvoiceError) {
       return NextResponse.json({ ok: false, error: e.message, code: e.code }, { status: 409 })
     }
