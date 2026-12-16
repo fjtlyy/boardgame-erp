@@ -13,6 +13,7 @@ import {
   Package,
   PackagePlus,
   Receipt,
+  Scale,
   TrendingUp,
   Users,
 } from 'lucide-react'
@@ -37,6 +38,8 @@ const mainNav = [
   { href: '/incoming-invoices', label: '进项发票', icon: Receipt, match: (p: string) => p.startsWith('/incoming-invoices') },
   // 报价与利润仅管理员可见（成本/利润敏感，单独收紧）
   { href: '/quotes', label: '报价与利润', icon: TrendingUp, adminOnly: true, match: (p: string) => p.startsWith('/quotes') },
+  // 应收应付资金数据仅管理员可见
+  { href: '/finance', label: '应收应付', icon: Scale, adminOnly: true, match: (p: string) => p.startsWith('/finance') },
   { href: '/#accessories', label: '配件表单', icon: Boxes, match: (p: string) => p.startsWith('/accessories') },
 ] as const
 

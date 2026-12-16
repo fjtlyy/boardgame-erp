@@ -17,6 +17,7 @@ import { Label } from '@/components/ui/label'
 import { Separator } from '@/components/ui/separator'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { orderStatusBadgeVariant } from '@/lib/order-status-workflow'
+import { loadArApAlerts, type ArApAlerts } from '@/server/ar-ap'
 import {
   getDashboardData,
   updateDeliveryReminderSettings,
@@ -42,6 +43,15 @@ export default async function HomePage(props: {
   const settingsError = SETTINGS_ERROR_LABELS[get('settingsError') ?? '']
 
   const data = await getDashboardData()
+  // 资金提醒仅管理员；应收应付表未迁移（0031）时降级不显示，不拖垮首页
+  let financeAlerts: ArApAlerts | null = null
+  if (data.isAdmin) {
+    try {
+      financeAlerts = await loadArApAlerts()
+    } catch {
+      financeAlerts = null
+    }
+  }
   const { board } = data
   const { settings, counts } = board
 
@@ -171,6 +181,40 @@ export default async function HomePage(props: {
             ))}
           </BoardCard>
         </div>
+
+        {financeAlerts &&
+          (financeAlerts.overdueReceivableCount > 0 ||
+            financeAlerts.dueSoonPayableCount > 0) && (
+            <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
+              <span className="font-medium">资金提醒（仅管理员）：</span>
+              {financeAlerts.overdueReceivableCount > 0 && (
+                <span className="text-destructive">
+                  {' '}
+                  逾期应收 {financeAlerts.overdueReceivableCount} 单（
+                  {Object.entries(financeAlerts.overdueReceivableByCurrency)
+                    .map(([cur, cents]) => `${cur} ${(cents / 100).toFixed(2)}`)
+                    .join('；')}
+                  ）
+                </span>
+              )}
+              {financeAlerts.dueSoonPayableCount > 0 && (
+                <span>
+                  {' · '}7 天内到期应付 {financeAlerts.dueSoonPayableCount} 单
+                  {financeAlerts.overduePayableCount > 0
+                    ? `（其中逾期 ${financeAlerts.overduePayableCount} 单）`
+                    : ''}
+                  （
+                  {Object.entries(financeAlerts.dueSoonPayableByCurrency)
+                    .map(([cur, cents]) => `${cur} ${(cents / 100).toFixed(2)}`)
+                    .join('；')}
+                  ）
+                </span>
+              )}{' '}
+              <Link href="/finance" className="underline hover:no-underline">
+                去应收应付对账 →
+              </Link>
+            </div>
+          )}
 
         <Card>
           <CardHeader className="pb-2">
