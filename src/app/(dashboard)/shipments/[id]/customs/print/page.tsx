@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation'
 
 import { Button } from '@/components/ui/button'
 import { requireUser } from '@/server/auth'
+import { getContractAttachmentsForPrint } from '@/server/contract-attachments'
 import { getCustomsDeclaration } from '@/server/customs-declarations'
 
 import { PrintButton } from '../../../../invoices/[id]/print/PrintButton'
@@ -39,6 +40,10 @@ export default async function CustomsPrintPage({
   const { meta, header, lines, totals, missing, warnings } = view
   const kinds: DocKind[] =
     doc && (DOC_KINDS as string[]).includes(doc) ? [doc as DocKind] : DOC_KINDS
+  // 合同附件页：仅打印 CONTRACT 或全部时，逐页跟在合同之后
+  const attachments = kinds.includes('contract')
+    ? await getContractAttachmentsForPrint(id)
+    : []
 
   return (
     <main className="mx-auto w-full max-w-6xl px-4 py-6 space-y-6 print:max-w-none print:py-0">
@@ -46,7 +51,6 @@ export default async function CustomsPrintPage({
         @media print {
           .doc-landscape { page: landscape-page; }
           .doc-page { break-after: page; }
-          .doc-page:last-child { break-after: auto; }
         }
         @page landscape-page { size: A4 landscape; margin: 10mm; }
         @page { size: A4 portrait; margin: 12mm; }
@@ -77,6 +81,8 @@ export default async function CustomsPrintPage({
         <p className="text-xs text-muted-foreground">
           金额口径：{header.amountBasis ?? '—'}。打印时可在浏览器中另存为 PDF；
           HS 编码与申报要素以报关行确认为准。
+          {attachments.length > 0 &&
+            ` 合同后附图片 ${attachments.length} 页（Excel 导出不含图片）。`}
         </p>
         {missing.length > 0 && (
           <p className="mt-2 text-xs">
@@ -90,8 +96,29 @@ export default async function CustomsPrintPage({
       </div>
 
       {kinds.map((kind) => (
-        <div key={kind} className="doc-page bg-white p-2 text-black">
-          <DocumentByKind kind={kind} header={header} lines={lines} totals={totals} />
+        <div key={kind} className="contents">
+          <div className="doc-page bg-white p-2 text-black">
+            <DocumentByKind kind={kind} header={header} lines={lines} totals={totals} />
+          </div>
+          {kind === 'contract' &&
+            attachments.map((att) => (
+              <div key={att.fileId} className="doc-page bg-white p-6 text-black">
+                <h2 className="mb-1 text-center text-lg font-semibold">{att.title}</h2>
+                <p className="mb-4 text-center text-xs text-neutral-600">
+                  {[att.productName, att.componentLabel, att.categoryLabel]
+                    .filter(Boolean)
+                    .join(' · ')}
+                  {` · ${att.fileName}（v${att.fileVersion}）`}
+                  {header.contractNo ? ` · 合同号 ${header.contractNo}` : ''}
+                </p>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={`/api/order-files/${att.fileId}/download`}
+                  alt={att.title}
+                  className="mx-auto max-h-[240mm] w-auto max-w-full object-contain"
+                />
+              </div>
+            ))}
         </div>
       ))}
     </main>

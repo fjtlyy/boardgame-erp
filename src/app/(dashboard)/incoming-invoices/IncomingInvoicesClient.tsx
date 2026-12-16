@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { FileUp, Pencil, RotateCcw, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 
+import { FilePreviewButton } from '@/components/file-preview'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -839,14 +840,12 @@ export function IncomingInvoicesClient({
                     <TableCell className="text-right">{centsToYuan(item.totalCents)}</TableCell>
                     <TableCell>
                       {item.hasPdf && (
-                        <a
-                          className="text-sm underline"
-                          href={`/api/incoming-invoices/${item.id}/pdf`}
-                          target="_blank"
-                          rel="noreferrer"
-                        >
-                          PDF
-                        </a>
+                        <FilePreviewButton
+                          src={`/api/incoming-invoices/${item.id}/pdf`}
+                          fileName={`${item.invoiceNumber}.pdf`}
+                          mimeType="application/pdf"
+                          label="PDF 预览"
+                        />
                       )}
                     </TableCell>
                     {isAdmin && (

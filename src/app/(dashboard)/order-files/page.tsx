@@ -1,6 +1,7 @@
 import Link from 'next/link'
 import { Download } from 'lucide-react'
 
+import { FilePreviewButton } from '@/components/file-preview'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -135,11 +136,19 @@ export default async function OrderFilesSearchPage(props: {
                       {formatFileSize(f.sizeBytes)} · {f.createdAt.slice(0, 10)}
                     </p>
                   </div>
-                  <Button size="sm" variant="outline" asChild>
-                    <a href={`/api/order-files/${f.id}/download?download=1`}>
-                      <Download className="size-3.5" /> 下载
-                    </a>
-                  </Button>
+                  <span className="flex shrink-0 items-center gap-1">
+                    <FilePreviewButton
+                      src={`/api/order-files/${f.id}/download`}
+                      downloadSrc={`/api/order-files/${f.id}/download?download=1`}
+                      fileName={f.fileName}
+                      mimeType={f.mimeType}
+                    />
+                    <Button size="sm" variant="outline" asChild>
+                      <a href={`/api/order-files/${f.id}/download?download=1`}>
+                        <Download className="size-3.5" /> 下载
+                      </a>
+                    </Button>
+                  </span>
                 </li>
               ))}
             </ul>

@@ -22,6 +22,8 @@ import {
 } from '@/lib/customs-declaration'
 import type { CustomsDeclarationView } from '@/server/customs-declarations'
 
+import { ContractAttachments } from './ContractAttachments'
+
 type Props = {
   shipmentId: string
   initialView: CustomsDeclarationView | null
@@ -307,6 +309,8 @@ export function CustomsEditor({ shipmentId, initialView, isAdmin }: Props) {
           ))}
         </CardContent>
       </Card>
+
+      <ContractAttachments shipmentId={shipmentId} isAdmin={isAdmin} />
 
       {(missing.length > 0 || warnings.length > 0) && (
         <Card className="border-amber-300">

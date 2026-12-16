@@ -4,6 +4,7 @@ import { useMemo, useRef, useState } from 'react'
 import { Download, FileUp, History, RotateCcw, Trash2, Undo2 } from 'lucide-react'
 import { toast } from 'sonner'
 
+import { FilePreviewButton } from '@/components/file-preview'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -414,11 +415,19 @@ function FileRow({
       </div>
       <div className="flex shrink-0 items-center gap-1">
         {!deleted && (
-          <Button size="sm" variant="outline" asChild>
-            <a href={`/api/order-files/${file.id}/download?download=1`}>
-              <Download className="size-3.5" /> 下载
-            </a>
-          </Button>
+          <>
+            <FilePreviewButton
+              src={`/api/order-files/${file.id}/download`}
+              downloadSrc={`/api/order-files/${file.id}/download?download=1`}
+              fileName={file.fileName}
+              mimeType={file.mimeType}
+            />
+            <Button size="sm" variant="outline" asChild>
+              <a href={`/api/order-files/${file.id}/download?download=1`}>
+                <Download className="size-3.5" /> 下载
+              </a>
+            </Button>
+          </>
         )}
         {isAdmin && !deleted && !file.isCurrent && (
           <Button size="sm" variant="ghost" onClick={() => void onAct(file, 'rollback')}>
