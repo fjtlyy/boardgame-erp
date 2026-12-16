@@ -37,6 +37,7 @@ import {
 import { touchProductTemplateInTx, type ProductTemplateComponent } from './products'
 import { touchAccessoryLastValuesInTx } from './accessory-last-values'
 import { requireUser } from './auth'
+import { attachCarryReferencesInTx, OrderFileError } from './order-files'
 import { getDeliveryReminderSettings } from './dashboard'
 
 export type { OrderStatus } from '@/lib/order-status-workflow'
@@ -143,6 +144,9 @@ const NewOrderSchema = z.object({
   expectedShipDate: optionalDateString,
   notes: z.string().trim().max(2000).optional().nullable(),
   components: z.array(NewComponentItemSchema).min(1, '至少添加一个配件'),
+  /** 返单带出：来源订单当前版文件以引用行带入（不复制字节） */
+  carryFromOrderId: z.string().uuid().optional().nullable(),
+  carryFileIds: z.array(z.string().uuid()).max(100).optional(),
 })
 
 export type NewOrderInput = z.input<typeof NewOrderSchema>
@@ -376,10 +380,23 @@ export async function createOrder(input: NewOrderInput): Promise<CreateOrderResu
         )
       }
 
+      // 返单文件引用与建单同事务：带入失败整单回滚，不留半成品
+      if (data.carryFileIds && data.carryFileIds.length > 0) {
+        await attachCarryReferencesInTx(client, {
+          newOrderId: ins.rows[0].id,
+          sourceOrderId: data.carryFromOrderId ?? null,
+          fileIds: data.carryFileIds,
+          actorId: user.id,
+        })
+      }
+
       return ins.rows[0]
     })
     return { ok: true, orderId: result.id, orderCode: result.code }
   } catch (e) {
+    if (e instanceof OrderFileError) {
+      return { ok: false, errors: [{ path: ['carryFileIds'], message: e.message }] }
+    }
     return { ok: false, errors: [redactActionError('createOrder', e)] }
   }
 }

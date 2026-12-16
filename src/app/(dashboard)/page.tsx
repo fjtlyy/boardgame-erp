@@ -18,6 +18,8 @@ import { Separator } from '@/components/ui/separator'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { orderStatusBadgeVariant } from '@/lib/order-status-workflow'
 import { loadArApAlerts, type ArApAlerts } from '@/server/ar-ap'
+import { ORDER_FILE_CATEGORY_LABELS } from '@/lib/order-files'
+import { listMissingFileOrders, type MissingFileOrder } from '@/server/order-files'
 import {
   getDashboardData,
   updateDeliveryReminderSettings,
@@ -51,6 +53,13 @@ export default async function HomePage(props: {
     } catch {
       financeAlerts = null
     }
+  }
+  // 缺必备文件提醒（0032 未迁移时降级不显示）
+  let missingFileOrders: MissingFileOrder[] = []
+  try {
+    missingFileOrders = await listMissingFileOrders(8)
+  } catch {
+    missingFileOrders = []
   }
   const { board } = data
   const { settings, counts } = board
@@ -181,6 +190,24 @@ export default async function HomePage(props: {
             ))}
           </BoardCard>
         </div>
+
+        {missingFileOrders.length > 0 && (
+          <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
+            <span className="font-medium">缺必备文件：</span>{' '}
+            {missingFileOrders.map((o, i) => (
+              <span key={o.orderId}>
+                {i > 0 ? '；' : ''}
+                <Link href={`/orders/${o.orderId}`} className="underline hover:no-underline">
+                  {o.orderCode} {o.title}
+                </Link>
+                （缺{o.missing.map((c) => ORDER_FILE_CATEGORY_LABELS[c]).join('、')}）
+              </span>
+            ))}{' '}
+            <Link href="/order-files" className="underline hover:no-underline">
+              去文件库 →
+            </Link>
+          </div>
+        )}
 
         {financeAlerts &&
           (financeAlerts.overdueReceivableCount > 0 ||

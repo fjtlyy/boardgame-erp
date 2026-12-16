@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { DraftProduct } from '@/components/forms/ProductDialog'
 import { listCustomers } from '@/server/customers'
 import { getOrder } from '@/server/orders'
+import { listCarryCandidates } from '@/server/order-files'
 
 import { NewOrderForm, type NewOrderInitial } from './NewOrderForm'
 
@@ -48,6 +49,8 @@ export default async function NewOrderPage(props: {
         currency: order.currency,
         products: [...groups.values()],
         sourceOrderCode: order.code,
+        carryFromOrderId: order.id,
+        carryCandidates: await listCarryCandidates(order.id),
       }
     }
   }

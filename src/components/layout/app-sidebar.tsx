@@ -8,6 +8,7 @@ import {
   ClipboardList,
   Factory,
   FileText,
+  FolderOpen,
   LayoutDashboard,
   LogOut,
   Package,
@@ -35,6 +36,7 @@ const mainNav = [
   { href: '/paper-orders', label: '订纸工单', icon: FileText, match: (p: string) => p.startsWith('/paper-orders') },
   { href: '/customers', label: '客户', icon: Users, match: (p: string) => p.startsWith('/customers') },
   { href: '/suppliers', label: '供应商', icon: Factory, match: (p: string) => p.startsWith('/suppliers') },
+  { href: '/order-files', label: '订单文件', icon: FolderOpen, match: (p: string) => p.startsWith('/order-files') },
   { href: '/incoming-invoices', label: '进项发票', icon: Receipt, match: (p: string) => p.startsWith('/incoming-invoices') },
   // 报价与利润仅管理员可见（成本/利润敏感，单独收紧）
   { href: '/quotes', label: '报价与利润', icon: TrendingUp, adminOnly: true, match: (p: string) => p.startsWith('/quotes') },

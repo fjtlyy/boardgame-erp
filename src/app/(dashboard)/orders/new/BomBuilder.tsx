@@ -19,6 +19,7 @@ import {
   stripSkuFromPreset,
 } from '@/lib/accessory-last-values-key'
 import { generateClientId } from '@/lib/client-id'
+import type { HistoryProductCard } from '@/lib/smart-order-entry'
 
 const ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   Layers,
@@ -32,11 +33,13 @@ export function BomBuilder({
   products,
   onChange,
   customerId,
+  onAutoloadSource,
 }: {
   products: DraftProduct[]
   onChange: (products: DraftProduct[]) => void
   /** 模板/最近值按客户维度匹配，避免串客户 */
   customerId?: string | null
+  onAutoloadSource?: (card: HistoryProductCard) => void
 }) {
   const [editing, setEditing] = useState<DraftProduct | null>(null)
   const [creating, setCreating] = useState(false)
@@ -156,10 +159,10 @@ export function BomBuilder({
       </CardContent>
 
       {creating && (
-        <ProductDialog customerId={customerId} onClose={() => setCreating(false)} onSave={saveProduct} />
+        <ProductDialog customerId={customerId} onClose={() => setCreating(false)} onSave={saveProduct} onAutoloadSource={onAutoloadSource} />
       )}
       {editing && (
-        <ProductDialog initial={editing} customerId={customerId} onClose={() => setEditing(null)} onSave={saveProduct} />
+        <ProductDialog initial={editing} customerId={customerId} onClose={() => setEditing(null)} onSave={saveProduct} onAutoloadSource={onAutoloadSource} />
       )}
 
       {/* 散件快捷入口 */}

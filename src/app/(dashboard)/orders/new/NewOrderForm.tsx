@@ -15,7 +15,13 @@ import { invalidateDictionary } from '@/components/forms/useDictionary'
 import { collectDictKeys } from '@/config/accessoryConfig'
 import { generateClientId } from '@/lib/client-id'
 import type { HistoryProductCard, SmartParseResult } from '@/lib/smart-order-entry'
+import {
+  ORDER_FILE_CATEGORY_LABELS,
+  formatFileSize,
+  type OrderFileCategory,
+} from '@/lib/order-files'
 import type { Customer } from '@/server/customers'
+import type { CarryCandidate } from '@/server/order-files'
 import { createOrder } from '@/server/orders'
 
 import { BomBuilder, type DraftProduct } from './BomBuilder'
@@ -28,6 +34,9 @@ export type NewOrderInitial = {
   products?: DraftProduct[]
   /** 复制来源订单号，展示溯源提示 */
   sourceOrderCode?: string
+  /** 返单带出文件引用：来源订单与当前版文件候选（默认全选，可取消） */
+  carryFromOrderId?: string
+  carryCandidates?: CarryCandidate[]
 }
 
 export function NewOrderForm({
@@ -53,6 +62,16 @@ export function NewOrderForm({
     initial?.sourceOrderCode
       ? [`已复制订单 ${initial.sourceOrderCode} 的客户、商品与规格；PO 号、交期、金额已清空，请重新填写并确认套数。`]
       : [],
+  )
+
+  const [carryFromOrderId, setCarryFromOrderId] = useState<string | null>(
+    initial?.carryFromOrderId ?? null,
+  )
+  const [carryCandidates, setCarryCandidates] = useState<CarryCandidate[]>(
+    initial?.carryCandidates ?? [],
+  )
+  const [carrySelected, setCarrySelected] = useState<Set<string>>(
+    () => new Set((initial?.carryCandidates ?? []).map((c) => c.id)),
   )
 
   const totalComponents = products.reduce((n, p) => n + p.components.length, 0)
@@ -87,7 +106,30 @@ export function NewOrderForm({
       ...a,
     ])
     toast.success(`已带入历史商品（来自 ${card.orderCode}），请确认套数与金额`)
+    loadCarryCandidates(card.orderId, card.orderCode)
     return draft.draftId
+  }
+
+  // 返单文件提示：拉来源订单当前版文件，默认全选引用带入，可取消勾选
+  function loadCarryCandidates(orderId: string, orderCode: string) {
+    void fetch(`/api/orders/${orderId}/files?current=1`)
+      .then((r) => r.json())
+      .then((j: { ok?: boolean; files?: Array<Record<string, unknown>> }) => {
+        if (!j?.ok || !j.files?.length) return
+        const candidates: CarryCandidate[] = j.files.map((f) => ({
+          id: String(f.id),
+          category: f.category as OrderFileCategory,
+          fileName: String(f.fileName),
+          version: Number(f.version),
+          productName: (f.productName as string | null) ?? null,
+          sizeBytes: Number(f.sizeBytes),
+          sourceOrderCode: orderCode,
+        }))
+        setCarryFromOrderId(orderId)
+        setCarryCandidates(candidates)
+        setCarrySelected(new Set(candidates.map((c) => c.id)))
+      })
+      .catch(() => undefined)
   }
 
   function applyParsed(result: SmartParseResult) {
@@ -150,6 +192,8 @@ export function NewOrderForm({
         expectedShipDate: expectedShipDate || null,
         notes: notes.trim() || null,
         components: flat,
+        carryFromOrderId: carrySelected.size > 0 ? carryFromOrderId : null,
+        carryFileIds: [...carrySelected],
       })
       if (!r.ok) {
         toast.error(`订单创建失败 (${r.errors.length})`, {
@@ -181,6 +225,40 @@ export function NewOrderForm({
             <li key={i}>⚠ {a}</li>
           ))}
         </ul>
+      )}
+      {carryCandidates.length > 0 && (
+        <div className="rounded-md border px-3 py-2 text-sm space-y-2">
+          <p className="font-medium">
+            来源订单当前版文件（{carryCandidates.length}）：勾选的将以引用带入新订单
+            （不复制文件，标注来源；上传新版后独立版本链，避免返单用错图稿）
+          </p>
+          <ul className="space-y-1">
+            {carryCandidates.map((c) => (
+              <li key={c.id}>
+                <label className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={carrySelected.has(c.id)}
+                    onChange={(e) =>
+                      setCarrySelected((prev) => {
+                        const next = new Set(prev)
+                        if (e.target.checked) next.add(c.id)
+                        else next.delete(c.id)
+                        return next
+                      })
+                    }
+                  />
+                  <span>{c.fileName}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {ORDER_FILE_CATEGORY_LABELS[c.category]} · v{c.version} ·{' '}
+                    {formatFileSize(c.sizeBytes)} · 来自 {c.sourceOrderCode}
+                    {c.productName ? ` · 商品 ${c.productName}` : ''}
+                  </span>
+                </label>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       <Card>
         <CardHeader>
@@ -266,7 +344,12 @@ export function NewOrderForm({
         </CardContent>
       </Card>
 
-      <BomBuilder products={products} onChange={setProducts} customerId={customerId || null} />
+      <BomBuilder
+        products={products}
+        onChange={setProducts}
+        customerId={customerId || null}
+        onAutoloadSource={(card) => loadCarryCandidates(card.orderId, card.orderCode)}
+      />
 
       <div className="flex items-center justify-end gap-2 sticky bottom-0 bg-background/80 backdrop-blur py-3 border-t -mx-6 px-6">
         <Button variant="ghost" onClick={() => router.push('/orders')}>取消</Button>

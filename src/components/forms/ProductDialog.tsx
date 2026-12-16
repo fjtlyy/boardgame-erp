@@ -84,12 +84,15 @@ export function ProductDialog({
   customerId,
   onClose,
   onSave,
+  onAutoloadSource,
 }: {
   initial?: DraftProduct
   /** 模板/最近值按客户维度匹配，避免串客户 */
   customerId?: string | null
   onClose: () => void
   onSave: (product: DraftProduct) => void
+  /** 游戏名自动加载命中历史订单时回调（返单文件引用带入提示用） */
+  onAutoloadSource?: (card: HistoryProductCard) => void
 }) {
   const isEdit = !!initial
   const [name, setName] = useState(initial?.name ?? '')
@@ -161,6 +164,7 @@ export function ProductDialog({
     loadedSnapshotRef.current = snapshotOf(draft.sets, next)
     setLoadedSource({ key, card })
     setPendingConfirm(null)
+    onAutoloadSource?.(card)
   }
 
   function undoAutoload() {

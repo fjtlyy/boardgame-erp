@@ -18,10 +18,18 @@ import {
   orderStatusBadgeVariant,
   type OrderStatus,
 } from '@/lib/order-status-workflow'
+import { getCurrentUser } from '@/server/auth'
 import { getOrder } from '@/server/orders'
+import {
+  getOrderFileSettings,
+  listOrderFiles,
+  missingForOrder,
+  type OrderFileRow,
+} from '@/server/order-files'
 import { listSuppliers } from '@/server/suppliers'
 
 import { OrderActions, type ComponentRef } from './OrderActions'
+import { OrderFilesPanel } from './OrderFilesPanel'
 import { OrderStatusPanel } from './OrderStatusPanel'
 import { ShipmentInvoiceActions } from './ShipmentInvoiceActions'
 import { SubContractRowActions } from './SubContractRowActions'
@@ -30,8 +38,19 @@ export const dynamic = 'force-dynamic'
 
 export default async function OrderDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
-  const [order, suppliers] = await Promise.all([getOrder(id), listSuppliers()])
+  const [order, suppliers, user] = await Promise.all([getOrder(id), listSuppliers(), getCurrentUser()])
   if (!order) notFound()
+
+  // 订单文件（0032 未迁移时降级为空列表 + 提示，不拖垮订单页）
+  let orderFiles: OrderFileRow[] = []
+  let filesMigrated = true
+  try {
+    orderFiles = await listOrderFiles(id)
+  } catch {
+    filesMigrated = false
+  }
+  const fileSettings = await getOrderFileSettings()
+  const missingFiles = filesMigrated ? await missingForOrder(id, order.status) : []
 
   const componentRefs: Record<string, ComponentRef> = {}
   for (const it of order.components.items) {
@@ -433,6 +452,22 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           </CardContent>
         </Card>
       </div>
+
+      <OrderFilesPanel
+        orderId={order.id}
+        initialFiles={orderFiles}
+        isAdmin={user?.role === 'admin'}
+        missing={missingFiles}
+        requiredCategories={fileSettings.requiredCategories}
+        settingsPersisted={fileSettings.persisted && filesMigrated}
+        scopeOptions={order.components.items.map((it) => ({
+          productName: it.productName ?? null,
+          componentId: it.id,
+          label:
+            it.alias ??
+            (typeof it.values?.alias === 'string' ? (it.values.alias as string) : it.type),
+        }))}
+      />
     </main>
   )
 }

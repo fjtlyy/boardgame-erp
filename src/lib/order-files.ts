@@ -1,0 +1,249 @@
+/**
+ * 订单文件管理纯逻辑：类别、类型白名单、大小上限、版本规划、缺文件判定。
+ * 服务端与界面共用；服务端保存时必须复核，不信任客户端校验结果。
+ */
+
+export const ORDER_FILE_CATEGORIES = [
+  'die',
+  'artwork',
+  'sample_photo',
+  'customer_confirm',
+  'contract',
+  'other',
+] as const
+
+export type OrderFileCategory = (typeof ORDER_FILE_CATEGORIES)[number]
+
+export const ORDER_FILE_CATEGORY_LABELS: Record<OrderFileCategory, string> = {
+  die: '刀模',
+  artwork: '图稿',
+  sample_photo: '打样照片',
+  customer_confirm: '客户确认',
+  contract: '合同',
+  other: '其他',
+}
+
+export function isOrderFileCategory(value: unknown): value is OrderFileCategory {
+  return typeof value === 'string' && (ORDER_FILE_CATEGORIES as readonly string[]).includes(value)
+}
+
+/** 单文件上限 50MB：图稿（AI/PSD）体积大；存 bytea，超限明确报错不截断。 */
+export const ORDER_FILE_MAX_BYTES = 50 * 1024 * 1024
+
+/** 一次上传文件数上限，防误拖整个文件夹把请求打爆。 */
+export const ORDER_FILE_MAX_BATCH = 20
+
+/**
+ * 扩展名白名单 → 允许的 MIME。
+ * 设计软件文件浏览器常报空或 application/octet-stream，故通用 MIME 放行；
+ * 明确报了别的类型（如 .pdf 报 image/png）视为可疑拒绝。
+ */
+const EXTENSION_MIMES: Record<string, readonly string[]> = {
+  pdf: ['application/pdf'],
+  ai: ['application/pdf', 'application/illustrator', 'application/postscript'],
+  eps: ['application/postscript', 'image/x-eps'],
+  psd: ['image/vnd.adobe.photoshop', 'application/octet-stream'],
+  indd: ['application/x-indesign', 'application/octet-stream'],
+  cdr: ['application/coreldraw', 'application/octet-stream'],
+  png: ['image/png'],
+  jpg: ['image/jpeg'],
+  jpeg: ['image/jpeg'],
+  gif: ['image/gif'],
+  webp: ['image/webp'],
+  svg: ['image/svg+xml'],
+  tif: ['image/tiff'],
+  tiff: ['image/tiff'],
+  bmp: ['image/bmp'],
+  zip: ['application/zip', 'application/x-zip-compressed'],
+  rar: ['application/vnd.rar', 'application/x-rar-compressed'],
+  '7z': ['application/x-7z-compressed'],
+  doc: ['application/msword'],
+  docx: ['application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+  xls: ['application/vnd.ms-excel'],
+  xlsx: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+  txt: ['text/plain'],
+  csv: ['text/csv', 'text/plain'],
+}
+
+const GENERIC_MIMES = new Set(['', 'application/octet-stream', 'binary/octet-stream'])
+
+export const ORDER_FILE_ACCEPT = Object.keys(EXTENSION_MIMES)
+  .map((ext) => `.${ext}`)
+  .join(',')
+
+export function fileExtension(fileName: string): string {
+  const base = fileName.trim().toLowerCase()
+  const dot = base.lastIndexOf('.')
+  if (dot <= 0 || dot === base.length - 1) return ''
+  return base.slice(dot + 1)
+}
+
+/** 规范化文件名：去路径、控制字符与首尾空白，保留原名展示。 */
+export function sanitizeFileName(fileName: string): string {
+  const base = fileName.split(/[\\/]/).pop() ?? ''
+  return base.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 255)
+}
+
+/** 版本链匹配键：同名（大小写/空白归一）视为同一文件的后续版本。 */
+export function normalizeFileNameKey(fileName: string): string {
+  return sanitizeFileName(fileName).toLowerCase().replace(/\s+/g, ' ')
+}
+
+export type OrderFileValidation =
+  | { ok: true; extension: string; mimeType: string }
+  | { ok: false; error: string }
+
+export function validateOrderFileMeta(input: {
+  fileName: string
+  mimeType: string
+  sizeBytes: number
+}): OrderFileValidation {
+  const name = sanitizeFileName(input.fileName)
+  if (!name) return { ok: false, error: '文件名为空' }
+  if (!Number.isFinite(input.sizeBytes) || input.sizeBytes <= 0) {
+    return { ok: false, error: `文件「${name}」为空文件` }
+  }
+  if (input.sizeBytes > ORDER_FILE_MAX_BYTES) {
+    return {
+      ok: false,
+      error: `文件「${name}」${formatFileSize(input.sizeBytes)}，超过单文件上限 ${formatFileSize(ORDER_FILE_MAX_BYTES)}；请压缩或拆分后再传`,
+    }
+  }
+  const extension = fileExtension(name)
+  const allowed = EXTENSION_MIMES[extension]
+  if (!allowed) {
+    return {
+      ok: false,
+      error: `文件「${name}」类型 .${extension || '(无扩展名)'} 不在白名单（PDF/AI/EPS/PSD/图片/ZIP/Office 文档等）`,
+    }
+  }
+  const mime = (input.mimeType ?? '').trim().toLowerCase().split(';')[0].trim()
+  if (!GENERIC_MIMES.has(mime) && !allowed.includes(mime)) {
+    return {
+      ok: false,
+      error: `文件「${name}」扩展名 .${extension} 与类型 ${mime} 不一致，已拒绝`,
+    }
+  }
+  return { ok: true, extension, mimeType: GENERIC_MIMES.has(mime) ? allowed[0] : mime }
+}
+
+/**
+ * 魔数校验：常见格式核对文件头，防改扩展名混入可执行/脚本内容。
+ * 无固定魔数的格式（txt/csv/svg/eps 文本头等）只做弱校验或放行。
+ */
+export function validateFileSignature(extension: string, head: Uint8Array): boolean {
+  const startsWith = (bytes: number[], offset = 0) =>
+    bytes.every((b, i) => head[offset + i] === b)
+  const ascii = (s: string, offset = 0) =>
+    startsWith([...s].map((c) => c.charCodeAt(0)), offset)
+  switch (extension) {
+    case 'pdf':
+    case 'ai': // AI 现代格式即 PDF 容器
+      return ascii('%PDF-')
+    case 'png':
+      return startsWith([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    case 'jpg':
+    case 'jpeg':
+      return startsWith([0xff, 0xd8, 0xff])
+    case 'gif':
+      return ascii('GIF8')
+    case 'webp':
+      return ascii('RIFF') && ascii('WEBP', 8)
+    case 'bmp':
+      return ascii('BM')
+    case 'tif':
+    case 'tiff':
+      return startsWith([0x49, 0x49, 0x2a, 0x00]) || startsWith([0x4d, 0x4d, 0x00, 0x2a])
+    case 'psd':
+      return ascii('8BPS')
+    case 'zip':
+    case 'docx':
+    case 'xlsx':
+      return startsWith([0x50, 0x4b, 0x03, 0x04]) || startsWith([0x50, 0x4b, 0x05, 0x06])
+    case 'rar':
+      return ascii('Rar!')
+    case '7z':
+      return startsWith([0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c])
+    case 'doc':
+    case 'xls':
+      return startsWith([0xd0, 0xcf, 0x11, 0xe0])
+    case 'eps':
+      return ascii('%!PS')
+    case 'svg': {
+      const text = new TextDecoder().decode(head.slice(0, 512)).trimStart().toLowerCase()
+      return text.startsWith('<svg') || text.startsWith('<?xml')
+    }
+    default:
+      return true
+  }
+}
+
+export function isPreviewableImage(mimeType: string): boolean {
+  return ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml', 'image/bmp'].includes(
+    mimeType,
+  )
+}
+
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '-'
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(2)} MB`
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`
+}
+
+export type ExistingVersionInfo = {
+  version: number
+  sha256: string
+  isCurrent: boolean
+}
+
+export type NextVersionPlan =
+  | { action: 'new_group'; version: 1 }
+  | { action: 'new_version'; version: number }
+  | { action: 'duplicate'; version: number }
+
+/**
+ * 版本规划：同组已有版本时新上传递增；与当前版哈希完全相同视为重复上传，
+ * 不产生新版本（避免同一文件反复传刷版本链）。
+ */
+export function planNextVersion(
+  existing: readonly ExistingVersionInfo[],
+  sha256: string,
+): NextVersionPlan {
+  if (existing.length === 0) return { action: 'new_group', version: 1 }
+  const current = existing.find((v) => v.isCurrent)
+  if (current && current.sha256 === sha256) {
+    return { action: 'duplicate', version: current.version }
+  }
+  return { action: 'new_version', version: Math.max(...existing.map((v) => v.version)) + 1 }
+}
+
+/** 删除当前版后应提升的版本：剩余最高版；无剩余返回 null。 */
+export function promotionAfterDelete(
+  remaining: readonly ExistingVersionInfo[],
+): number | null {
+  if (remaining.length === 0) return null
+  if (remaining.some((v) => v.isCurrent)) return null
+  return Math.max(...remaining.map((v) => v.version))
+}
+
+/** 已确认订单缺哪些必备类别（按当前版文件类别判定）。 */
+export function missingRequiredCategories(
+  presentCategories: readonly string[],
+  required: readonly OrderFileCategory[],
+): OrderFileCategory[] {
+  const present = new Set(presentCategories)
+  return required.filter((c) => !present.has(c))
+}
+
+/** 订单状态是否需要必备文件提醒：已确认起、未终止。 */
+export function orderNeedsFiles(status: string): boolean {
+  return !['draft', 'cancelled', 'closed', 'order_archived'].includes(status)
+}
+
+export function parseRequiredCategories(value: unknown): OrderFileCategory[] {
+  if (!Array.isArray(value)) return ['artwork', 'die']
+  const out = value.filter(isOrderFileCategory)
+  return [...new Set(out)]
+}

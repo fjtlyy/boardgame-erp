@@ -1,0 +1,185 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { describe, expect, it } from 'vitest'
+
+import {
+  ORDER_FILE_MAX_BYTES,
+  formatFileSize,
+  missingRequiredCategories,
+  normalizeFileNameKey,
+  orderNeedsFiles,
+  parseRequiredCategories,
+  planNextVersion,
+  promotionAfterDelete,
+  sanitizeFileName,
+  validateFileSignature,
+  validateOrderFileMeta,
+} from '@/lib/order-files'
+
+describe('文件类型与大小校验', () => {
+  it('白名单设计文件通过，通用 MIME 放行', () => {
+    expect(
+      validateOrderFileMeta({ fileName: '刀模.ai', mimeType: '', sizeBytes: 1024 }).ok,
+    ).toBe(true)
+    expect(
+      validateOrderFileMeta({
+        fileName: 'artwork.psd',
+        mimeType: 'application/octet-stream',
+        sizeBytes: 2048,
+      }).ok,
+    ).toBe(true)
+    expect(
+      validateOrderFileMeta({ fileName: 'photo.JPG', mimeType: 'image/jpeg', sizeBytes: 10 }).ok,
+    ).toBe(true)
+  })
+
+  it('非白名单、空文件、超 50MB、扩展名与 MIME 不一致拒绝', () => {
+    expect(
+      validateOrderFileMeta({ fileName: 'run.exe', mimeType: '', sizeBytes: 10 }).ok,
+    ).toBe(false)
+    expect(
+      validateOrderFileMeta({ fileName: 'a.pdf', mimeType: 'application/pdf', sizeBytes: 0 }).ok,
+    ).toBe(false)
+    const big = validateOrderFileMeta({
+      fileName: 'big.psd',
+      mimeType: '',
+      sizeBytes: ORDER_FILE_MAX_BYTES + 1,
+    })
+    expect(big.ok).toBe(false)
+    if (!big.ok) expect(big.error).toContain('超过单文件上限')
+    expect(
+      validateOrderFileMeta({ fileName: 'a.pdf', mimeType: 'image/png', sizeBytes: 10 }).ok,
+    ).toBe(false)
+  })
+
+  it('魔数校验防改扩展名', () => {
+    const pdf = new TextEncoder().encode('%PDF-1.7 rest')
+    expect(validateFileSignature('pdf', pdf)).toBe(true)
+    expect(validateFileSignature('png', pdf)).toBe(false)
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0])
+    expect(validateFileSignature('png', png)).toBe(true)
+    expect(validateFileSignature('psd', new TextEncoder().encode('8BPSxxxx'))).toBe(true)
+    expect(validateFileSignature('zip', new Uint8Array([0x50, 0x4b, 0x03, 0x04]))).toBe(true)
+    expect(validateFileSignature('svg', new TextEncoder().encode('<svg xmlns="x">'))).toBe(true)
+    expect(validateFileSignature('svg', new TextEncoder().encode('<html>'))).toBe(false)
+  })
+
+  it('文件名规范化与版本链键', () => {
+    expect(sanitizeFileName('C:\\tmp\\刀模 v2.ai')).toBe('刀模 v2.ai')
+    expect(normalizeFileNameKey('  Artwork  Final.PDF ')).toBe('artwork final.pdf')
+    expect(formatFileSize(1536)).toBe('1.5 KB')
+  })
+})
+
+describe('版本规划与回滚提升', () => {
+  it('新文件建组 v1，同名新内容递增', () => {
+    expect(planNextVersion([], 'a'.repeat(64))).toEqual({ action: 'new_group', version: 1 })
+    expect(
+      planNextVersion([{ version: 1, sha256: 'a'.repeat(64), isCurrent: true }], 'b'.repeat(64)),
+    ).toEqual({ action: 'new_version', version: 2 })
+    expect(
+      planNextVersion(
+        [
+          { version: 1, sha256: 'a'.repeat(64), isCurrent: false },
+          { version: 3, sha256: 'b'.repeat(64), isCurrent: true },
+        ],
+        'c'.repeat(64),
+      ),
+    ).toEqual({ action: 'new_version', version: 4 })
+  })
+
+  it('与当前版内容相同不刷版本', () => {
+    expect(
+      planNextVersion([{ version: 2, sha256: 'a'.repeat(64), isCurrent: true }], 'a'.repeat(64)),
+    ).toEqual({ action: 'duplicate', version: 2 })
+    // 与旧版相同但与当前版不同 → 仍是新版本（内容回退也留痕）
+    expect(
+      planNextVersion(
+        [
+          { version: 1, sha256: 'a'.repeat(64), isCurrent: false },
+          { version: 2, sha256: 'b'.repeat(64), isCurrent: true },
+        ],
+        'a'.repeat(64),
+      ),
+    ).toEqual({ action: 'new_version', version: 3 })
+  })
+
+  it('删除当前版后提升剩余最高版', () => {
+    expect(
+      promotionAfterDelete([
+        { version: 1, sha256: '', isCurrent: false },
+        { version: 2, sha256: '', isCurrent: false },
+      ]),
+    ).toBe(2)
+    expect(promotionAfterDelete([])).toBeNull()
+    expect(promotionAfterDelete([{ version: 1, sha256: '', isCurrent: true }])).toBeNull()
+  })
+})
+
+describe('缺文件提醒', () => {
+  it('必备类别缺失判定', () => {
+    expect(missingRequiredCategories(['artwork'], ['artwork', 'die'])).toEqual(['die'])
+    expect(missingRequiredCategories(['die', 'artwork', 'contract'], ['artwork', 'die'])).toEqual([])
+    expect(missingRequiredCategories([], [])).toEqual([])
+  })
+
+  it('草稿/终止订单不提醒，已确认起提醒', () => {
+    expect(orderNeedsFiles('draft')).toBe(false)
+    expect(orderNeedsFiles('cancelled')).toBe(false)
+    expect(orderNeedsFiles('order_archived')).toBe(false)
+    expect(orderNeedsFiles('confirmed')).toBe(true)
+    expect(orderNeedsFiles('in_production')).toBe(true)
+  })
+
+  it('设置解析过滤非法值', () => {
+    expect(parseRequiredCategories(['artwork', 'bogus', 'artwork'])).toEqual(['artwork'])
+    expect(parseRequiredCategories(null)).toEqual(['artwork', 'die'])
+  })
+})
+
+describe('迁移与权限静态核查', () => {
+  const root = join(__dirname, '..')
+  const migration = readFileSync(join(root, 'db/migrations/0032_order_files.sql'), 'utf8')
+  const server = readFileSync(join(root, 'src/server/order-files.ts'), 'utf8')
+
+  it('迁移含版本唯一、单当前版、引用约束与审计表', () => {
+    expect(migration).toContain('uq_order_files_group_version')
+    expect(migration).toContain('uq_order_files_group_current')
+    expect(migration).toContain('order_files_content_or_reference_check')
+    expect(migration).toContain('erp.order_file_audit')
+    expect(migration).toContain('erp.order_file_settings')
+    expect(migration).toContain('ON CONFLICT (id) DO NOTHING')
+  })
+
+  it('上传登录可用，删除/恢复/回滚/设置仅管理员', () => {
+    const upload = readFileSync(join(root, 'src/app/api/orders/[id]/files/route.ts'), 'utf8')
+    expect(upload).toContain('getCurrentUser')
+    expect(upload).not.toContain('getAdminUser')
+    const mutate = readFileSync(join(root, 'src/app/api/order-files/[id]/route.ts'), 'utf8')
+    expect(mutate).toContain('getAdminUser')
+    const settings = readFileSync(join(root, 'src/app/api/order-files/settings/route.ts'), 'utf8')
+    expect(settings).toContain('getAdminUser')
+    const download = readFileSync(
+      join(root, 'src/app/api/order-files/[id]/download/route.ts'),
+      'utf8',
+    )
+    expect(download).toContain('getCurrentUser')
+    expect(download).toContain("'Content-Security-Policy': 'sandbox'")
+    expect(download).toContain('nosniff')
+  })
+
+  it('返单引用不复制字节且独立版本组', () => {
+    expect(server).toContain('attachCarryReferencesInTx')
+    expect(server).toContain('NULL,$12,$13')
+    expect(server).toContain('randomUUID()')
+    const orders = readFileSync(join(root, 'src/server/orders.ts'), 'utf8')
+    expect(orders).toContain('carryFileIds')
+    expect(orders).toContain('attachCarryReferencesInTx(client')
+  })
+
+  it('搜索转义 ILIKE 通配符', () => {
+    expect(server).toContain('containsLikePattern')
+    expect(server).toContain("ESCAPE '\\\\'")
+  })
+})
