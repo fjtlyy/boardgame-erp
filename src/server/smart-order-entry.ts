@@ -254,9 +254,9 @@ function llmConfigFromEnv(): LlmConfig | null {
 }
 
 const LLM_SYSTEM_PROMPT = `你是桌游/卡牌印刷 ERP 的订单信息抽取助手。从用户文本（一句话、合同或邮件片段）中抽取订单字段，只输出 JSON，不要解释。
-结构：{"customerName":string|null,"title":string|null,"poNumber":string|null,"currency":string|null,"totalAmount":number|null,"expectedShipDate":"YYYY-MM-DD"|null,"products":[{"name":string,"sets":number|null,"card":{"quantity":number|null,"sizeMm":string|null,"paperType":string|null,"paperWeight":number|null,"colorMode":"4c-4c"|"4c-1c"|"4c-0c"|"1c-1c"|null,"finish":string|null,"roundedCorner":boolean|null},"box":{"boxType":string|null,"outerSizeMm":string|null,"finish":string|null,"outerPaper":string|null,"remark":string|null},"manual":{"quantity":number|null,"sizeMm":string|null,"colorMode":string|null,"finish":string|null,"fold":string|null,"remark":string|null}}]}
+结构：{"customerName":string|null,"title":string|null,"poNumber":string|null,"currency":string|null,"totalAmount":number|null,"expectedShipDate":"YYYY-MM-DD"|null,"products":[{"name":string,"sets":number|null,"card":{"quantity":number|null,"sizeMm":string|null,"paperType":string|null,"paperWeight":number|null,"colorMode":"4c-4c"|"4c-1c"|"4c-0c"|"1c-1c"|null,"finish":string|null,"roundedCorner":boolean|null},"box":{"boxType":string|null,"outerSizeMm":string|null,"finish":string|null,"outerPaper":string|null,"paperWeight":number|null,"remark":string|null},"manual":{"quantity":number|null,"sizeMm":string|null,"paperType":string|null,"paperWeight":number|null,"colorMode":string|null,"finish":string|null,"fold":string|null,"remark":string|null}}]}
 多商品示例：原文说两个产品各1000套、共享盒子与卡牌尺寸、卡牌张数不同、都有说明书时，products 必须输出两个元素，共享规格复制到每个商品，差异张数分别填写，说明书填 manual，不要合并成一个商品。
-规则：只抽取原文明确出现的信息，原文没有的一律填 null，绝不猜测金额、数量、日期；客户名可能已被替换为「客户A」等代号，原样返回代号即可。`
+商品 name 只填名称本身，不要带「游戏名称：」「分别叫」等标签或标点。盒子/卡牌/说明书规格按各自段落归属，不要把盒子尺寸填给卡牌。规则：只抽取原文明确出现的信息，原文没有的一律填 null，绝不猜测金额、数量、日期；客户名可能已被替换为「客户A」等代号，原样返回代号即可。`
 
 async function callLlm(cfg: LlmConfig, desensitizedText: string): Promise<unknown> {
   const res = await fetch(`${cfg.baseUrl}/chat/completions`, {

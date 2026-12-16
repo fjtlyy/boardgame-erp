@@ -268,7 +268,7 @@ describe('多商品一句话建单回归（合成客户/商品名）', () => {
     for (const p of fields.products) {
       expect(p.box.boxType).toBe('白卡两头插盒')
       expect(p.box.outerSizeMm).toBe('77x109x20')
-      expect(p.box.outerPaper).toBe('白卡')
+      expect(p.box.outerPaper).toBe('白卡纸')
       expect(p.box.finish).toBe('哑膜')
       expect(p.box.remark).toBe('CMYK印刷')
       expect(p.card.sizeMm).toBe('74 x 105')
@@ -382,5 +382,135 @@ describe('多商品一句话建单回归（合成客户/商品名）', () => {
       'SYNTH CONNECTION 25',
     ])
     expect(merged.warnings.join()).toContain('商品名在原文中找不到出处')
+  })
+})
+
+describe('第二轮实测回归：游戏名称标签/连续逗号句式/材质默认值（合成名）', () => {
+  const TEXT2 =
+    '给德国客人Synthetic Kunde,创建个订单,两个产品,游戏名称:SYNTH CONNECTION 30和SYNTH CONNECTION 25,各1000套两个产品盒子是300克白卡纸两头插盒,尺寸为77x109x20mm,CMYK印刷,表面处理哑膜,两个产品卡牌尺寸一样为:74x105mm,300克铜版纸,CMYK两面印刷,表面处理哑膜,SYNTH CONNECTION 30卡牌数量为30张,SYNTH CONNECTION 25卡牌数量为25张。两个产品都有一张说明书,尺寸为140x200MM,十字折,CMYK印刷。'
+  const customers = [{ id: 'cust-syn', code: 'SYN', name: 'Synthetic Kunde' }]
+
+  it('名称干净、尺寸分段、数量逐商品、材质全字段落位', () => {
+    const { fields, sources } = parseOrderTextByRules(TEXT2, { customers, now: NOW })
+    expect(fields.products.map((p) => p.name)).toEqual([
+      'SYNTH CONNECTION 30',
+      'SYNTH CONNECTION 25',
+    ])
+    expect(fields.title).not.toContain('游戏名称')
+    expect(fields.products.map((p) => p.sets)).toEqual([1000, 1000])
+    expect(fields.products.map((p) => p.card.quantity)).toEqual([30, 25])
+    for (const p of fields.products) {
+      expect(p.box).toMatchObject({
+        boxType: '两头插盒',
+        outerSizeMm: '77x109x20',
+        outerPaper: '300g白卡纸',
+        paperWeight: 300,
+        finish: '哑膜',
+        remark: 'CMYK印刷',
+      })
+      expect(p.card).toMatchObject({
+        sizeMm: '74 x 105',
+        paperType: '300g铜版纸',
+        paperWeight: 300,
+        colorMode: '4c-4c',
+        finish: '哑膜',
+      })
+      expect(p.manual).toMatchObject({
+        quantity: 1,
+        sizeMm: '140 x 200',
+        fold: '十字折',
+        colorMode: 'CMYK',
+      })
+    }
+    const { products, sources: out } = buildProductsDraft(fields, sources, null)
+    for (const [i, prod] of products.entries()) {
+      expect(prod.name).toBe(i === 0 ? 'SYNTH CONNECTION 30' : 'SYNTH CONNECTION 25')
+      expect(prod.components.find((c) => c.type === 'card')?.values).toMatchObject({
+        quantity: i === 0 ? 30 : 25,
+        sizeMm: '74 x 105',
+        paperType: '300g铜版纸',
+        paperWeight: 300,
+      })
+      expect(prod.components.find((c) => c.type === 'box')?.values).toMatchObject({
+        outerSizeMm: '77x109x20',
+        outerPaper: '300g白卡纸',
+        paperWeight: 300,
+      })
+      // 说明书未注明材质：默认 128 克铜版纸并标注来源
+      expect(prod.components.find((c) => c.type === 'custom')?.values).toMatchObject({
+        paperType: '128g铜版纸',
+        paperWeight: 128,
+      })
+      expect(out[`products[${i}].manual.paperType`]).toContain('默认值')
+    }
+  })
+
+  it('未注明材质克重时三项默认值齐全并标注，注明时不被默认覆盖', () => {
+    const plain = parseOrderTextByRules(
+      '给阿尔法游戏做1000套卡牌，卡牌尺寸63x88，盒子是白卡两头插盒，尺寸90x120x30，说明书一张100x140对折',
+      { customers: CUSTOMERS, now: NOW },
+    )
+    const draft = buildProductsDraft(plain.fields, plain.sources, null)
+    const comps = draft.products[0].components
+    expect(comps.find((c) => c.type === 'card')?.values).toMatchObject({
+      paperType: '300g铜版纸',
+      paperWeight: 300,
+    })
+    expect(comps.find((c) => c.type === 'box')?.values).toMatchObject({
+      outerPaper: '300g白卡纸',
+      paperWeight: 300,
+    })
+    expect(comps.find((c) => c.type === 'custom')?.values).toMatchObject({
+      paperType: '128g铜版纸',
+      paperWeight: 128,
+    })
+    expect(draft.sources['products[0].card.paperType']).toContain('默认值')
+    expect(draft.sources['products[0].box.outerPaper']).toContain('默认值')
+    expect(draft.sources['products[0].manual.paperType']).toContain('默认值')
+
+    const specified = parseOrderTextByRules(
+      '给阿尔法游戏做1000套卡牌，卡牌尺寸63x88，350克黑芯纸，盒子是250克白卡纸两头插盒，尺寸90x120x30，说明书一张100x140，157克铜版纸，对折',
+      { customers: CUSTOMERS, now: NOW },
+    )
+    const draft2 = buildProductsDraft(specified.fields, specified.sources, null)
+    const comps2 = draft2.products[0].components
+    expect(comps2.find((c) => c.type === 'card')?.values).toMatchObject({
+      paperType: '350g黑芯纸',
+      paperWeight: 350,
+    })
+    expect(comps2.find((c) => c.type === 'box')?.values).toMatchObject({
+      outerPaper: '250g白卡纸',
+      paperWeight: 250,
+    })
+    expect(comps2.find((c) => c.type === 'custom')?.values).toMatchObject({
+      paperType: '157g铜版纸',
+      paperWeight: 157,
+    })
+    expect(draft2.sources['products[0].manual.paperType']).toBeUndefined()
+  })
+
+  it('AI 路径名称标签清洗，串位尺寸与错位数量被段内校验丢弃', () => {
+    const base = parseOrderTextByRules(TEXT2, { customers, now: NOW })
+    const merged = mergeLlmOutput(
+      base,
+      {
+        products: [
+          {
+            name: '，游戏名称：SYNTH CONNECTION 30',
+            card: { quantity: 54, sizeMm: '77x109' },
+          },
+          { name: '游戏名称：SYNTH CONNECTION 25', card: { quantity: 30 } },
+        ],
+      },
+      TEXT2,
+      customers,
+    )
+    expect(merged.fields.products.map((p) => p.name)).toEqual([
+      'SYNTH CONNECTION 30',
+      'SYNTH CONNECTION 25',
+    ])
+    // 规则已明确的值不被 AI 错位值覆盖
+    expect(merged.fields.products.map((p) => p.card.quantity)).toEqual([30, 25])
+    expect(merged.fields.products.map((p) => p.card.sizeMm)).toEqual(['74 x 105', '74 x 105'])
   })
 })
