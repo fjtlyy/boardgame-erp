@@ -25,7 +25,13 @@ import {
   type OrderCandidateInput,
   type OrderMatchResult,
 } from '@/lib/incoming-invoice-match'
+import {
+  detectInvoiceImageKind,
+  validateInvoiceImageFile,
+  INVOICE_IMAGE_MIME,
+} from '@/lib/incoming-invoice-image'
 import { extractPdfTextLines } from '@/server/incoming-invoice-pdf'
+import { extractInvoiceFromImage } from '@/server/incoming-invoice-image'
 
 export const EXPENSE_CATEGORIES = [
   '办公用品',
@@ -55,9 +61,21 @@ export type ParseUploadResult = {
   matchedSupplier: MatchedSupplier | null
   /** 供应商参与订单的候选（已排序）与自动匹配结果；未匹配供应商时为空 */
   orderMatch: OrderMatchResult
-  duplicate: { id: string; invoiceNumber: string; deleted: boolean } | null
-  /** 原 PDF 的 sha256，保存时回传校验附件与解析数据一致 */
+  duplicate: {
+    id: string
+    invoiceNumber: string
+    deleted: boolean
+    /** number = 发票号码重复；hash = 同一附件文件重复上传 */
+    basis: 'number' | 'hash'
+  } | null
+  /** 原附件（PDF/图片）的 sha256，保存时回传校验附件与解析数据一致 */
   pdfSha256: string
+  /** 提取方式与逐字段来源：PDF 文字层规则解析 / 图片 AI 提取（逐字段标注） */
+  extraction?: {
+    engine: 'pdf_text' | 'ai_image'
+    model: string | null
+    fieldSources: Record<string, string>
+  }
   company: CompanyIdentity
   buyerCheck: BuyerTitleCheck
 }
@@ -100,6 +118,29 @@ function assertPdf(buffer: Uint8Array) {
   if (buffer.byteLength > MAX_PDF_BYTES) throw new Error('PDF 超过 10MB 上限')
   const head = Buffer.from(buffer.subarray(0, 5)).toString('latin1')
   if (head !== '%PDF-') throw new Error('只支持 PDF 文件')
+}
+
+/**
+ * 发票附件校验：电子发票 PDF 或 JPG/PNG/WebP 图片（魔数核对）。
+ * 返回附件 MIME 与是否图片；图片附件保存后一律 pending 待确认。
+ */
+function assertInvoiceAttachment(
+  buffer: Uint8Array,
+  fileName: string,
+  mimeType?: string | null,
+): { mimeType: string; isImage: boolean } {
+  if (buffer.byteLength === 0) throw new Error('文件为空')
+  if (buffer.byteLength > MAX_PDF_BYTES) throw new Error('发票附件超过 10MB 上限')
+  const head = Buffer.from(buffer.subarray(0, 5)).toString('latin1')
+  if (head === '%PDF-') return { mimeType: 'application/pdf', isImage: false }
+  const check = validateInvoiceImageFile({
+    fileName,
+    mimeType: mimeType ?? '',
+    sizeBytes: buffer.byteLength,
+    head: buffer.slice(0, 1024),
+  })
+  if (!check.ok) throw new Error(check.error)
+  return { mimeType: check.mimeType, isImage: true }
 }
 
 /** 销方匹配供应商：税号优先，名称精确匹配兜底（去空格/全半角括号差异）。 */
@@ -182,12 +223,42 @@ async function findOrderCandidates(supplierId: string): Promise<OrderCandidateIn
   }))
 }
 
-/** 上传解析（不落库）：提取文字层 → 解析 → 匹配供应商/自动匹配订单 → 查重。 */
-export async function parseUploadedInvoice(buffer: Uint8Array): Promise<ParseUploadResult> {
-  assertPdf(buffer)
-  const text = await extractPdfTextLines(buffer)
-  const parsed = parseIncomingInvoiceText(text)
+/** 发票号码或附件哈希任一命中即视为重复（防同一图片换号重录）。 */
+export async function findDuplicateInvoice(
+  invoiceNumber: string | null,
+  attachmentSha256: string,
+): Promise<ParseUploadResult['duplicate']> {
+  const r = await query<{
+    id: string
+    invoice_number: string
+    deleted: boolean
+    by_number: boolean
+  }>(
+    `SELECT id, invoice_number, (deleted_at IS NOT NULL) AS deleted,
+            (invoice_number = $1) AS by_number
+     FROM erp.incoming_invoices
+     WHERE ($1::text IS NOT NULL AND invoice_number = $1)
+        OR source_pdf_sha256 = $2
+     ORDER BY by_number DESC
+     LIMIT 1`,
+    [invoiceNumber, attachmentSha256],
+  )
+  const row = r.rows[0]
+  if (!row) return null
+  return {
+    id: row.id,
+    invoiceNumber: row.invoice_number,
+    deleted: row.deleted,
+    basis: row.by_number ? 'number' : 'hash',
+  }
+}
 
+/** 解析结果统一后处理：匹配供应商/自动匹配订单/查重/抬头校验（PDF 与图片共用）。 */
+async function buildParseResult(
+  parsed: ParsedIncomingInvoice,
+  buffer: Uint8Array,
+  extraction: ParseUploadResult['extraction'],
+): Promise<ParseUploadResult> {
   const matchedSupplier = await matchSupplier(parsed)
   const classification = defaultClassification(Boolean(matchedSupplier))
 
@@ -198,30 +269,81 @@ export async function parseUploadedInvoice(buffer: Uint8Array): Promise<ParseUpl
       })
     : { candidates: [], autoMatched: null, confidence: null, basis: null }
 
-  let duplicate: ParseUploadResult['duplicate'] = null
-  if (parsed.invoiceNumber) {
-    const r = await query<{ id: string; invoice_number: string; deleted: boolean }>(
-      `SELECT id, invoice_number, (deleted_at IS NOT NULL) AS deleted
-       FROM erp.incoming_invoices WHERE invoice_number = $1 LIMIT 1`,
-      [parsed.invoiceNumber],
+  const hash = pdfSha256(buffer)
+  const duplicate = await findDuplicateInvoice(parsed.invoiceNumber, hash)
+  if (duplicate?.basis === 'hash') {
+    parsed.warnings.push(
+      `同一附件文件已录入（发票号码 ${duplicate.invoiceNumber}），保存会被拒绝（防重复）`,
     )
-    if (r.rows[0]) {
-      duplicate = { id: r.rows[0].id, invoiceNumber: r.rows[0].invoice_number, deleted: r.rows[0].deleted }
-    }
   }
 
   const company = await getCompanyIdentity()
   return {
     parsed,
     suggestedType: classification.type,
-    defaultStatus: classification.status,
+    // 图片 AI 提取一律 pending：核对保存后仍须管理员在台账确认，绝不自动确认
+    defaultStatus: extraction?.engine === 'ai_image' ? 'pending' : classification.status,
     matchedSupplier,
     orderMatch,
     duplicate,
-    pdfSha256: pdfSha256(buffer),
+    pdfSha256: hash,
+    extraction,
     company,
     buyerCheck: checkBuyerTitle(parsed.buyerName, parsed.buyerTaxNo, company),
   }
+}
+
+/** 上传解析（不落库）：PDF 文字层 → 解析 → 匹配/查重。 */
+export async function parseUploadedInvoice(buffer: Uint8Array): Promise<ParseUploadResult> {
+  assertPdf(buffer)
+  const text = await extractPdfTextLines(buffer)
+  const parsed = parseIncomingInvoiceText(text)
+  return buildParseResult(parsed, buffer, {
+    engine: 'pdf_text',
+    model: null,
+    fieldSources: {},
+  })
+}
+
+/**
+ * 发票图片 AI 提取（不落库）：魔数校验 → 视觉模型结构化抽取 →
+ * 容错归一 → 与 PDF 相同的匹配/分类/查重/抬头校验。
+ * 调用方须先校验管理员权限与隐私确认；未配置视觉模型明确报错。
+ */
+export async function parseUploadedInvoiceImage(
+  buffer: Uint8Array,
+  meta: { fileName: string; mimeType: string },
+): Promise<ParseUploadResult> {
+  const check = validateInvoiceImageFile({
+    fileName: meta.fileName,
+    mimeType: meta.mimeType,
+    sizeBytes: buffer.byteLength,
+    head: buffer.slice(0, 1024),
+  })
+  if (!check.ok) throw new Error(check.error)
+  const { parsed, fieldSources, model } = await extractInvoiceFromImage(buffer, check.mimeType)
+  return buildParseResult(parsed, buffer, {
+    engine: 'ai_image',
+    model,
+    fieldSources,
+  })
+}
+
+/** 按解析结果重新分类匹配（助手确认导入时服务端复核，不信任预览回传的匹配）。 */
+export async function classifyParsedInvoice(parsed: ParsedIncomingInvoice): Promise<{
+  suggestedType: IncomingInvoiceType
+  matchedSupplier: MatchedSupplier | null
+  orderMatch: OrderMatchResult
+}> {
+  const matchedSupplier = await matchSupplier(parsed)
+  const classification = defaultClassification(Boolean(matchedSupplier))
+  const orderMatch: OrderMatchResult = matchedSupplier
+    ? rankOrderCandidates(await findOrderCandidates(matchedSupplier.id), {
+        totalCents: parsed.totalCents,
+        invoiceDate: parsed.invoiceDate,
+      })
+    : { candidates: [], autoMatched: null, confidence: null, basis: null }
+  return { suggestedType: classification.type, matchedSupplier, orderMatch }
 }
 
 const lineSchema = z.object({
@@ -311,18 +433,19 @@ async function audit(
  */
 export async function saveIncomingInvoice(
   input: SaveIncomingInvoiceInput,
-  pdf: { buffer: Uint8Array; fileName: string },
+  pdf: { buffer: Uint8Array; fileName: string; mimeType?: string | null },
   createdBy: string,
   options?: { forcePending?: boolean; sourceLabel?: string },
 ): Promise<{ id: string; status: string }> {
-  assertPdf(pdf.buffer)
+  const attachment = assertInvoiceAttachment(pdf.buffer, pdf.fileName, pdf.mimeType)
   const hash = pdfSha256(pdf.buffer)
   if (input.pdfSha256 && input.pdfSha256 !== hash) {
-    throw new InvoiceValidationError(['附件与解析的 PDF 不一致（哈希校验失败），请重新上传核对'])
+    throw new InvoiceValidationError(['附件与解析的文件不一致（哈希校验失败），请重新上传核对'])
   }
   const v = await prepareSave(input)
-  // 助手文件导入等自动入队场景：一律 pending 待管理员在台账核对确认
-  const status = options?.forcePending ? 'pending' : v.status
+  // 助手文件导入自动入队、图片 AI 提取：一律 pending 待管理员在台账核对确认，
+  // AI 提取结果绝不自动确认；原图附件与哈希一并保存可预览/查重
+  const status = options?.forcePending || attachment.isImage ? 'pending' : v.status
   try {
     return await withTransaction(async (client) => {
       const head = await client.query<{ id: string }>(
@@ -332,8 +455,8 @@ export async function saveIncomingInvoice(
            is_red_letter, invoice_date, amount_cents, tax_cents, total_cents,
            expense_category, supplier_id, order_id, shipment_id,
            remark, source_file_name, source_pdf, source_pdf_size, source_pdf_sha256,
-           created_by, updated_by
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$24)
+           source_mime_type, source_kind, created_by, updated_by
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$26)
          RETURNING id`,
         [
           input.invoiceNumber, input.invoiceType, input.invoiceKind, status,
@@ -344,13 +467,14 @@ export async function saveIncomingInvoice(
           input.invoiceType === 'expense' ? input.expenseCategory || '其他' : null,
           v.associations.supplierId, v.associations.orderId, v.associations.shipmentId,
           input.remark || null, pdf.fileName, Buffer.from(pdf.buffer),
-          pdf.buffer.byteLength, hash, createdBy,
+          pdf.buffer.byteLength, hash, attachment.mimeType,
+          attachment.isImage ? 'image_ai' : 'manual', createdBy,
         ],
       )
       const id = head.rows[0].id
       await insertLines(client, id, input.lines)
       await audit(client, id, 'create', createdBy,
-        `${options?.sourceLabel ?? '录入'}${input.invoiceType === 'expense' ? '费用' : '供应商'}发票，状态 ${status}` +
+        `${options?.sourceLabel ?? (attachment.isImage ? '图片AI提取录入' : '录入')}${input.invoiceType === 'expense' ? '费用' : '供应商'}发票，状态 ${status}` +
         (v.buyerCheck.abnormal ? `；抬头异常已确认（${v.buyerCheck.reasons.join('；')}）` : ''))
       return { id, status }
     })
@@ -511,6 +635,8 @@ export type IncomingInvoiceListItem = {
   totalCents: number
   expenseCategory: string | null
   supplierName: string | null
+  /** 原附件 MIME：application/pdf 或 image/jpeg|png|webp（图片 AI 提取） */
+  sourceMimeType: string | null
   orderCode: string | null
   shipmentCode: string | null
   hasPdf: boolean
@@ -575,6 +701,7 @@ export async function listIncomingInvoices(filters: IncomingInvoiceFilters): Pro
     total_cents: string
     expense_category: string | null
     supplier_name: string | null
+    source_mime_type: string | null
     order_code: string | null
     shipment_code: string | null
     has_pdf: boolean
@@ -582,6 +709,7 @@ export async function listIncomingInvoices(filters: IncomingInvoiceFilters): Pro
   }>(
     `SELECT i.id, i.invoice_number, i.invoice_type, i.invoice_kind, i.buyer_title_abnormal,
             i.is_red_letter, (i.deleted_at IS NOT NULL) AS deleted, i.status, i.seller_name,
+            i.source_mime_type,
             i.seller_tax_no, i.invoice_date::text AS invoice_date,
             i.amount_cents::text, i.tax_cents::text, i.total_cents::text,
             i.expense_category, s.name AS supplier_name,
@@ -614,6 +742,7 @@ export async function listIncomingInvoices(filters: IncomingInvoiceFilters): Pro
     totalCents: Number(row.total_cents),
     expenseCategory: row.expense_category,
     supplierName: row.supplier_name,
+    sourceMimeType: row.source_mime_type,
     orderCode: row.order_code,
     shipmentCode: row.shipment_code,
     hasPdf: row.has_pdf,
@@ -702,14 +831,27 @@ export async function confirmIncomingInvoice(id: string, actorId: string): Promi
 
 export async function getIncomingInvoicePdf(
   id: string,
-): Promise<{ buffer: Buffer; fileName: string } | null> {
-  const r = await query<{ source_pdf: Buffer | null; source_file_name: string | null }>(
-    'SELECT source_pdf, source_file_name FROM erp.incoming_invoices WHERE id = $1 LIMIT 1',
+): Promise<{ buffer: Buffer; fileName: string; mimeType: string } | null> {
+  const r = await query<{
+    source_pdf: Buffer | null
+    source_file_name: string | null
+    source_mime_type: string | null
+  }>(
+    'SELECT source_pdf, source_file_name, source_mime_type FROM erp.incoming_invoices WHERE id = $1 LIMIT 1',
     [id],
   )
   const row = r.rows[0]
   if (!row?.source_pdf) return null
-  return { buffer: row.source_pdf, fileName: row.source_file_name || 'invoice.pdf' }
+  // 存量附件无 mime 记录时按魔数兜底识别，识别不出按 PDF
+  const imageKind = detectInvoiceImageKind(row.source_pdf.subarray(0, 16))
+  const mimeType =
+    row.source_mime_type || (imageKind ? INVOICE_IMAGE_MIME[imageKind] : 'application/pdf')
+  const ext = mimeType === 'image/jpeg' ? 'jpg' : mimeType.split('/')[1] || 'pdf'
+  return {
+    buffer: row.source_pdf,
+    fileName: row.source_file_name || `invoice.${ext}`,
+    mimeType,
+  }
 }
 
 /** 核对界面下拉选项：供应商（带税号）、近期订单、近期发货批次。 */

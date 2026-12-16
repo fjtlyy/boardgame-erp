@@ -31,6 +31,10 @@ import {
   type CompanyIdentity,
 } from '@/lib/incoming-invoice-validate'
 import type { ScoredOrderCandidate } from '@/lib/incoming-invoice-match'
+import {
+  INVOICE_IMAGE_PRIVACY_NOTICE,
+  isInvoiceImageFileName,
+} from '@/lib/incoming-invoice-image'
 import type { IncomingInvoiceListItem } from '@/server/incoming-invoices'
 
 type Options = {
@@ -88,6 +92,10 @@ type QueueItem = {
   matchBasis: string | null
   pdfSha256: string | null
   company: CompanyIdentity | null
+  /** ai_image = 图片 AI 提取（字段标注来源，保存后待确认）；pdf_text = PDF 解析 */
+  extractionEngine: 'pdf_text' | 'ai_image' | null
+  fieldSources: Record<string, string>
+  previewIsImage: boolean
   /** 非空表示编辑已保存发票（走 PUT，不带文件） */
   editingId: string | null
   form: ReviewForm | null
@@ -168,7 +176,14 @@ export function IncomingInvoicesClient({
 
   async function onFiles(files: FileList | null) {
     if (!files?.length) return
-    const newItems: QueueItem[] = [...files].map((file, i) => ({
+    const selected = [...files]
+    const hasImage = selected.some((f) => isInvoiceImageFileName(f.name))
+    // 图片含税号金额且要发给视觉模型：上传前明示并需管理员确认
+    if (hasImage && !window.confirm(INVOICE_IMAGE_PRIVACY_NOTICE)) {
+      if (fileInputRef.current) fileInputRef.current.value = ''
+      return
+    }
+    const newItems: QueueItem[] = selected.map((file, i) => ({
       key: `${Date.now()}-${i}-${file.name}`,
       file,
       previewUrl: URL.createObjectURL(file),
@@ -183,6 +198,9 @@ export function IncomingInvoicesClient({
       matchBasis: null,
       pdfSha256: null,
       company: null,
+      extractionEngine: null,
+      fieldSources: {},
+      previewIsImage: isInvoiceImageFileName(file.name),
       editingId: null,
       form: null,
     }))
@@ -194,6 +212,7 @@ export function IncomingInvoicesClient({
       try {
         const fd = new FormData()
         fd.append('file', item.file)
+        if (isInvoiceImageFileName(item.file.name)) fd.append('aiPrivacyAck', '1')
         const res = await fetch('/api/incoming-invoices/parse', { method: 'POST', body: fd })
         const data = await res.json()
         if (!data.ok) throw new Error(data.error || '解析失败')
@@ -384,6 +403,9 @@ export function IncomingInvoicesClient({
           matchBasis: null,
           pdfSha256: null,
           company: null,
+          extractionEngine: null,
+          fieldSources: {},
+          previewIsImage: Boolean(item.sourceMimeType?.startsWith('image/')),
           editingId: item.id,
           form,
         },
@@ -421,23 +443,23 @@ export function IncomingInvoicesClient({
     <div className="space-y-6">
       <Card id="upload-invoice" className="scroll-mt-24">
         <CardHeader>
-          <CardTitle className="text-base">上传电子发票 PDF（第一步）</CardTitle>
+          <CardTitle className="text-base">上传电子发票 PDF / 发票图片（第一步）</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="flex flex-wrap items-center gap-3">
             <input
               ref={fileInputRef}
               type="file"
-              accept="application/pdf"
+              accept="application/pdf,image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
               multiple
               className="hidden"
               onChange={(e) => onFiles(e.target.files)}
             />
             <Button type="button" onClick={() => fileInputRef.current?.click()}>
-              <FileUp className="size-4" /> 选择 PDF（可多选）
+              <FileUp className="size-4" /> 选择 PDF / 图片（可多选）
             </Button>
             <span className="text-sm text-muted-foreground">
-              自动解析预填，核对确认后保存；保存需管理员权限。
+              PDF 自动解析预填；JPG/PNG/WebP 图片（≤10MB）由 AI 视觉模型提取，图片含税号金额将发送给模型，仅管理员可用，提取后逐项核对、保存为待确认。
             </span>
           </div>
 
@@ -466,12 +488,26 @@ export function IncomingInvoicesClient({
 
           {current && f && current.status !== 'saved' && (
             <div className="grid gap-4 lg:grid-cols-2">
-              <iframe
-                title="发票预览"
-                src={current.previewUrl}
-                className="h-[560px] w-full rounded-md border"
-              />
+              {current.previewIsImage ? (
+                // eslint-disable-next-line @next/next/no-img-element -- 本地 blob 原图预览
+                <img
+                  alt="发票图片预览"
+                  src={current.previewUrl}
+                  className="max-h-[560px] w-full rounded-md border object-contain"
+                />
+              ) : (
+                <iframe
+                  title="发票预览"
+                  src={current.previewUrl}
+                  className="h-[560px] w-full rounded-md border"
+                />
+              )}
               <div className="space-y-3">
+                {current.extractionEngine === 'ai_image' && (
+                  <p className="rounded-md bg-blue-500/10 px-3 py-2 text-sm text-blue-700 dark:text-blue-400">
+                    本表单由 AI 从发票图片提取（标注「AI 提取」的字段），请逐项与原图核对；保存后为待确认状态，须在台账再次确认，不会自动确认。
+                  </p>
+                )}
                 {current.duplicate && (
                   <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
                     该发票号码已录入，保存会被拒绝（防重复）。
@@ -542,6 +578,9 @@ export function IncomingInvoicesClient({
                 <div className="grid grid-cols-2 gap-3">
                   <label className="text-sm">
                     发票号码
+                    {current.fieldSources.invoiceNumber && (
+                      <Badge variant="outline" className="ml-1 align-middle text-[10px]">AI 提取</Badge>
+                    )}
                     <Input
                       value={f.invoiceNumber}
                       onChange={(e) => patchForm(current.key, { invoiceNumber: e.target.value })}
@@ -549,6 +588,9 @@ export function IncomingInvoicesClient({
                   </label>
                   <label className="text-sm">
                     开票日期
+                    {current.fieldSources.invoiceDate && (
+                      <Badge variant="outline" className="ml-1 align-middle text-[10px]">AI 提取</Badge>
+                    )}
                     <Input
                       type="date"
                       value={f.invoiceDate}
@@ -557,6 +599,9 @@ export function IncomingInvoicesClient({
                   </label>
                   <label className="text-sm">
                     销方名称
+                    {current.fieldSources.sellerName && (
+                      <Badge variant="outline" className="ml-1 align-middle text-[10px]">AI 提取</Badge>
+                    )}
                     <Input
                       value={f.sellerName}
                       onChange={(e) => patchForm(current.key, { sellerName: e.target.value })}
@@ -564,6 +609,9 @@ export function IncomingInvoicesClient({
                   </label>
                   <label className="text-sm">
                     销方税号
+                    {current.fieldSources.sellerTaxNo && (
+                      <Badge variant="outline" className="ml-1 align-middle text-[10px]">AI 提取</Badge>
+                    )}
                     <Input
                       value={f.sellerTaxNo}
                       onChange={(e) => patchForm(current.key, { sellerTaxNo: e.target.value })}
@@ -571,6 +619,9 @@ export function IncomingInvoicesClient({
                   </label>
                   <label className="text-sm">
                     购方名称（抬头）
+                    {current.fieldSources.buyerName && (
+                      <Badge variant="outline" className="ml-1 align-middle text-[10px]">AI 提取</Badge>
+                    )}
                     <Input
                       value={f.buyerName}
                       onChange={(e) => patchForm(current.key, { buyerName: e.target.value })}
@@ -578,6 +629,9 @@ export function IncomingInvoicesClient({
                   </label>
                   <label className="text-sm">
                     购方税号
+                    {current.fieldSources.buyerTaxNo && (
+                      <Badge variant="outline" className="ml-1 align-middle text-[10px]">AI 提取</Badge>
+                    )}
                     <Input
                       value={f.buyerTaxNo}
                       onChange={(e) => patchForm(current.key, { buyerTaxNo: e.target.value })}
@@ -585,6 +639,9 @@ export function IncomingInvoicesClient({
                   </label>
                   <label className="text-sm">
                     发票种类
+                    {current.fieldSources.invoiceKind && (
+                      <Badge variant="outline" className="ml-1 align-middle text-[10px]">AI 提取</Badge>
+                    )}
                     <select
                       className={selectClass}
                       value={f.invoiceKind}
@@ -597,6 +654,9 @@ export function IncomingInvoicesClient({
                   </label>
                   <label className="text-sm">
                     金额（不含税）
+                    {current.fieldSources.amountCents && (
+                      <Badge variant="outline" className="ml-1 align-middle text-[10px]">AI 提取</Badge>
+                    )}
                     <Input
                       value={f.amountYuan}
                       onChange={(e) => patchForm(current.key, { amountYuan: e.target.value })}
@@ -604,6 +664,9 @@ export function IncomingInvoicesClient({
                   </label>
                   <label className="text-sm">
                     税额
+                    {current.fieldSources.taxCents && (
+                      <Badge variant="outline" className="ml-1 align-middle text-[10px]">AI 提取</Badge>
+                    )}
                     <Input
                       value={f.taxYuan}
                       onChange={(e) => patchForm(current.key, { taxYuan: e.target.value })}
@@ -611,6 +674,9 @@ export function IncomingInvoicesClient({
                   </label>
                   <label className="text-sm">
                     价税合计
+                    {current.fieldSources.totalCents && (
+                      <Badge variant="outline" className="ml-1 align-middle text-[10px]">AI 提取</Badge>
+                    )}
                     <Input
                       value={f.totalYuan}
                       onChange={(e) => patchForm(current.key, { totalYuan: e.target.value })}
@@ -699,6 +765,9 @@ export function IncomingInvoicesClient({
                   )}
                   <label className="text-sm">
                     备注
+                    {current.fieldSources.remark && (
+                      <Badge variant="outline" className="ml-1 align-middle text-[10px]">AI 提取</Badge>
+                    )}
                     <Input
                       value={f.remark}
                       onChange={(e) => patchForm(current.key, { remark: e.target.value })}
@@ -761,7 +830,8 @@ export function IncomingInvoicesClient({
                     ? '保存需管理员权限'
                     : current.editingId
                       ? '保存修改'
-                      : f.invoiceType === 'expense' || !f.supplierId
+                      : current.extractionEngine === 'ai_image' ||
+                          f.invoiceType === 'expense' || !f.supplierId
                         ? '保存为待确认'
                         : '核对无误，保存'}
                 </Button>
@@ -811,6 +881,9 @@ export function IncomingInvoicesClient({
                         <Badge variant="outline">
                           {item.invoiceKind === 'special' ? '专票' : item.invoiceKind === 'ordinary' ? '普票' : '种类待补录'}
                         </Badge>
+                        {item.sourceMimeType?.startsWith('image/') && (
+                          <Badge variant="outline">图片AI提取</Badge>
+                        )}
                         {item.isRedLetter && <Badge variant="destructive">红字</Badge>}
                         {item.buyerTitleAbnormal && (
                           <Badge variant="outline" className="border-destructive text-destructive">抬头异常</Badge>
@@ -842,9 +915,9 @@ export function IncomingInvoicesClient({
                       {item.hasPdf && (
                         <FilePreviewButton
                           src={`/api/incoming-invoices/${item.id}/pdf`}
-                          fileName={`${item.invoiceNumber}.pdf`}
-                          mimeType="application/pdf"
-                          label="PDF 预览"
+                          fileName={`${item.invoiceNumber}.${item.sourceMimeType === 'image/jpeg' ? 'jpg' : item.sourceMimeType?.split('/')[1] || 'pdf'}`}
+                          mimeType={item.sourceMimeType || 'application/pdf'}
+                          label={item.sourceMimeType?.startsWith('image/') ? '原图预览' : 'PDF 预览'}
                         />
                       )}
                     </TableCell>
@@ -892,7 +965,7 @@ export function IncomingInvoicesClient({
                 {items.length === 0 && (
                   <TableRow>
                     <TableCell colSpan={11} className="text-center text-muted-foreground">
-                      暂无符合当前筛选的发票记录。若从未录入，请到上方“上传电子发票 PDF”选择 PDF、核对后保存；若已保存过，请清空页面上方筛选再看。
+                      暂无符合当前筛选的发票记录。若从未录入，请到上方上传电子发票 PDF 或发票图片、核对后保存；若已保存过，请清空页面上方筛选再看。
                     </TableCell>
                   </TableRow>
                 )}

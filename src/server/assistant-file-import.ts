@@ -25,6 +25,8 @@ import {
   type ImportRowResult,
 } from '@/lib/assistant-file-import'
 import { query } from '@/lib/db'
+import { invoiceImageImportDenial } from '@/lib/incoming-invoice-image'
+import type { ParsedIncomingInvoice } from '@/lib/incoming-invoice-parse'
 import { logServerError } from '@/lib/server-errors'
 import type { SmartParseResult } from '@/lib/smart-order-entry'
 
@@ -32,10 +34,14 @@ import { savePayment } from './ar-ap'
 import { getCurrentUser } from './auth'
 import { createCustomer } from './customers'
 import {
+  classifyParsedInvoice,
   DuplicateInvoiceError,
+  findDuplicateInvoice,
   InvoiceValidationError,
   parseUploadedInvoice,
+  parseUploadedInvoiceImage,
   saveIncomingInvoice,
+  type ParseUploadResult,
 } from './incoming-invoices'
 import { extractPdfTextLines } from './incoming-invoice-pdf'
 import { createOrder } from './orders'
@@ -75,6 +81,11 @@ export type ImportPreviewItem = {
     buyerReasons: string[]
     missingCore: string[]
     permissionDenied: string | null
+    /** pdf_text = 电子发票 PDF；ai_image = 图片 AI 提取（字段逐项标注来源） */
+    extractionEngine: 'pdf_text' | 'ai_image'
+    fieldSources: Record<string, string>
+    /** 图片提取的完整解析结果，确认时回传（服务端按文件哈希+校验复核，不重复调用模型） */
+    parsed: ParsedIncomingInvoice | null
   } | null
   draft: SmartParseResult | null
   table: {
@@ -100,6 +111,9 @@ export type ImportConfirmItem = {
   mapping?: Record<string, number>
   skipRowNos?: number[]
   buyerTitleAck?: boolean
+  /** 图片发票：隐私确认（图片发送给视觉模型）+ 预览提取结果回传 */
+  aiPrivacyAck?: boolean
+  invoiceParsed?: ParsedIncomingInvoice
 }
 
 export type ImportConfirmResultItem = {
@@ -354,10 +368,54 @@ function buildTablePreview(
   }
 }
 
+
+function invoicePreviewItem(
+  base: ImportPreviewItem,
+  result: ParseUploadResult,
+  isAdmin: boolean,
+): ImportPreviewItem {
+  const p = result.parsed
+  const missingCore = [
+    !p.invoiceNumber && '发票号码',
+    !p.invoiceDate && '开票日期',
+    !p.sellerName && '销方名称',
+    p.amountCents === null && '合计金额',
+    p.taxCents === null && '合计税额',
+    p.totalCents === null && '价税合计',
+    p.lines.length === 0 && '明细行',
+  ].filter(Boolean) as string[]
+  const isImage = result.extraction?.engine === 'ai_image'
+  return {
+    ...base,
+    route: 'invoice',
+    message: isImage
+      ? `AI 已从发票图片提取（${result.suggestedType === 'supplier' ? '供应商发票' : '费用发票'}），字段均为 AI 提取请核对；确认后进入待确认队列，不会自动确认。`
+      : `识别为电子发票（${result.suggestedType === 'supplier' ? '供应商发票' : '费用发票'}），确认后进入进项发票待确认队列，管理员在台账核对后确认。`,
+    warnings: p.warnings,
+    invoice: {
+      invoiceNumber: p.invoiceNumber,
+      sellerName: p.sellerName,
+      invoiceDate: p.invoiceDate,
+      totalCents: p.totalCents,
+      suggestedType: result.suggestedType,
+      matchedSupplierName: result.matchedSupplier?.name ?? null,
+      duplicate: Boolean(result.duplicate),
+      buyerAbnormal: result.buyerCheck.abnormal,
+      buyerReasons: result.buyerCheck.reasons,
+      missingCore,
+      permissionDenied: importPermissionDenial('invoice', isAdmin),
+      extractionEngine: result.extraction?.engine ?? 'pdf_text',
+      fieldSources: result.extraction?.fieldSources ?? {},
+      parsed: isImage ? p : null,
+    },
+  }
+}
+
 async function previewOne(
   file: ImportUploadFile,
   isAdmin: boolean,
   override?: { entity?: ImportEntity },
+  aiPrivacyAck = false,
 ): Promise<ImportPreviewItem> {
   const base: ImportPreviewItem = {
     fileName: file.fileName,
@@ -378,37 +436,21 @@ async function previewOne(
   })
   if (!check.ok) return { ...base, message: check.error }
   try {
+    if (check.kind === 'image') {
+      // 图片含税号金额且要发给视觉模型：非管理员/未确认隐私时不调用模型
+      const denial = invoiceImageImportDenial(isAdmin, aiPrivacyAck)
+      if (denial) return { ...base, message: denial }
+      const result = await parseUploadedInvoiceImage(file.buffer, {
+        fileName: file.fileName,
+        mimeType: file.mimeType,
+      })
+      return invoicePreviewItem(base, result, isAdmin)
+    }
     if (check.kind === 'pdf') {
       const text = await extractPdfTextLines(file.buffer)
       if (looksLikeInvoiceText(text)) {
         const result = await parseUploadedInvoice(file.buffer)
-        const p = result.parsed
-        const missingCore = [
-          !p.invoiceNumber && '发票号码',
-          !p.invoiceDate && '开票日期',
-          !p.sellerName && '销方名称',
-          p.totalCents === null && '价税合计',
-          p.lines.length === 0 && '明细行',
-        ].filter(Boolean) as string[]
-        return {
-          ...base,
-          route: 'invoice',
-          message: `识别为电子发票（${result.suggestedType === 'supplier' ? '供应商发票' : '费用发票'}），确认后进入进项发票待确认队列，管理员在台账核对后确认。`,
-          warnings: p.warnings,
-          invoice: {
-            invoiceNumber: p.invoiceNumber,
-            sellerName: p.sellerName,
-            invoiceDate: p.invoiceDate,
-            totalCents: p.totalCents,
-            suggestedType: result.suggestedType,
-            matchedSupplierName: result.matchedSupplier?.name ?? null,
-            duplicate: Boolean(result.duplicate),
-            buyerAbnormal: result.buyerCheck.abnormal,
-            buyerReasons: result.buyerCheck.reasons,
-            missingCore,
-            permissionDenied: importPermissionDenial('invoice', isAdmin),
-          },
-        }
+        return invoicePreviewItem(base, result, isAdmin)
       }
       const draft = await parseSmartOrderEntry({ text: text.slice(0, 20_000) })
       return {
@@ -473,6 +515,7 @@ async function previewOne(
 export async function previewAssistantImport(
   files: ImportUploadFile[],
   overrides?: Array<{ entity?: ImportEntity } | undefined>,
+  opts?: { aiPrivacyAck?: boolean },
 ): Promise<ImportPreviewItem[]> {
   const user = await getCurrentUser()
   if (!user) throw new Error('UNAUTHORIZED')
@@ -482,7 +525,7 @@ export async function previewAssistantImport(
   if (batchError) throw new Error(batchError)
   const isAdmin = user.role === 'admin'
   const items: ImportPreviewItem[] = []
-  for (const [i, file] of files.entries()) items.push(await previewOne(file, isAdmin, overrides?.[i]))
+  for (const [i, file] of files.entries()) items.push(await previewOne(file, isAdmin, overrides?.[i], opts?.aiPrivacyAck))
   return items
 }
 
@@ -707,12 +750,48 @@ export async function confirmAssistantImport(
       if (item.action === 'invoice') {
         const denial = importPermissionDenial('invoice', isAdmin)
         if (denial) throw new Error(denial)
-        if (check.kind !== 'pdf') throw new Error('发票导入只支持 PDF')
-        const parsed = await parseUploadedInvoice(file.buffer)
-        if (parsed.duplicate) {
-          throw new Error(`发票号码 ${parsed.duplicate.invoiceNumber} 已录入，已跳过不重复导入`)
+        if (check.kind !== 'pdf' && check.kind !== 'image') {
+          throw new Error('发票导入只支持 PDF 或 JPG/PNG/WebP 图片')
         }
-        const p = parsed.parsed
+        const isImage = check.kind === 'image'
+        let p: ParsedIncomingInvoice
+        let suggestedType: 'supplier' | 'expense'
+        let matchedSupplierId: string | null
+        let autoMatchedOrderId: string | null
+        let attachmentSha256: string
+        if (isImage) {
+          // 图片确认不重复调用模型：用预览提取结果，服务端按文件哈希绑定+
+          // 重新分类匹配+保存校验复核；仍一律 pending 待台账核对确认
+          const imageDenial = invoiceImageImportDenial(isAdmin, Boolean(item.aiPrivacyAck))
+          if (imageDenial) throw new Error(imageDenial)
+          if (!item.invoiceParsed) {
+            throw new Error('缺少图片提取结果，请重新上传预览后再确认')
+          }
+          p = item.invoiceParsed
+          attachmentSha256 = item.sha256
+          const duplicate = await findDuplicateInvoice(p.invoiceNumber, attachmentSha256)
+          if (duplicate) {
+            throw new Error(
+              duplicate.basis === 'hash'
+                ? `同一发票图片已录入（发票号码 ${duplicate.invoiceNumber}），已跳过不重复导入`
+                : `发票号码 ${duplicate.invoiceNumber} 已录入，已跳过不重复导入`,
+            )
+          }
+          const classified = await classifyParsedInvoice(p)
+          suggestedType = classified.suggestedType
+          matchedSupplierId = classified.matchedSupplier?.id ?? null
+          autoMatchedOrderId = classified.orderMatch.autoMatched?.orderId ?? null
+        } else {
+          const parsed = await parseUploadedInvoice(file.buffer)
+          if (parsed.duplicate) {
+            throw new Error(`发票号码 ${parsed.duplicate.invoiceNumber} 已录入，已跳过不重复导入`)
+          }
+          p = parsed.parsed
+          suggestedType = parsed.suggestedType
+          matchedSupplierId = parsed.matchedSupplier?.id ?? null
+          autoMatchedOrderId = parsed.orderMatch.autoMatched?.orderId ?? null
+          attachmentSha256 = parsed.pdfSha256
+        }
         if (!p.invoiceNumber || !p.invoiceDate || !p.sellerName ||
             p.amountCents === null || p.taxCents === null || p.totalCents === null ||
             p.lines.length === 0) {
@@ -721,10 +800,10 @@ export async function confirmAssistantImport(
         const saved = await saveIncomingInvoice(
           {
             invoiceNumber: p.invoiceNumber,
-            invoiceType: parsed.suggestedType,
+            invoiceType: suggestedType,
             invoiceKind: p.invoiceKind,
             buyerTitleAck: Boolean(item.buyerTitleAck),
-            pdfSha256: parsed.pdfSha256,
+            pdfSha256: attachmentSha256,
             sellerName: p.sellerName,
             sellerTaxNo: p.sellerTaxNo,
             buyerName: p.buyerName,
@@ -733,15 +812,18 @@ export async function confirmAssistantImport(
             amountCents: p.amountCents,
             taxCents: p.taxCents,
             totalCents: p.totalCents,
-            expenseCategory: parsed.suggestedType === 'expense' ? '其他' : null,
-            supplierId: parsed.matchedSupplier?.id ?? null,
-            orderId: parsed.orderMatch.autoMatched?.orderId ?? null,
+            expenseCategory: suggestedType === 'expense' ? '其他' : null,
+            supplierId: matchedSupplierId,
+            orderId: autoMatchedOrderId,
             remark: p.remark,
             lines: p.lines,
           },
-          { buffer: file.buffer, fileName: file.fileName },
+          { buffer: file.buffer, fileName: file.fileName, mimeType: file.mimeType },
           user.id,
-          { forcePending: true, sourceLabel: 'AI 助手文件导入' },
+          {
+            forcePending: true,
+            sourceLabel: isImage ? 'AI 助手图片发票提取' : 'AI 助手文件导入',
+          },
         )
         const auditWarning = await auditImport({
           actorId: user.id, fileName: file.fileName, sha256: item.sha256,

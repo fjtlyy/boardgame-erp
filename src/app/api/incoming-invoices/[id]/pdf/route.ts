@@ -6,7 +6,7 @@ import { getIncomingInvoicePdf } from '@/server/incoming-invoices'
 
 export const dynamic = 'force-dynamic'
 
-/** GET /api/incoming-invoices/[id]/pdf — 原电子发票 PDF，登录可查看。 */
+/** GET /api/incoming-invoices/[id]/pdf — 原发票附件（PDF 或图片），登录可查看。 */
 export async function GET(
   _req: NextRequest,
   { params }: { params: Promise<{ id: string }> },
@@ -23,7 +23,7 @@ export async function GET(
     }
     return new NextResponse(new Uint8Array(pdf.buffer), {
       headers: {
-        'Content-Type': 'application/pdf',
+        'Content-Type': pdf.mimeType,
         'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(pdf.fileName)}`,
         'Cache-Control': 'private, no-store',
         'Content-Security-Policy': 'sandbox',

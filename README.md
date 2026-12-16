@@ -24,6 +24,7 @@ Next.js 16 + PostgreSQL：订单、BOM、拆单、分批发货。
 
 可选：
 
+- 发票图片 AI 提取（可选）：进项发票页与 AI 助手可上传 JPG/PNG/WebP 发票图片（≤10MB），复用 LLM 配置（见下）经视觉模型提取（模型须支持图片输入，文本/视觉模型不同时设 `LLM_VISION_MODEL`）；图片含税号金额会发送给模型服务，仅管理员确认隐私提示后调用，提取结果逐字段标注、进待确认核对、绝不自动确认，原图作附件保存。未配置视觉模型时图片提取明确报错，电子发票 PDF 解析不受影响；不做本地 OCR。
 - `ALLOW_PUBLIC_REGISTER=1` — 开放 `/register` 自助注册（默认关闭；仅在确需新账号自助注册时临时开启）
 - `ENABLE_HSTS=1` — 已上 HTTPS 时开启 HSTS（见 `next.config.ts`）
 - `LOG_LEVEL` — 默认生产 `info`

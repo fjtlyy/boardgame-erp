@@ -62,13 +62,18 @@ function makeZip(entries: Record<string, string>): Uint8Array {
 }
 
 describe('文件类型校验', () => {
-  it('图片明确不支持 OCR 并引导', () => {
+  it('发票图片 JPG 走 AI 提取分流，GIF 明确拒绝并引导', () => {
     const r = validateImportFile({
       fileName: '发票照片.jpg', mimeType: 'image/jpeg', sizeBytes: 100,
       head: new Uint8Array([0xff, 0xd8, 0xff]),
     })
-    expect(r.ok).toBe(false)
-    if (!r.ok) expect(r.error).toContain('不支持 OCR')
+    expect(r).toEqual({ ok: true, kind: 'image', extension: 'jpg' })
+    const gif = validateImportFile({
+      fileName: '发票照片.gif', mimeType: 'image/gif', sizeBytes: 100,
+      head: new TextEncoder().encode('GIF89a'),
+    })
+    expect(gif.ok).toBe(false)
+    if (!gif.ok) expect(gif.error).toContain('JPG/PNG/WebP')
   })
 
   it('扩展名与魔数不符拒绝', () => {

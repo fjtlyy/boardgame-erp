@@ -15,6 +15,10 @@ import {
   type ImportEntity,
 } from '@/lib/assistant-file-import'
 import { ASSISTANT_EXAMPLES, type OrderQueryFilter } from '@/lib/dashboard-assistant'
+import {
+  INVOICE_IMAGE_PRIVACY_NOTICE,
+  isInvoiceImageFileName,
+} from '@/lib/incoming-invoice-image'
 import { componentSummary } from '@/lib/smart-order-entry'
 import type {
   ImportConfirmResultItem,
@@ -68,12 +72,16 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
 
   async function previewFiles(files: File[], overrides?: Array<{ entity?: ImportEntity } | undefined>) {
     if (files.length === 0 || importBusy) return
+    // 发票图片含税号金额且要发给视觉模型：上传前明示并需管理员确认
+    const hasImage = files.some((f) => isInvoiceImageFileName(f.name))
+    if (hasImage && !window.confirm(INVOICE_IMAGE_PRIVACY_NOTICE)) return
     setImportBusy('正在上传并解析文件…')
     setError(null)
     setImportResults([])
     try {
       const form = new FormData()
       form.set('mode', 'preview')
+      if (hasImage) form.set('aiPrivacyAck', '1')
       for (const f of files) form.append('files', f)
       if (overrides) form.set('overrides', JSON.stringify(overrides))
       const j = await postImport(form)
@@ -248,7 +256,7 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
           disabled={Boolean(importBusy)}
           onClick={() => fileInputRef.current?.click()}
           className="shrink-0"
-          title="上传发票 PDF / 合同 / Excel / CSV / Word 导入数据（先预览，确认后才写入）"
+          title="上传发票 PDF/图片 / 合同 / Excel / CSV / Word 导入数据（先预览，确认后才写入）"
         >
           <Paperclip className="size-4" />
           <span className="hidden sm:inline">上传文件</span>
@@ -292,7 +300,7 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
         </p>
       ) : null}
       <p className="text-xs text-muted-foreground">
-        支持拖拽上传：电子发票 PDF、合同/订单 PDF/Word/文本、Excel(.xlsx/.xls)/CSV 表格；单文件 ≤10MB、一次 ≤10 个。图片暂不支持 OCR。
+        支持拖拽上传：电子发票 PDF、发票图片 JPG/PNG/WebP（AI 提取，仅管理员，图片将发送给视觉模型）、合同/订单 PDF/Word/文本、Excel(.xlsx/.xls)/CSV 表格；单文件 ≤10MB、一次 ≤10 个。
       </p>
 
       {previews.length > 0 ? (
@@ -510,6 +518,7 @@ function ImportPreviewCard({
   onConfirm: (item: Record<string, unknown>, summary: string) => void
 }) {
   const table = preview.table
+  const invoice = preview.invoice
   const [mapping, setMapping] = useState<Record<string, number>>(table?.mapping ?? {})
   const [skipBad, setSkipBad] = useState(true)
   const [buyerAck, setBuyerAck] = useState(false)
@@ -551,10 +560,17 @@ function ImportPreviewCard({
       {preview.route === 'invoice' && preview.invoice ? (
         <div className="space-y-2 text-sm">
           <ul className="grid gap-1.5 sm:grid-cols-2">
-            <li className="rounded-md bg-background px-3 py-2">发票号码 {preview.invoice.invoiceNumber ?? '未识别'}</li>
-            <li className="rounded-md bg-background px-3 py-2">销方 {preview.invoice.sellerName ?? '未识别'}</li>
+            <li className="rounded-md bg-background px-3 py-2">
+              发票号码 {preview.invoice.invoiceNumber ?? '未识别'}
+              {preview.invoice.fieldSources.invoiceNumber ? '（AI 提取）' : ''}
+            </li>
+            <li className="rounded-md bg-background px-3 py-2">
+              销方 {preview.invoice.sellerName ?? '未识别'}
+              {preview.invoice.fieldSources.sellerName ? '（AI 提取）' : ''}
+            </li>
             <li className="rounded-md bg-background px-3 py-2">
               价税合计 {preview.invoice.totalCents !== null ? `¥${(preview.invoice.totalCents / 100).toFixed(2)}` : '未识别'}
+              {preview.invoice.fieldSources.totalCents ? '（AI 提取）' : ''}
             </li>
             <li className="rounded-md bg-background px-3 py-2">
               {preview.invoice.matchedSupplierName
@@ -587,7 +603,14 @@ function ImportPreviewCard({
             }
             onClick={() =>
               onConfirm(
-                { sha256: preview.sha256, action: 'invoice', buyerTitleAck: buyerAck },
+                {
+                  sha256: preview.sha256,
+                  action: 'invoice',
+                  buyerTitleAck: buyerAck,
+                  ...(invoice?.extractionEngine === 'ai_image'
+                    ? { aiPrivacyAck: true, invoiceParsed: invoice.parsed }
+                    : {}),
+                },
                 '将把这张发票写入进项发票待确认队列（不会自动确认）。',
               )
             }

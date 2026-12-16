@@ -11,10 +11,14 @@ export const IMPORT_MAX_TOTAL_BYTES = 30 * 1024 * 1024
 export const IMPORT_MAX_ROWS = 1000
 export const IMPORT_MAX_COLS = 50
 
-export const IMPORT_ACCEPT = '.pdf,.xlsx,.xls,.csv,.docx,.txt,.md'
+export const IMPORT_ACCEPT = '.pdf,.jpg,.jpeg,.png,.webp,.xlsx,.xls,.csv,.docx,.txt,.md'
 
 const EXTENSION_MIMES: Record<string, readonly string[]> = {
 pdf: ['application/pdf'],
+jpg: ['image/jpeg'],
+jpeg: ['image/jpeg'],
+png: ['image/png'],
+webp: ['image/webp'],
 xlsx: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
 xls: ['application/vnd.ms-excel', 'application/xml', 'text/xml'],
 csv: ['text/csv', 'text/plain', 'application/csv'],
@@ -23,9 +27,9 @@ txt: ['text/plain'],
 md: ['text/plain', 'text/markdown'],
 }
 const GENERIC_MIMES = new Set(['', 'application/octet-stream', 'binary/octet-stream'])
-const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'tif', 'tiff', 'heic'])
+const UNSUPPORTED_IMAGE_EXTS = new Set(['gif', 'bmp', 'tif', 'tiff', 'heic', 'svg'])
 
-export type ImportFileKind = 'pdf' | 'xlsx' | 'xls' | 'csv' | 'docx' | 'text'
+export type ImportFileKind = 'pdf' | 'image' | 'xlsx' | 'xls' | 'csv' | 'docx' | 'text'
 
 export function validateImportFile(input: {
 fileName: string
@@ -45,17 +49,17 @@ error: `文件「${name}」${(input.sizeBytes / 1024 / 1024).toFixed(1)}MB，超
 }
 }
 const extension = fileExtension(name)
-if (IMAGE_EXTS.has(extension)) {
+if (UNSUPPORTED_IMAGE_EXTS.has(extension)) {
 return {
 ok: false,
-error: `文件「${name}」是图片，本批不支持 OCR 识别；请换电子发票 PDF 原件，或把内容整理成 Excel/CSV/Word/文本再传`,
+error: `文件「${name}」图片格式.${extension} 不支持；发票图片 AI 提取只支持 JPG/PNG/WebP，请转换后再传，或改传电子发票 PDF`,
 }
 }
 const allowed = EXTENSION_MIMES[extension]
 if (!allowed) {
 return {
 ok: false,
-error: `文件「${name}」类型.${extension || '(无扩展名)'} 不支持；支持 PDF、Excel(.xlsx/.xls)、CSV、Word(.docx)、纯文本`,
+error: `文件「${name}」类型.${extension || '(无扩展名)'} 不支持；支持 PDF、发票图片(JPG/PNG/WebP)、Excel(.xlsx/.xls)、CSV、Word(.docx)、纯文本`,
 }
 }
 const mime = (input.mimeType?? '').trim().toLowerCase().split(';')[0].trim()
@@ -69,7 +73,7 @@ const isXml = headText.startsWith('<?xml') || headText.startsWith('<Workbook')
 if (!isXml &&!validateFileSignature('xls', input.head)) {
 return { ok: false, error: `文件「${name}」文件头与.xls 不符，已拒绝`}
 }
-} else if (['pdf', 'xlsx', 'docx'].includes(extension)) {
+} else if (['pdf', 'xlsx', 'docx', 'jpg', 'jpeg', 'png', 'webp'].includes(extension)) {
 if (!validateFileSignature(extension, input.head)) {
 return { ok: false, error: `文件「${name}」文件头与.${extension} 不符，已拒绝`}
 }
@@ -79,7 +83,11 @@ return { ok: false, error: `文件「${name}」含二进制内容，不是纯文
 }
 }
 const kind: ImportFileKind =
-extension === 'txt' || extension === 'md'? 'text': (extension as ImportFileKind)
+extension === 'txt' || extension === 'md'
+? 'text'
+: ['jpg', 'jpeg', 'png', 'webp'].includes(extension)
+? 'image'
+: (extension as ImportFileKind)
 return { ok: true, kind, extension}
 }
 

@@ -13,7 +13,7 @@ export const dynamic = 'force-dynamic'
 
 /**
  * POST /api/incoming-invoices（multipart: file + data JSON）
- * 核对确认后保存进项发票（含原 PDF）。仅管理员。
+ * 核对确认后保存进项发票（含原 PDF/图片附件；图片 AI 提取一律待确认）。仅管理员。
  */
 export async function POST(req: NextRequest) {
   const admin = await getAdminUser()
@@ -37,7 +37,7 @@ export async function POST(req: NextRequest) {
     const buffer = new Uint8Array(await file.arrayBuffer())
     const { id, status } = await saveIncomingInvoice(
       parsed.data,
-      { buffer, fileName: file.name },
+      { buffer, fileName: file.name, mimeType: file.type },
       admin.id,
     )
     return NextResponse.json({ ok: true, id, status })
@@ -48,7 +48,7 @@ export async function POST(req: NextRequest) {
     if (e instanceof DuplicateInvoiceError) {
       return NextResponse.json({ ok: false, error: e.message, code: e.code }, { status: 409 })
     }
-    if (e instanceof Error && /PDF|文件/.test(e.message)) {
+    if (e instanceof Error && /PDF|文件|图片|发票/.test(e.message)) {
       return NextResponse.json({ ok: false, error: e.message }, { status: 400 })
     }
     const requestId = logServerError('POST /api/incoming-invoices', e)

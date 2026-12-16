@@ -11,6 +11,37 @@ import { getCurrentUser } from '@/server/auth'
 
 export const dynamic = 'force-dynamic'
 
+const InvoiceParsedSchema = z.object({
+  invoiceKind: z.enum(['special', 'ordinary', 'unknown']),
+  isRedLetter: z.boolean(),
+  invoiceNumber: z.string().max(32).nullable(),
+  invoiceDate: z.string().max(10).nullable(),
+  buyerName: z.string().max(200).nullable(),
+  buyerTaxNo: z.string().max(32).nullable(),
+  sellerName: z.string().max(200).nullable(),
+  sellerTaxNo: z.string().max(32).nullable(),
+  amountCents: z.number().int().nullable(),
+  taxCents: z.number().int().nullable(),
+  totalCents: z.number().int().nullable(),
+  remark: z.string().max(500).nullable(),
+  lines: z
+    .array(
+      z.object({
+        itemName: z.string().max(500),
+        spec: z.string().max(200).nullable(),
+        unit: z.string().max(20).nullable(),
+        quantity: z.number().nullable(),
+        unitPrice: z.number().nullable(),
+        taxRate: z.number().min(0).max(1),
+        taxExempt: z.boolean(),
+        amountCents: z.number().int(),
+        taxCents: z.number().int(),
+      }),
+    )
+    .max(100),
+  warnings: z.array(z.string().max(500)).max(50),
+})
+
 const ConfirmItemSchema = z.object({
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
   action: z.enum(['invoice', 'table']),
@@ -18,6 +49,8 @@ const ConfirmItemSchema = z.object({
   mapping: z.record(z.string(), z.number().int().min(0).max(49)).optional(),
   skipRowNos: z.array(z.number().int().min(2).max(1001)).max(1000).optional(),
   buyerTitleAck: z.boolean().optional(),
+  aiPrivacyAck: z.boolean().optional(),
+  invoiceParsed: InvoiceParsedSchema.optional(),
 })
 
 async function readFiles(req: NextRequest): Promise<{
@@ -25,6 +58,7 @@ async function readFiles(req: NextRequest): Promise<{
   mode: string
   items: z.infer<typeof ConfirmItemSchema>[]
   overrides: Array<{ entity?: 'customer' | 'supplier' | 'payment' | 'order' } | undefined>
+  aiPrivacyAck: boolean
 }> {
   const form = await req.formData()
   const mode = String(form.get('mode') ?? 'preview')
@@ -55,7 +89,7 @@ async function readFiles(req: NextRequest): Promise<{
     if (!parsed.success) throw new Error('确认参数不合法，请重新预览')
     items = parsed.data
   }
-  return { files, mode, items, overrides }
+  return { files, mode, items, overrides, aiPrivacyAck: form.get('aiPrivacyAck') === '1' }
 }
 
 /**
@@ -69,7 +103,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: 'UNAUTHORIZED' }, { status: 401 })
   }
   try {
-    const { files, mode, items, overrides } = await readFiles(req)
+    const { files, mode, items, overrides, aiPrivacyAck } = await readFiles(req)
     if (files.length === 0) {
       return NextResponse.json({ ok: false, error: '没有选择文件' }, { status: 400 })
     }
@@ -80,10 +114,10 @@ export async function POST(req: NextRequest) {
       const results = await confirmAssistantImport(files, items)
       return NextResponse.json({ ok: true, results })
     }
-    const previews = await previewAssistantImport(files, overrides)
+    const previews = await previewAssistantImport(files, overrides, { aiPrivacyAck })
     return NextResponse.json({ ok: true, previews })
   } catch (e) {
-    if (e instanceof Error && /文件|上限|参数|表格|映射|权限|管理员/.test(e.message)) {
+    if (e instanceof Error && /文件|上限|参数|表格|映射|权限|管理员|图片|视觉模型|隐私/.test(e.message)) {
       return NextResponse.json({ ok: false, error: e.message }, { status: 400 })
     }
     const requestId = logServerError('POST /api/dashboard-assistant/import', e)
