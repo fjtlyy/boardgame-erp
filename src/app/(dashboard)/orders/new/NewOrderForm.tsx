@@ -160,19 +160,24 @@ export function NewOrderForm({
       setAmountNeedsConfirm(true)
     }
     if (f.expectedShipDate) setExpectedShipDate(f.expectedShipDate)
-    if (result.product) {
-      const draft: DraftProduct = {
+    const draftProducts = result.products?.length
+      ? result.products
+      : result.product
+        ? [result.product]
+        : []
+    if (draftProducts.length > 0) {
+      const drafts: DraftProduct[] = draftProducts.map((prod) => ({
         draftId: generateClientId(),
-        name: result.product.name,
-        sets: result.product.sets,
-        components: result.product.components.map((c) => ({
+        name: prod.name,
+        sets: prod.sets,
+        components: prod.components.map((c) => ({
           draftId: generateClientId(),
           type: c.type,
           alias: c.alias ?? undefined,
           values: { ...c.values },
         })),
-      }
-      setProducts((ps) => [...ps, draft])
+      }))
+      setProducts((ps) => [...ps, ...drafts])
     }
     const sourceText = Object.entries(result.sources)
       .map(([k, v]) => `${k}=${v}`)

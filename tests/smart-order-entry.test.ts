@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   buildProductDraft,
+  buildProductsDraft,
   desensitizeForLlm,
   expandKeywordTokens,
   mergeLlmOutput,
@@ -247,5 +248,139 @@ describe('商品草稿组装', () => {
     expect(product?.components[0].type).toBe('card')
     expect(product?.components[0].values.sizeMm).toBe('63 x 88')
     expect(out['card.defaults']).toContain('默认值')
+  })
+})
+
+describe('多商品一句话建单回归（合成客户/商品名）', () => {
+  const TEXT =
+    '给德国客人Synthetic Kunde，创建个订单，两个产品，分别叫SYNTH CONNECTION 30和SYNTH CONNECTION 25，各1000套。两个产品盒子是白卡两头插盒，尺寸为77×109×20mm，CMYK印刷，表面处理哑膜。两个产品卡牌尺寸一样：74×105mm，CMYK印刷，表面处理哑膜，SYNTH CONNECTION 30卡牌数量为30张，SYNTH CONNECTION 25卡牌数量为25张。两个产品都有一张说明书，尺寸为140×200MM，十字折，CMYK印刷。'
+  const customers = [{ id: 'cust-syn', code: 'SYN', name: 'Synthetic Kunde' }]
+
+  it('拆两商品、各1000套、共享规格分发、差异张数分别落、说明书自定义配件', () => {
+    const { fields, sources } = parseOrderTextByRules(TEXT, { customers, now: NOW })
+    expect(fields.customerId).toBe('cust-syn')
+    expect(fields.products.map((p) => p.name)).toEqual([
+      'SYNTH CONNECTION 30',
+      'SYNTH CONNECTION 25',
+    ])
+    expect(fields.products.map((p) => p.sets)).toEqual([1000, 1000])
+    expect(fields.products.map((p) => p.card.quantity)).toEqual([30, 25])
+    for (const p of fields.products) {
+      expect(p.box.boxType).toBe('白卡两头插盒')
+      expect(p.box.outerSizeMm).toBe('77x109x20')
+      expect(p.box.outerPaper).toBe('白卡')
+      expect(p.box.finish).toBe('哑膜')
+      expect(p.box.remark).toBe('CMYK印刷')
+      expect(p.card.sizeMm).toBe('74 x 105')
+      expect(p.card.finish).toBe('哑膜')
+      expect(p.manual).toMatchObject({
+        quantity: 1,
+        sizeMm: '140 x 200',
+        fold: '十字折',
+        colorMode: 'CMYK',
+      })
+    }
+    expect(sources['products[0].card.quantity']).toBe('原文')
+
+    const { products, usedHistory } = buildProductsDraft(fields, sources, null)
+    expect(usedHistory).toBe(false)
+    expect(products).toHaveLength(2)
+    for (const [i, prod] of products.entries()) {
+      expect(prod.sets).toBe(1000)
+      const card = prod.components.find((c) => c.type === 'card')
+      const box = prod.components.find((c) => c.type === 'box')
+      const manual = prod.components.find((c) => c.type === 'custom')
+      expect(card?.values.quantity).toBe(i === 0 ? 30 : 25)
+      expect(card?.values.sizeMm).toBe('74 x 105')
+      expect(box?.values.outerSizeMm).toBe('77x109x20')
+      expect(box?.values.finish).toBe('哑膜')
+      expect(manual?.values.kindLabel).toBe('说明书')
+      expect(manual?.values.quantity).toBe(1)
+      const ext = manual?.values.extensions as Array<{ name: string; value: string }>
+      expect(ext).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: '尺寸', value: '140 x 200mm' }),
+          expect.objectContaining({ name: '折法', value: '十字折' }),
+          expect.objectContaining({ name: '印刷', value: 'CMYK' }),
+        ]),
+      )
+    }
+  })
+
+  it('明确规格不被其他客户历史覆盖，也不借历史配件', () => {
+    const { fields, sources } = parseOrderTextByRules(TEXT, { customers, now: NOW })
+    const otherHistory = rankHistoryProducts(
+      [
+        candidate({
+          orderId: 'o-other',
+          orderCode: 'ORD-OTHER',
+          customerId: 'cust-b',
+          customerName: '贝塔出版',
+          productName: '卡牌',
+          sets: 9999,
+        }),
+      ],
+      { customerId: 'cust-syn', keyword: '卡牌', now: NOW },
+    )[0]
+    const { products, usedHistory } = buildProductsDraft(fields, sources, otherHistory)
+    expect(usedHistory).toBe(false)
+    expect(products[0].components.find((c) => c.type === 'card')?.values.sizeMm).toBe('74 x 105')
+    expect(products[0].sets).toBe(1000)
+  })
+
+  it('AI 结构偏差容错：别名/数字字符串/嵌套解包部分采纳，不整段丢弃', () => {
+    const base = parseOrderTextByRules('给阿尔法游戏做卡牌', { customers: CUSTOMERS, now: NOW })
+    const merged = mergeLlmOutput(
+      base,
+      {
+        data: {
+          customer: '阿尔法游戏',
+          items: [
+            {
+              product_name: '星际卡牌',
+              quantity: '5,000套',
+              specs: {
+                cards: { count: '54张', size: '63x88mm', coating: '哑膜' },
+                boxes: { type: '插盒', dimensions: '90x120x30mm' },
+                instructions: { quantity: '1', size: '100x140mm', foldType: '对折' },
+              },
+            },
+          ],
+          total: '不存在的金额',
+        },
+      },
+      '给阿尔法游戏做 5000 套星际卡牌，54张，63x88，哑膜，插盒 90x120x30，说明书1张 100x140 对折',
+      CUSTOMERS,
+    )
+    expect(merged.warnings.join()).not.toContain('已忽略 AI 结果')
+    expect(merged.fields.products).toHaveLength(1)
+    expect(merged.fields.products[0]).toMatchObject({
+      name: '星际卡牌',
+      sets: 5000,
+    })
+    expect(merged.fields.products[0].card).toMatchObject({ quantity: 54, sizeMm: '63x88', finish: '哑膜' })
+    expect(merged.fields.products[0].box.outerSizeMm).toBe('90x120x30')
+    expect(merged.fields.products[0].manual).toMatchObject({ quantity: 1, sizeMm: '100x140', fold: '对折' })
+  })
+
+  it('AI 多商品拆分采纳，编造商品名丢弃', () => {
+    const base = parseOrderTextByRules(TEXT, { customers, now: NOW })
+    const merged = mergeLlmOutput(
+      base,
+      {
+        products: [
+          { name: 'SYNTH CONNECTION 30', sets: '1000套', card: { quantity: '30张' } },
+          { name: 'SYNTH CONNECTION 25', sets: 1000, card: { quantity: 25 } },
+          { name: '编造游戏', sets: 777 },
+        ],
+      },
+      TEXT,
+      customers,
+    )
+    expect(merged.fields.products.map((p) => p.name)).toEqual([
+      'SYNTH CONNECTION 30',
+      'SYNTH CONNECTION 25',
+    ])
+    expect(merged.warnings.join()).toContain('商品名在原文中找不到出处')
   })
 })

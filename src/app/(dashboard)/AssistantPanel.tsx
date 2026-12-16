@@ -9,6 +9,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { ASSISTANT_EXAMPLES, type OrderQueryFilter } from '@/lib/dashboard-assistant'
+import { componentSummary } from '@/lib/smart-order-entry'
 import type { AssistantReply } from '@/server/dashboard-assistant'
 
 type Turn = { question: string; reply: AssistantReply }
@@ -212,6 +213,22 @@ function ReplyCard({
                 </span>
                 <ArrowRight className="size-4 shrink-0 text-muted-foreground" />
               </Link>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
+      {reply.draft && (reply.draft.products?.length ?? 0) > 0 ? (
+        <ul className="space-y-1.5">
+          {reply.draft.products.map((prod, i) => (
+            <li key={i} className="rounded-md bg-background px-3 py-2 text-sm">
+              <span className="font-medium">{prod.name ?? '未命名商品'}</span>
+              <span className="text-muted-foreground"> · {prod.sets.toLocaleString()} 套</span>
+              {prod.components.length > 0 ? (
+                <span className="block text-xs text-muted-foreground">
+                  {prod.components.map((c) => componentSummary(c)).join(' + ')}
+                </span>
+              ) : null}
             </li>
           ))}
         </ul>

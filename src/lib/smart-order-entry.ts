@@ -105,8 +105,14 @@ export function componentSummary(c: HistoryComponent): string {
     if (typeof v.outerSizeMm === 'string' && v.outerSizeMm) parts.push(v.outerSizeMm)
     if (typeof v.finish === 'string' && v.finish) parts.push(v.finish)
     if (typeof v.quantity === 'number') parts.push(`×${v.quantity}个/套`)
-  } else if (typeof v.quantity === 'number') {
-    parts.push(`×${v.quantity}件/套`)
+  } else {
+    if (typeof v.sizeMm === 'string' && v.sizeMm) parts.push(v.sizeMm)
+    if (Array.isArray(v.extensions)) {
+      for (const node of v.extensions as Array<Record<string, unknown>>) {
+        if (typeof node?.value === 'string' && node.value.trim()) parts.push(node.value.trim())
+      }
+    }
+    if (typeof v.quantity === 'number') parts.push(`×${v.quantity}件/套`)
   }
   return parts.join(' ')
 }
@@ -411,41 +417,113 @@ export type SmartComponentDraft = {
   values: Record<string, unknown>
 }
 
+export type SmartCardFields = {
+  quantity: number | null
+  sizeMm: string | null
+  paperType: string | null
+  paperWeight: number | null
+  colorMode: string | null
+  finish: string | null
+  roundedCorner: boolean | null
+}
+
+export type SmartBoxFields = {
+  boxType: string | null
+  outerSizeMm: string | null
+  finish: string | null
+  outerPaper: string | null
+  remark: string | null
+}
+
+export type SmartManualFields = {
+  quantity: number | null
+  sizeMm: string | null
+  colorMode: string | null
+  finish: string | null
+  fold: string | null
+  remark: string | null
+}
+
+export type SmartProductFields = {
+  name: string | null
+  sets: number | null
+  card: SmartCardFields
+  box: SmartBoxFields
+  manual: SmartManualFields
+}
+
 export type SmartParseFields = {
   customerId: string | null
   customerNameHint: string | null
   title: string | null
+  /** 兼容旧单商品调用方：始终镜像 products[0] */
   productName: string | null
   sets: number | null
   poNumber: string | null
   currency: string | null
   totalAmount: number | null
   expectedShipDate: string | null
-  card: {
-    quantity: number | null
-    sizeMm: string | null
-    paperType: string | null
-    paperWeight: number | null
-    colorMode: string | null
-    finish: string | null
-    roundedCorner: boolean | null
-  }
-  box: {
-    boxType: string | null
-    outerSizeMm: string | null
-    finish: string | null
-  }
+  card: SmartCardFields
+  box: SmartBoxFields
+  manual: SmartManualFields
+  /** 多商品订单的完整结构；单商品时长度为 1 或 0 */
+  products: SmartProductFields[]
+}
+
+export type SmartProductDraft = {
+  name: string | null
+  sets: number
+  components: SmartComponentDraft[]
 }
 
 export type SmartParseResult = {
   engine: 'rule' | 'llm'
   fields: SmartParseFields
-  /** 可直接带入表单的商品草稿（已合并历史补全/默认值）；无商品信息时为 null */
-  product: { name: string | null; sets: number; components: SmartComponentDraft[] } | null
+  /** 兼容旧调用方：products[0] */
+  product: SmartProductDraft | null
+  /** 全部商品草稿（多商品订单逐个预填） */
+  products: SmartProductDraft[]
   sources: Record<string, string>
   warnings: string[]
-  /** 历史补全来源订单号（有则标注） */
+  /** 历史补全来源订单号（仅确实借用历史规格时标注） */
   historyOrderCode: string | null
+}
+
+export function emptySmartCard(): SmartCardFields {
+  return {
+    quantity: null,
+    sizeMm: null,
+    paperType: null,
+    paperWeight: null,
+    colorMode: null,
+    finish: null,
+    roundedCorner: null,
+  }
+}
+
+export function emptySmartBox(): SmartBoxFields {
+  return { boxType: null, outerSizeMm: null, finish: null, outerPaper: null, remark: null }
+}
+
+export function emptySmartManual(): SmartManualFields {
+  return {
+    quantity: null,
+    sizeMm: null,
+    colorMode: null,
+    finish: null,
+    fold: null,
+    remark: null,
+  }
+}
+
+export function emptySmartProduct(name: string | null = null): SmartProductFields {
+  return {
+    name,
+    sets: null,
+    card: emptySmartCard(),
+    box: emptySmartBox(),
+    manual: emptySmartManual(),
+  }
 }
 
 export function emptySmartFields(): SmartParseFields {
@@ -459,17 +537,24 @@ export function emptySmartFields(): SmartParseFields {
     currency: null,
     totalAmount: null,
     expectedShipDate: null,
-    card: {
-      quantity: null,
-      sizeMm: null,
-      paperType: null,
-      paperWeight: null,
-      colorMode: null,
-      finish: null,
-      roundedCorner: null,
-    },
-    box: { boxType: null, outerSizeMm: null, finish: null },
+    card: emptySmartCard(),
+    box: emptySmartBox(),
+    manual: emptySmartManual(),
+    products: [],
   }
+}
+
+/** 把 products[0] 镜像回旧单商品字段，保持既有调用方兼容 */
+export function syncLegacySmartFields(fields: SmartParseFields): SmartParseFields {
+  const first = fields.products[0]
+  if (first) {
+    fields.productName = first.name
+    fields.sets = first.sets
+    fields.card = first.card
+    fields.box = first.box
+    fields.manual = first.manual
+  }
+  return fields
 }
 
 export type CustomerRef = { id: string; code: string; name: string }
@@ -521,6 +606,53 @@ function isoDate(y: number, m: number, d: number): string | null {
 const EN_MONTHS: Record<string, number> = {
   jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
   jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
+}
+
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function cleanProductName(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^[《“"「『]+|[》”"」』]+$/g, '')
+    .replace(/^(?:产品|商品)\s*[:：]?\s*/i, '')
+    .trim()
+}
+
+/**
+ * 多商品名提取：分别叫 A 和 B / 分别是 A、B / 《A》和《B》。
+ * 名称可含空格与数字（如 CONNECTION 30），只按和/与/顿号拆分。
+ */
+export function extractMultiProductNames(text: string): string[] {
+  const t = text.replace(/，/g, ',').replace(/；/g, ';')
+  const patterns = [
+    /(?:分别(?:叫|是|为)|产品(?:分别)?(?:叫|是|为|有)|商品(?:分别)?(?:叫|是|为|有))\s*([^。;\n]+)/,
+    /(?:两个|两款|2个|2款)(?:产品|商品|游戏)\s*[:：]?\s*([^。;\n]+)/,
+  ]
+  for (const re of patterns) {
+    const m = t.match(re)
+    if (!m) continue
+    let chunk = m[1].split(/,?\s*(?:各|每(?:个|款)?\s*\d|每套|\d[\d,]*\s*套)/)[0]
+    chunk = chunk.replace(/^(?:叫|是|为)\s*/, '')
+    const names = chunk
+      .split(/\s*(?:和|与|、|\/)\s*/)
+      .map(cleanProductName)
+      .filter((n) => n.length >= 2 && !/^(?:产品|商品|游戏)$/.test(n))
+    const unique = [...new Map(names.map((n) => [normalizeProductName(n), n])).values()]
+    if (unique.length >= 2) return unique.slice(0, 20)
+  }
+  const quoted = [...t.matchAll(/《([^》]{2,60})》/g)].map((m) => cleanProductName(m[1]))
+  const uniqueQuoted = [...new Map(quoted.map((n) => [normalizeProductName(n), n])).values()]
+  return uniqueQuoted.length >= 2 ? uniqueQuoted.slice(0, 20) : []
+}
+
+function finishFromSegment(segment: string): string | null {
+  const m = segment.match(/(哑膜|光膜|亮膜|UV|烫金|烫银|压纹|布纹|linen|matte|gloss)/i)
+  if (!m) return null
+  const map: Record<string, string> = { matte: '哑膜', gloss: '光膜', linen: '布纹' }
+  return map[m[1].toLowerCase()] ?? m[1]
 }
 
 export function parseOrderTextByRules(
@@ -607,6 +739,10 @@ export function parseOrderTextByRules(
   } else if (/4c\s*\+\s*0c/i.test(t)) {
     fields.card.colorMode = '4c-0c'
     sources['card.colorMode'] = '原文'
+  } else if (/CMYK/i.test(t)) {
+    // 原文只说 CMYK 印刷、未说单双面：按四色双面预填，来源标注供核对
+    fields.card.colorMode = '4c-4c'
+    sources['card.colorMode'] = '原文（CMYK印刷，单双面请核对）'
   }
 
   const finish = t.match(/(哑膜|光膜|亮膜|UV|烫金|烫银|压纹|布纹|linen|matte|gloss)/i)
@@ -620,10 +756,79 @@ export function parseOrderTextByRules(
     sources['card.roundedCorner'] = '原文'
   }
 
-  const boxType = t.match(/(天地盖|插盒|抽屉盒|磁吸盒|铁盒|木盒|tuck box|rigid box|drawer box|magnetic box|tin box)/i)
+  const boxType = t.match(
+    /(白卡两头插盒|两头插盒|天地盖盒?|插盒|抽屉盒|磁吸盒|铁盒|木盒|tuck box|rigid box|drawer box|magnetic box|tin box)/i,
+  )
   if (boxType) {
     fields.box.boxType = boxType[1]
     sources['box.boxType'] = '原文'
+    if (/白卡/.test(boxType[1])) {
+      fields.box.outerPaper = '白卡'
+      sources['box.outerPaper'] = '原文'
+    }
+  }
+
+  // 分段规格：盒子句 / 卡牌句 / 说明书句各自提取，避免尺寸、工艺串配件
+  const sentences = t.split(/[。;\n]+/).map((x) => x.trim()).filter(Boolean)
+  const boxSentence = sentences.find((x) => /盒子|盒型|插盒|天地盖|抽屉盒|磁吸盒/.test(x))
+  if (boxSentence) {
+    const f = finishFromSegment(boxSentence)
+    if (f) {
+      fields.box.finish = f
+      sources['box.finish'] = '原文'
+    }
+    if (/CMYK/i.test(boxSentence)) {
+      fields.box.remark = 'CMYK印刷'
+      sources['box.remark'] = '原文'
+    }
+    if (!fields.box.outerPaper && /白卡/.test(boxSentence)) {
+      fields.box.outerPaper = '白卡'
+      sources['box.outerPaper'] = '原文'
+    }
+  }
+  const cardSentence = sentences.find((x) => /卡牌尺寸|卡牌数量|牌组|每套\s*\d+\s*张/.test(x))
+  if (cardSentence) {
+    const f = finishFromSegment(cardSentence)
+    if (f) {
+      fields.card.finish = f
+      sources['card.finish'] = '原文'
+    }
+    const cm = cardSentence.match(/(\d{2,3})\s*[x×*]\s*(\d{2,3})\s*(?:mm)?/i)
+    if (cm) {
+      fields.card.sizeMm = `${cm[1]} x ${cm[2]}`
+      sources['card.sizeMm'] = '原文'
+    }
+  }
+  const manualSentence = sentences.find((x) => /说明书|manual|instruction/i.test(x))
+  if (manualSentence) {
+    const mm = manualSentence.match(/(\d{2,4})\s*[x×*]\s*(\d{2,4})\s*(?:mm)?/i)
+    if (mm) {
+      fields.manual.sizeMm = `${mm[1]} x ${mm[2]}`
+      sources['manual.sizeMm'] = '原文'
+    }
+    const fold = manualSentence.match(/(十字折|对折|三折|四折|风琴折|折页|折叠)/)
+    if (fold) {
+      fields.manual.fold = fold[1]
+      sources['manual.fold'] = '原文'
+    }
+    if (/CMYK/i.test(manualSentence)) {
+      fields.manual.colorMode = 'CMYK'
+      sources['manual.colorMode'] = '原文'
+    }
+    const mf = finishFromSegment(manualSentence)
+    if (mf) {
+      fields.manual.finish = mf
+      sources['manual.finish'] = '原文'
+    }
+    const qty = manualSentence.match(/(?:各|每套|每盒)?\s*(\d+|一|两|二)\s*张说明书|说明书\s*(\d+)\s*张/)
+    if (qty) {
+      const raw = qty[1] ?? qty[2]
+      fields.manual.quantity = raw === '一' ? 1 : raw === '两' || raw === '二' ? 2 : Number(raw)
+      sources['manual.quantity'] = '原文'
+    } else if (/一张说明书|说明书一张|每套.*说明书/.test(manualSentence)) {
+      fields.manual.quantity = 1
+      sources['manual.quantity'] = '原文'
+    }
   }
 
   // PO 号
@@ -703,12 +908,15 @@ export function parseOrderTextByRules(
     sources.expectedShipDate = '原文'
   }
 
-  // 商品名：书名号/引号/「产品:」优先，其次品类词
+  // 商品名：多商品优先（分别叫 A 和 B），其次书名号/引号/「产品:」，最后品类词
+  const multiNames = extractMultiProductNames(text)
   const named =
     t.match(/《([^》]{1,60})》/) ??
     t.match(/(?:产品|商品|product|item)\s*[:：]\s*([^\n,，。;；]{1,60})/i) ??
     t.match(/[“"]([^”"]{2,60})[”"]/)
-  if (named) {
+  if (multiNames.length >= 2) {
+    sources.productName = '原文（多商品）'
+  } else if (named) {
     fields.productName = named[1].trim()
     sources.productName = '原文'
   } else if (/卡牌|卡组|playing cards|card game/i.test(t)) {
@@ -718,7 +926,42 @@ export function parseOrderTextByRules(
     fields.productName = '桌游'
     sources.productName = '原文（品类词）'
   }
-  if (fields.productName) {
+
+  // 组装 products：共享规格分发到每个商品，差异规格（卡牌张数/套数）逐商品落
+  const names = multiNames.length >= 2 ? multiNames : fields.productName ? [fields.productName] : []
+  const eachSets = t.match(/各\s*(\d[\d,]*)\s*(?:套|sets?\b)/i)
+  fields.products = names.map((name, i) => {
+    const product: SmartProductFields = {
+      name,
+      sets: eachSets ? parseNumberToken(eachSets[1]) : fields.sets,
+      card: { ...fields.card },
+      box: { ...fields.box },
+      manual: { ...fields.manual },
+    }
+    // 逐商品套数：名称附近的「N套」（非「各N套」共享时）
+    if (!eachSets && names.length > 1) {
+      const near = t.match(new RegExp(`${escapeRegExp(name)}[^。;\\n]{0,24}?(\\d[\\d,]*)\\s*套`, 'i'))
+      if (near) product.sets = parseNumberToken(near[1])
+    }
+    // 逐商品卡牌张数：NAME 卡牌数量为 N 张 / NAME N张
+    const cardQty =
+      t.match(new RegExp(`${escapeRegExp(name)}\\s*卡牌数量\\s*(?:为|是|:)?\\s*(\\d+)\\s*张`, 'i')) ??
+      t.match(new RegExp(`${escapeRegExp(name)}[^。;\\n]{0,16}?卡牌\\s*(\\d+)\\s*张`, 'i'))
+    if (cardQty) {
+      product.card.quantity = Number(cardQty[1])
+      sources[`products[${i}].card.quantity`] = '原文'
+    }
+    if (eachSets) sources[`products[${i}].sets`] = '原文（各套数）'
+    sources[`products[${i}].name`] = '原文'
+    return product
+  })
+  syncLegacySmartFields(fields)
+
+  if (fields.products.length > 1) {
+    const setsLabel = eachSets ? `各${fields.products[0].sets?.toLocaleString()}套` : ''
+    fields.title = `${names.join(' + ')}${setsLabel ? ` ${setsLabel}` : ''}`
+    sources.title = '原文（自动生成标题，可改）'
+  } else if (fields.productName) {
     fields.title = fields.sets
       ? `${fields.productName} ${fields.sets.toLocaleString()}套`
       : fields.productName
@@ -733,6 +976,38 @@ export function parseOrderTextByRules(
 const NullableString = z.string().trim().max(200).nullable().optional()
 const NullableNumber = z.number().finite().nullable().optional()
 
+const LlmCardSchema = z.object({
+  quantity: NullableNumber,
+  sizeMm: NullableString,
+  paperType: NullableString,
+  paperWeight: NullableNumber,
+  colorMode: NullableString,
+  finish: NullableString,
+  roundedCorner: z.boolean().nullable().optional(),
+})
+const LlmBoxSchema = z.object({
+  boxType: NullableString,
+  outerSizeMm: NullableString,
+  finish: NullableString,
+  outerPaper: NullableString,
+  remark: NullableString,
+})
+const LlmManualSchema = z.object({
+  quantity: NullableNumber,
+  sizeMm: NullableString,
+  colorMode: NullableString,
+  finish: NullableString,
+  fold: NullableString,
+  remark: NullableString,
+})
+const LlmProductSchema = z.object({
+  name: NullableString,
+  sets: NullableNumber,
+  card: LlmCardSchema.nullable().optional(),
+  box: LlmBoxSchema.nullable().optional(),
+  manual: LlmManualSchema.nullable().optional(),
+})
+
 export const LlmOrderOutputSchema = z.object({
   customerName: NullableString,
   title: NullableString,
@@ -742,29 +1017,166 @@ export const LlmOrderOutputSchema = z.object({
   currency: NullableString,
   totalAmount: NullableNumber,
   expectedShipDate: NullableString,
-  card: z
-    .object({
-      quantity: NullableNumber,
-      sizeMm: NullableString,
-      paperType: NullableString,
-      paperWeight: NullableNumber,
-      colorMode: NullableString,
-      finish: NullableString,
-      roundedCorner: z.boolean().nullable().optional(),
-    })
-    .nullable()
-    .optional(),
-  box: z
-    .object({
-      boxType: NullableString,
-      outerSizeMm: NullableString,
-      finish: NullableString,
-    })
-    .nullable()
-    .optional(),
+  card: LlmCardSchema.nullable().optional(),
+  box: LlmBoxSchema.nullable().optional(),
+  manual: LlmManualSchema.nullable().optional(),
+  products: z.array(LlmProductSchema).max(20).nullable().optional(),
 })
 
 export type LlmOrderOutput = z.infer<typeof LlmOrderOutputSchema>
+
+type RawObj = Record<string, unknown>
+
+function asObj(v: unknown): RawObj | null {
+  return v && typeof v === 'object' && !Array.isArray(v) ? (v as RawObj) : null
+}
+
+function pick(obj: RawObj | null, keys: string[]): unknown {
+  if (!obj) return undefined
+  for (const k of keys) if (obj[k] !== undefined) return obj[k]
+  return undefined
+}
+
+function normNumber(v: unknown): number | null | undefined {
+  if (v === undefined) return undefined
+  if (v === null || v === '') return null
+  if (typeof v === 'number') return Number.isFinite(v) ? v : undefined
+  if (typeof v === 'string') {
+    const m = v.replace(/,/g, '').match(/-?\d+(?:\.\d+)?/)
+    return m ? Number(m[0]) : undefined
+  }
+  return undefined
+}
+
+function normString(v: unknown): string | null | undefined {
+  if (v === undefined) return undefined
+  if (v === null) return null
+  if (typeof v === 'string') return v.trim() ? v.trim().slice(0, 200) : null
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v)
+  return undefined
+}
+
+function normBool(v: unknown): boolean | null | undefined {
+  if (v === undefined) return undefined
+  if (v === null) return null
+  if (typeof v === 'boolean') return v
+  if (typeof v === 'string') {
+    if (/^(true|yes|是|有|圆角)$/i.test(v.trim())) return true
+    if (/^(false|no|否|无|直角)$/i.test(v.trim())) return false
+  }
+  return undefined
+}
+
+function normSize(v: unknown): string | null | undefined {
+  const s = normString(v)
+  if (!s) return s
+  return s.replace(/\s*(?:mm|毫米)\s*$/i, '').replace(/[×*]/g, 'x').trim()
+}
+
+function normCard(raw: unknown): RawObj | undefined {
+  const o = asObj(raw)
+  if (!o) return raw === null ? undefined : undefined
+  return {
+    quantity: normNumber(pick(o, ['quantity', 'cardQuantity', 'count', 'cardsPerSet', 'perSet', '张数', '数量'])),
+    sizeMm: normSize(pick(o, ['sizeMm', 'size', 'dimensions', 'cardSize', '尺寸'])),
+    paperType: normString(pick(o, ['paperType', 'paper', 'material', '纸张', '纸张类型'])),
+    paperWeight: normNumber(pick(o, ['paperWeight', 'weight', 'gsm', '克重'])),
+    colorMode: normString(pick(o, ['colorMode', 'color', 'printing', 'print', '印刷', '印刷色'])),
+    finish: normString(pick(o, ['finish', 'surfaceFinish', 'coating', 'surface', '表面处理', '表面工艺', '工艺'])),
+    roundedCorner: normBool(pick(o, ['roundedCorner', 'rounded', '圆角'])),
+  }
+}
+
+function normBox(raw: unknown): RawObj | undefined {
+  const o = asObj(raw)
+  if (!o) return undefined
+  return {
+    boxType: normString(pick(o, ['boxType', 'type', 'style', '盒型'])),
+    outerSizeMm: normSize(pick(o, ['outerSizeMm', 'outerSize', 'sizeMm', 'size', 'dimensions', '外尺寸', '尺寸'])),
+    finish: normString(pick(o, ['finish', 'surfaceFinish', 'coating', 'surface', '表面处理', '表面工艺', '工艺'])),
+    outerPaper: normString(pick(o, ['outerPaper', 'paper', 'material', '外纸', '材质'])),
+    remark: normString(pick(o, ['remark', 'note', 'printing', 'print', '备注', '印刷'])),
+  }
+}
+
+function normManual(raw: unknown): RawObj | undefined {
+  const o = asObj(raw)
+  if (!o) return undefined
+  return {
+    quantity: normNumber(pick(o, ['quantity', 'count', '数量'])),
+    sizeMm: normSize(pick(o, ['sizeMm', 'size', 'dimensions', '尺寸'])),
+    colorMode: normString(pick(o, ['colorMode', 'color', 'printing', 'print', '印刷'])),
+    finish: normString(pick(o, ['finish', 'surfaceFinish', 'coating', '表面处理', '工艺'])),
+    fold: normString(pick(o, ['fold', 'folding', 'foldType', '折法', '折叠'])),
+    remark: normString(pick(o, ['remark', 'note', '备注'])),
+  }
+}
+
+function normProduct(raw: unknown, shared: RawObj): RawObj | null {
+  const o = asObj(raw)
+  if (!o) return null
+  const specs = asObj(pick(o, ['specs', 'spec', 'components', 'accessories', '配件'])) ?? o
+  return {
+    name: normString(pick(o, ['name', 'productName', 'product_name', 'title', 'gameName', '产品名', '商品名', '名称'])),
+    sets: normNumber(pick(o, ['sets', 'setQuantity', 'quantity', 'qty', 'units', '套数', '数量'])),
+    card: normCard(pick(specs, ['card', 'cards', 'cardSpec', '卡牌']) ?? shared.card),
+    box: normBox(pick(specs, ['box', 'boxes', 'boxSpec', '盒子', '外盒']) ?? shared.box),
+    manual: normManual(
+      pick(specs, ['manual', 'instructions', 'instruction', 'manualSpec', '说明书']) ?? shared.manual,
+    ),
+  }
+}
+
+/**
+ * AI 输出容错归一：解包 data/result/order、字段别名、数字字符串、单位后缀、
+ * products/items 数组与单商品对象。单个坏字段丢弃，不整段拒绝。
+ */
+export function normalizeLlmOrderOutput(raw: unknown): LlmOrderOutput | null {
+  let root = asObj(raw)
+  if (!root) return null
+  for (const key of ['data', 'result', 'order', 'draft', 'output']) {
+    const inner = asObj(root[key])
+    if (inner && Object.keys(inner).length > 0) {
+      root = { ...root, ...inner }
+      break
+    }
+  }
+  const shared: RawObj = {
+    card: pick(root, ['card', 'cards', 'cardSpec', '卡牌']),
+    box: pick(root, ['box', 'boxes', 'boxSpec', '盒子', '外盒']),
+    manual: pick(root, ['manual', 'instructions', 'instruction', 'manualSpec', '说明书']),
+  }
+  const rawProducts = pick(root, ['products', 'items', 'orderItems', 'productList', '商品', '产品'])
+  let products: RawObj[] | undefined
+  if (Array.isArray(rawProducts)) {
+    products = rawProducts
+      .map((item) => normProduct(item, shared))
+      .filter((x): x is RawObj => x !== null)
+  } else if (asObj(rawProducts)) {
+    const one = normProduct(rawProducts, shared)
+    products = one ? [one] : undefined
+  }
+  const normalized: RawObj = {
+    customerName: normString(pick(root, ['customerName', 'customer_name', 'customer', 'client', 'clientName', '客户', '客户名'])),
+    title: normString(pick(root, ['title', 'orderTitle', '标题'])),
+    productName: normString(pick(root, ['productName', 'product_name', 'gameName', '产品名', '商品名'])),
+    sets: normNumber(pick(root, ['sets', 'setQuantity', 'quantity', 'qty', '套数'])),
+    poNumber: normString(pick(root, ['poNumber', 'po_number', 'po', 'poNo', '订单号'])),
+    currency: normString(pick(root, ['currency', '币种'])),
+    totalAmount: normNumber(pick(root, ['totalAmount', 'total_amount', 'amount', 'total', '金额', '总价'])),
+    expectedShipDate: normString(pick(root, ['expectedShipDate', 'shipDate', 'deliveryDate', '交期', '出货日'])),
+    card: normCard(shared.card),
+    box: normBox(shared.box),
+    manual: normManual(shared.manual),
+    products,
+  }
+  const parsed = LlmOrderOutputSchema.safeParse(normalized)
+  if (!parsed.success) return null
+  const hasUsable = Object.values(parsed.data).some(
+    (v) => v !== undefined && v !== null && !(Array.isArray(v) && v.length === 0),
+  )
+  return hasUsable ? parsed.data : null
+}
 
 /** 原文是否包含某数值（忽略千分位逗号与小数尾零） */
 export function numberAppearsInText(value: number, text: string): boolean {
@@ -781,6 +1193,8 @@ export function numberAppearsInText(value: number, text: string): boolean {
  * 把模型输出并入规则结果并做防编造校验：
  * 金额、套数、每套张数、克重、日期、PO 号必须能在原文中找到出处，
  * 找不到就丢弃并警告；客户只接受与已有客户/别名匹配且原文出现过的。
+ * 结构偏差先归一容错，单个坏字段丢弃、其余部分采纳，不整段拒绝。
+ * 原文/规则已明确的规格优先，AI 与历史都不得覆盖。
  */
 export function mergeLlmOutput(
   base: { fields: SmartParseFields; sources: Record<string, string>; warnings: string[] },
@@ -792,14 +1206,21 @@ export function mergeLlmOutput(
   const fields: SmartParseFields = JSON.parse(JSON.stringify(base.fields))
   const sources = { ...base.sources }
   const warnings = [...base.warnings]
-  const parsed = LlmOrderOutputSchema.safeParse(llmRaw)
-  if (!parsed.success) {
-    warnings.push('AI 返回结构不符合预期，已忽略 AI 结果，仅用规则解析')
+  const llm = normalizeLlmOrderOutput(llmRaw)
+  if (!llm) {
+    warnings.push('AI 返回结构无法识别，已忽略 AI 结果，仅用规则解析')
     return { fields, sources, warnings }
   }
-  const llm = parsed.data
   const drop = (label: string) =>
     warnings.push(`AI 给出的${label}在原文中找不到出处，已丢弃（防编造）`)
+  const textHas = (v: string) =>
+    originalText.toLowerCase().includes(v.toLowerCase()) ||
+    // 尺寸类：数字组都在原文即可（分隔符写法可不同）
+    (/\d/.test(v) &&
+      v
+        .split(/[^0-9.]+/)
+        .filter(Boolean)
+        .every((n) => numberAppearsInText(Number(n), originalText)))
 
   if (!fields.customerId && llm.customerName) {
     const m = matchCustomerInText(llm.customerName, customers, aliases)
@@ -815,16 +1236,6 @@ export function mergeLlmOutput(
   if (llm.title && !fields.title) {
     fields.title = llm.title
     sources.title = 'AI推断'
-  }
-  if (llm.productName && !fields.productName) {
-    fields.productName = llm.productName
-    sources.productName = 'AI推断'
-  }
-  if (llm.sets != null && fields.sets == null) {
-    if (numberAppearsInText(llm.sets, originalText)) {
-      fields.sets = llm.sets
-      sources.sets = 'AI推断（原文有出处）'
-    } else drop('套数')
   }
   if (llm.totalAmount != null && fields.totalAmount == null) {
     if (numberAppearsInText(llm.totalAmount, originalText)) {
@@ -846,7 +1257,6 @@ export function mergeLlmOutput(
     const d = llm.expectedShipDate
     const [y, mo, da] = d.split('-').map(Number)
     const valid = /^\d{4}-\d{2}-\d{2}$/.test(d) && isoDate(y, mo, da) === d
-    // 日期出处：原文含完整日期，或含月/日数字组合
     const inText =
       originalText.includes(d) ||
       (valid &&
@@ -859,53 +1269,137 @@ export function mergeLlmOutput(
       sources.expectedShipDate = 'AI推断（原文有出处）'
     } else drop('交期')
   }
-  const card = llm.card ?? {}
-  if (card.quantity != null && fields.card.quantity == null) {
-    if (numberAppearsInText(card.quantity, originalText)) {
-      fields.card.quantity = card.quantity
-      sources['card.quantity'] = 'AI推断（原文有出处）'
-    } else drop('每套张数')
+
+  // AI 商品列表：名称须在原文出现；规则已拆出多商品时按名合并只补缺失，
+  // 规则只有品类词单商品而 AI 拆出多商品时采纳 AI 拆分（规格仍逐字段校验出处）。
+  type LlmProduct = NonNullable<LlmOrderOutput['products']>[number]
+  const llmProducts: LlmProduct[] = (llm.products ?? []).filter(
+    (prod) => prod.name && textHas(prod.name),
+  )
+  if ((llm.products?.length ?? 0) > llmProducts.length) {
+    warnings.push('AI 给出的部分商品名在原文中找不到出处，已丢弃（防编造）')
   }
-  if (card.sizeMm && !fields.card.sizeMm) {
-    fields.card.sizeMm = card.sizeMm
-    sources['card.sizeMm'] = 'AI推断'
+  const ruleIsGenericSingle =
+    fields.products.length <= 1 &&
+    (!fields.products[0]?.name || ['卡牌', '桌游'].includes(fields.products[0].name))
+  if (ruleIsGenericSingle && llmProducts.length === 1 && llmProducts[0].name) {
+    if (fields.products.length === 0) {
+      fields.products = [
+        { name: llmProducts[0].name, sets: null, card: emptySmartCard(), box: emptySmartBox(), manual: emptySmartManual() },
+      ]
+    } else {
+      fields.products[0].name = llmProducts[0].name
+    }
+    sources.productName = 'AI推断（名称原文有出处）'
   }
-  if (card.paperType && !fields.card.paperType) {
-    fields.card.paperType = card.paperType
-    sources['card.paperType'] = 'AI推断'
-  }
-  if (card.paperWeight != null && fields.card.paperWeight == null) {
-    if (numberAppearsInText(card.paperWeight, originalText)) {
-      fields.card.paperWeight = card.paperWeight
-      sources['card.paperWeight'] = 'AI推断（原文有出处）'
-    } else drop('纸张克重')
-  }
-  if (card.colorMode && !fields.card.colorMode) {
-    fields.card.colorMode = card.colorMode
-    sources['card.colorMode'] = 'AI推断'
-  }
-  if (card.finish && !fields.card.finish) {
-    fields.card.finish = card.finish
-    sources['card.finish'] = 'AI推断'
-  }
-  if (card.roundedCorner != null && fields.card.roundedCorner == null) {
-    fields.card.roundedCorner = card.roundedCorner
-    sources['card.roundedCorner'] = 'AI推断'
-  }
-  const box = llm.box ?? {}
-  if (box.boxType && !fields.box.boxType) {
-    fields.box.boxType = box.boxType
-    sources['box.boxType'] = 'AI推断'
-  }
-  if (box.outerSizeMm && !fields.box.outerSizeMm) {
-    fields.box.outerSizeMm = box.outerSizeMm
-    sources['box.outerSizeMm'] = 'AI推断'
-  }
-  if (box.finish && !fields.box.finish) {
-    fields.box.finish = box.finish
-    sources['box.finish'] = 'AI推断'
+  if (llmProducts.length > 1 && ruleIsGenericSingle) {
+    fields.products = llmProducts.map((prod) => ({
+      name: prod.name ?? null,
+      sets: null,
+      card: emptySmartCard(),
+      box: emptySmartBox(),
+      manual: emptySmartManual(),
+    }))
+    sources.productName = 'AI推断（多商品，名称原文有出处）'
+  } else if (fields.products.length === 0 && llmProducts.length === 1) {
+    fields.products = [
+      {
+        name: llmProducts[0].name ?? llm.productName ?? null,
+        sets: null,
+        card: emptySmartCard(),
+        box: emptySmartBox(),
+        manual: emptySmartManual(),
+      },
+    ]
+  } else if (fields.products.length === 0 && llm.productName && textHas(llm.productName)) {
+    fields.products = [
+      {
+        name: llm.productName,
+        sets: null,
+        card: emptySmartCard(),
+        box: emptySmartBox(),
+        manual: emptySmartManual(),
+      },
+    ]
+    sources.productName = 'AI推断'
   }
 
+  const sharedCard = llm.card ?? {}
+  const sharedBox = llm.box ?? {}
+  const sharedManual = llm.manual ?? {}
+
+  fields.products.forEach((product, i) => {
+    const prod =
+      llmProducts.find(
+        (x) => x.name && product.name && normalizeProductName(x.name) === normalizeProductName(product.name),
+      ) ?? (fields.products.length === 1 ? llmProducts[0] : undefined)
+    const aiSets = prod?.sets ?? (fields.products.length === 1 ? llm.sets : null)
+    if (aiSets != null && product.sets == null) {
+      if (numberAppearsInText(aiSets, originalText)) {
+        product.sets = aiSets
+        sources[`products[${i}].sets`] = 'AI推断（原文有出处）'
+      } else drop(`商品「${product.name ?? i + 1}」套数`)
+    }
+    const card = { ...sharedCard, ...(prod?.card ?? {}) }
+    if (card.quantity != null && product.card.quantity == null) {
+      if (numberAppearsInText(card.quantity, originalText)) {
+        product.card.quantity = card.quantity
+        sources[`products[${i}].card.quantity`] = 'AI推断（原文有出处）'
+      } else drop(`商品「${product.name ?? i + 1}」每套张数`)
+    }
+    const fillStr = (
+      target: Record<string, unknown>,
+      key: string,
+      value: string | null | undefined,
+      label: string,
+    ) => {
+      if (!value || target[key]) return
+      if (!textHas(value) && !/CMYK|4c|哑膜|光膜|亮膜|UV|烫金|烫银|压纹|布纹|插盒|天地盖|抽屉盒|磁吸盒|铁盒|木盒|十字折|对折|三折|四折|风琴折/i.test(value)) {
+        drop(label)
+        return
+      }
+      target[key] = value
+      sources[`products[${i}].${label}`] = 'AI推断'
+    }
+    fillStr(product.card as unknown as Record<string, unknown>, 'sizeMm', card.sizeMm, 'card.sizeMm')
+    fillStr(product.card as unknown as Record<string, unknown>, 'paperType', card.paperType, 'card.paperType')
+    fillStr(product.card as unknown as Record<string, unknown>, 'colorMode', card.colorMode, 'card.colorMode')
+    fillStr(product.card as unknown as Record<string, unknown>, 'finish', card.finish, 'card.finish')
+    if (card.paperWeight != null && product.card.paperWeight == null) {
+      if (numberAppearsInText(card.paperWeight, originalText)) {
+        product.card.paperWeight = card.paperWeight
+        sources[`products[${i}].card.paperWeight`] = 'AI推断（原文有出处）'
+      } else drop('纸张克重')
+    }
+    if (card.roundedCorner != null && product.card.roundedCorner == null) {
+      product.card.roundedCorner = card.roundedCorner
+      sources[`products[${i}].card.roundedCorner`] = 'AI推断'
+    }
+    const box = { ...sharedBox, ...(prod?.box ?? {}) }
+    fillStr(product.box as unknown as Record<string, unknown>, 'boxType', box.boxType, 'box.boxType')
+    fillStr(product.box as unknown as Record<string, unknown>, 'outerSizeMm', box.outerSizeMm, 'box.outerSizeMm')
+    fillStr(product.box as unknown as Record<string, unknown>, 'finish', box.finish, 'box.finish')
+    fillStr(product.box as unknown as Record<string, unknown>, 'outerPaper', box.outerPaper, 'box.outerPaper')
+    fillStr(product.box as unknown as Record<string, unknown>, 'remark', box.remark, 'box.remark')
+    const manual = { ...sharedManual, ...(prod?.manual ?? {}) }
+    if (manual.quantity != null && product.manual.quantity == null) {
+      if (numberAppearsInText(manual.quantity, originalText)) {
+        product.manual.quantity = manual.quantity
+        sources[`products[${i}].manual.quantity`] = 'AI推断（原文有出处）'
+      } else drop('说明书数量')
+    }
+    fillStr(product.manual as unknown as Record<string, unknown>, 'sizeMm', manual.sizeMm, 'manual.sizeMm')
+    fillStr(product.manual as unknown as Record<string, unknown>, 'colorMode', manual.colorMode, 'manual.colorMode')
+    fillStr(product.manual as unknown as Record<string, unknown>, 'finish', manual.finish, 'manual.finish')
+    fillStr(product.manual as unknown as Record<string, unknown>, 'fold', manual.fold, 'manual.fold')
+    fillStr(product.manual as unknown as Record<string, unknown>, 'remark', manual.remark, 'manual.remark')
+  })
+
+  if (fields.products.length > 1 && !fields.title) {
+    fields.title = fields.products.map((p) => p.name).filter(Boolean).join(' + ')
+    sources.title = 'AI推断（自动生成标题，可改）'
+  }
+  syncLegacySmartFields(fields)
   return { fields, sources, warnings }
 }
 
@@ -949,108 +1443,224 @@ export function desensitizeForLlm(
 
 // ─── 商品草稿组装：原文规格 + 历史补全 + 默认值 ───────────────────────────────
 
+function hasCardSpec(p: SmartProductFields): boolean {
+  return Object.values(p.card).some((v) => v != null)
+}
+function hasBoxSpec(p: SmartProductFields): boolean {
+  return Object.values(p.box).some((v) => v != null)
+}
+function hasManualSpec(p: SmartProductFields): boolean {
+  return Object.values(p.manual).some((v) => v != null)
+}
+
+/** 原文规格是否已足够完整，无需借历史规格（盒+卡+说明书关键字段齐全） */
+export function smartSpecsExplicit(fields: SmartParseFields): boolean {
+  if (fields.products.length === 0) return false
+  return fields.products.every(
+    (p) =>
+      p.card.sizeMm &&
+      p.card.quantity != null &&
+      p.box.outerSizeMm &&
+      (p.manual.sizeMm || !hasManualSpec(p)),
+  )
+}
+
+function manualComponent(manual: SmartManualFields): SmartComponentDraft {
+  const extensions: Array<Record<string, unknown>> = []
+  const add = (id: string, name: string, value: string | null) => {
+    if (value) extensions.push({ id, name, valueType: 'text', value })
+  }
+  add('sizeMm', '尺寸', manual.sizeMm ? `${manual.sizeMm}mm` : null)
+  add('fold', '折法', manual.fold)
+  add('colorMode', '印刷', manual.colorMode)
+  add('finish', '表面工艺', manual.finish)
+  add('remark', '备注', manual.remark)
+  return {
+    type: 'custom',
+    alias: '说明书',
+    values: {
+      kindLabel: '说明书',
+      quantity: manual.quantity ?? 1,
+      ...(extensions.length ? { extensions } : {}),
+    },
+  }
+}
+
+function componentsFromExplicit(
+  product: SmartProductFields,
+  outSources: Record<string, string>,
+  index: number,
+): SmartComponentDraft[] {
+  const components: SmartComponentDraft[] = []
+  const prefix = `products[${index}]`
+  if (hasCardSpec(product) || product.name === '卡牌' || !hasBoxSpec(product)) {
+    const values: Record<string, unknown> = {
+      alias: '卡牌',
+      quantity: product.card.quantity ?? 54,
+      shape: 'rect',
+      sizeMm: product.card.sizeMm ?? '63 x 88',
+      paperType: product.card.paperType ?? '300g黑芯纸',
+      colorMode: product.card.colorMode ?? '4c-4c',
+      roundedCorner: product.card.roundedCorner ?? true,
+      cornerRadiusMm: 3.5,
+      independentPack: false,
+    }
+    if (product.card.paperWeight != null) values.paperWeight = product.card.paperWeight
+    if (product.card.finish) values.finish = product.card.finish
+    components.push({ type: 'card', alias: '卡牌', values })
+    const defaulted: string[] = []
+    if (product.card.quantity == null) defaulted.push('每套张数54')
+    if (!product.card.sizeMm) defaulted.push('尺寸63x88')
+    if (!product.card.paperType) defaulted.push('300g黑芯纸')
+    if (!product.card.colorMode) defaulted.push('双面彩印')
+    if (defaulted.length) {
+      outSources[`${prefix}.card.defaults`] = `默认值（${defaulted.join('、')}，请核对）`
+      if (index === 0) outSources['card.defaults'] = outSources[`${prefix}.card.defaults`]
+    }
+  }
+  if (hasBoxSpec(product)) {
+    const values: Record<string, unknown> = {
+      alias: '外盒',
+      quantity: 1,
+      outerSizeMm: product.box.outerSizeMm ?? '',
+      outerPaper: product.box.outerPaper ?? '157g铜版纸',
+      // 原文给了白卡等外纸时不默认套灰板芯纸，留待确认避免误导
+      innerCardboard: product.box.outerPaper ? '待确认' : '1200g灰板',
+      hasInsert: false,
+    }
+    if (product.box.boxType) values.boxType = product.box.boxType
+    if (product.box.finish) values.finish = product.box.finish
+    if (product.box.remark) values.remark = product.box.remark
+    components.push({ type: 'box', alias: '外盒', values })
+    if (!product.box.outerSizeMm) {
+      outSources[`${prefix}.box.defaults`] = '盒子外尺寸未识别，请补填；外纸/芯纸为默认值'
+    } else if (product.box.outerPaper) {
+      outSources[`${prefix}.box.innerCardboard`] = '芯纸待确认（原文只给了外纸）'
+    }
+  }
+  if (hasManualSpec(product)) {
+    components.push(manualComponent(product.manual))
+  }
+  return components
+}
+
 /**
- * 组装可带入表单的商品草稿：
- * - 有历史卡片时以其配件为底，原文明确给出的规格覆盖，缺失字段标注历史来源；
- * - 无历史时按原文规格新建卡牌/盒子配件，必填缺失用默认值并标注。
+ * 组装全部商品草稿：
+ * - 原文明确规格优先，逐商品生成卡牌/盒子/说明书配件；
+ * - 历史卡片仅在单商品且有缺失时补缺失字段/缺失配件类型，
+ *   已明确的字段与配件绝不被历史（尤其其他客户）覆盖；
+ * - 返回 usedHistory 表示确实借用了历史，界面据此才显示跨客户警告。
  */
+export function buildProductsDraft(
+  fields: SmartParseFields,
+  sources: Record<string, string>,
+  history: HistoryProductCard | null,
+): {
+  products: SmartProductDraft[]
+  sources: Record<string, string>
+  usedHistory: boolean
+} {
+  const outSources = { ...sources }
+  const productFields =
+    fields.products.length > 0
+      ? fields.products
+      : fields.productName || hasCardSpec({ name: null, sets: null, card: fields.card, box: fields.box, manual: fields.manual }) || hasBoxSpec({ name: null, sets: null, card: fields.card, box: fields.box, manual: fields.manual })
+        ? [
+            {
+              name: fields.productName,
+              sets: fields.sets,
+              card: fields.card,
+              box: fields.box,
+              manual: fields.manual,
+            },
+          ]
+        : history
+          ? [
+              {
+                name: history.productName,
+                sets: history.sets,
+                card: emptySmartCard(),
+                box: emptySmartBox(),
+                manual: emptySmartManual(),
+              },
+            ]
+          : []
+  if (productFields.length === 0) return { products: [], sources: outSources, usedHistory: false }
+
+  let usedHistory = false
+  const products = productFields.map((product, index) => {
+    const sets = product.sets ?? (index === 0 ? history?.sets : null) ?? 1000
+    if (product.sets == null) {
+      outSources[`products[${index}].sets`] =
+        index === 0 && history?.sets ? `历史订单 ${history.orderCode}` : '默认值（1000套，请确认）'
+      if (index === 0 && history?.sets) usedHistory = true
+    }
+    let components = componentsFromExplicit(product, outSources, index)
+
+    // 历史只补：单商品、且原文缺配件类型或卡牌关键字段时
+    if (history && productFields.length === 1) {
+      const explicitTypes = new Set(components.map((c) => c.type))
+      const cardMissingKey =
+        !product.card.sizeMm || product.card.quantity == null || !product.card.paperType
+      if (cardMissingKey || history.components.some((c) => !explicitTypes.has(c.type))) {
+        const merged: SmartComponentDraft[] = []
+        for (const hc of history.components) {
+          const explicit = components.find((c) => c.type === hc.type)
+          if (!explicit) {
+            // 原文没提的配件类型才借历史（如只说卡牌、历史带盒子）
+            if (hc.type === 'custom' && hasManualSpec(product)) continue
+            const values = { ...hc.values }
+            delete values.sku
+            merged.push({ type: hc.type, alias: hc.alias, values })
+            usedHistory = true
+          } else if (hc.type === 'card') {
+            // 卡牌只补缺失字段，原文明确值保留
+            const values = { ...explicit.values }
+            let borrowed = false
+            for (const key of ['quantity', 'sizeMm', 'paperType', 'paperWeight', 'finish', 'colorMode']) {
+              const explicitVal =
+                key === 'quantity'
+                  ? product.card.quantity
+                  : key === 'sizeMm'
+                    ? product.card.sizeMm
+                    : key === 'paperType'
+                      ? product.card.paperType
+                      : key === 'paperWeight'
+                        ? product.card.paperWeight
+                        : key === 'finish'
+                          ? product.card.finish
+                          : product.card.colorMode
+              if (explicitVal == null && hc.values[key] != null) {
+                values[key] = hc.values[key]
+                borrowed = true
+              }
+            }
+            if (borrowed) usedHistory = true
+            merged.push({ ...explicit, values })
+          } else {
+            merged.push(explicit)
+          }
+        }
+        for (const c of components) {
+          if (!merged.some((m) => m.type === c.type)) merged.push(c)
+        }
+        components = merged
+        if (usedHistory) outSources.components = `缺失规格参考历史订单 ${history.orderCode}`
+      }
+    }
+
+    return { name: product.name ?? (index === 0 ? history?.productName ?? null : null), sets, components }
+  })
+
+  return { products, sources: outSources, usedHistory }
+}
+
+/** 兼容旧调用方：单商品草稿 */
 export function buildProductDraft(
   fields: SmartParseFields,
   sources: Record<string, string>,
   history: HistoryProductCard | null,
 ): { product: SmartParseResult['product']; sources: Record<string, string> } {
-  const outSources = { ...sources }
-  const hasCardSpec = Object.values(fields.card).some((v) => v != null)
-  const hasBoxSpec = Object.values(fields.box).some((v) => v != null)
-  if (!fields.productName && !hasCardSpec && !hasBoxSpec && !history) {
-    return { product: null, sources: outSources }
-  }
-
-  const sets = fields.sets ?? history?.sets ?? 1000
-  if (fields.sets == null) {
-    outSources.sets = history?.sets ? `历史订单 ${history.orderCode}` : '默认值（1000套，请确认）'
-  }
-
-  let components: SmartComponentDraft[]
-  if (history) {
-    components = history.components.map((c) => {
-      const values = { ...c.values }
-      delete values.sku
-      return { type: c.type, alias: c.alias, values }
-    })
-    outSources.components = `历史订单 ${history.orderCode}`
-    // 原文规格覆盖历史同类配件
-    const cardCmp = components.find((c) => c.type === 'card')
-    if (cardCmp && hasCardSpec) {
-      if (fields.card.quantity != null) cardCmp.values.quantity = fields.card.quantity
-      if (fields.card.sizeMm) cardCmp.values.sizeMm = fields.card.sizeMm
-      if (fields.card.paperType) cardCmp.values.paperType = fields.card.paperType
-      if (fields.card.paperWeight != null) cardCmp.values.paperWeight = fields.card.paperWeight
-      if (fields.card.colorMode) cardCmp.values.colorMode = fields.card.colorMode
-      if (fields.card.finish) cardCmp.values.finish = fields.card.finish
-      if (fields.card.roundedCorner != null) {
-        cardCmp.values.roundedCorner = fields.card.roundedCorner
-        if (fields.card.roundedCorner && cardCmp.values.cornerRadiusMm == null) {
-          cardCmp.values.cornerRadiusMm = 3.5
-        }
-      }
-    }
-    const boxCmp = components.find((c) => c.type === 'box')
-    if (boxCmp && hasBoxSpec) {
-      if (fields.box.boxType) boxCmp.values.boxType = fields.box.boxType
-      if (fields.box.outerSizeMm) boxCmp.values.outerSizeMm = fields.box.outerSizeMm
-      if (fields.box.finish) boxCmp.values.finish = fields.box.finish
-    }
-  } else {
-    components = []
-    if (hasCardSpec || fields.productName === '卡牌' || !hasBoxSpec) {
-      const values: Record<string, unknown> = {
-        alias: '卡牌',
-        quantity: fields.card.quantity ?? 54,
-        shape: 'rect',
-        sizeMm: fields.card.sizeMm ?? '63 x 88',
-        paperType: fields.card.paperType ?? '300g黑芯纸',
-        colorMode: fields.card.colorMode ?? '4c-4c',
-        roundedCorner: fields.card.roundedCorner ?? true,
-        cornerRadiusMm: 3.5,
-        independentPack: false,
-      }
-      if (fields.card.paperWeight != null) values.paperWeight = fields.card.paperWeight
-      if (fields.card.finish) values.finish = fields.card.finish
-      components.push({ type: 'card', alias: '卡牌', values })
-      const defaulted: string[] = []
-      if (fields.card.quantity == null) defaulted.push('每套张数54')
-      if (!fields.card.sizeMm) defaulted.push('尺寸63x88')
-      if (!fields.card.paperType) defaulted.push('300g黑芯纸')
-      if (!fields.card.colorMode) defaulted.push('双面彩印')
-      if (defaulted.length) {
-        outSources['card.defaults'] = `默认值（${defaulted.join('、')}，请核对）`
-      }
-    }
-    if (hasBoxSpec) {
-      const values: Record<string, unknown> = {
-        alias: '外盒',
-        quantity: 1,
-        outerSizeMm: fields.box.outerSizeMm ?? '',
-        outerPaper: '157g铜版纸',
-        innerCardboard: '1200g灰板',
-        hasInsert: false,
-      }
-      if (fields.box.boxType) values.boxType = fields.box.boxType
-      if (fields.box.finish) values.finish = fields.box.finish
-      components.push({ type: 'box', alias: '外盒', values })
-      if (!fields.box.outerSizeMm) {
-        outSources['box.defaults'] = '盒子外尺寸未识别，请补填；外纸/芯纸为默认值'
-      }
-    }
-  }
-
-  return {
-    product: {
-      name: fields.productName ?? history?.productName ?? null,
-      sets,
-      components,
-    },
-    sources: outSources,
-  }
+  const { products, sources: out } = buildProductsDraft(fields, sources, history)
+  return { product: products[0] ?? null, sources: out }
 }

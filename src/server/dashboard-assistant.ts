@@ -170,12 +170,28 @@ export async function runDashboardAssistant(input: {
       // 复用智能录入解析（规则打底+LLM+历史补全），只生成草稿不保存
       const draft = await parseSmartOrderEntry({ text })
       const f = draft.fields
+      const productSummary = (draft.products?.length ? draft.products : draft.product ? [draft.product] : [])
+        .map((prod) => {
+          const comps = prod.components
+            .map((c) => {
+              const v = c.values
+              const bits = [
+                c.alias ?? c.type,
+                typeof v.sizeMm === 'string' ? v.sizeMm : null,
+                typeof v.outerSizeMm === 'string' ? v.outerSizeMm : null,
+                typeof v.quantity === 'number' ? `×${v.quantity}` : null,
+              ].filter(Boolean)
+              return bits.join(' ')
+            })
+            .join(' + ')
+          return `${prod.name ?? '未命名商品'} ${prod.sets.toLocaleString()} 套${comps ? `（${comps}）` : ''}`
+        })
+        .join('；')
       const parts = [
         f.customerNameHint ? `客户 ${f.customerNameHint}` : '客户未识别',
-        draft.product?.name ? `商品 ${draft.product.name}` : null,
-        draft.product?.sets ? `${draft.product.sets} 套` : null,
+        productSummary || null,
         f.expectedShipDate ? `预计出货 ${f.expectedShipDate}` : null,
-        draft.historyOrderCode ? `规格参考历史订单 ${draft.historyOrderCode}` : null,
+        draft.historyOrderCode ? `缺失规格参考历史订单 ${draft.historyOrderCode}` : null,
       ].filter(Boolean)
       return emptyReply({
         intent: result.intent,
