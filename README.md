@@ -1,5 +1,7 @@
 # 桌游 ERP（boardgame-erp）
 
+当前版本：**v1.0.0**（2026-12-16 第一版正式发布，功能清单见 [CHANGELOG.md](CHANGELOG.md)）。
+
 Next.js 16 + PostgreSQL：订单、BOM、拆单、分批发货。
 
 ## 本地开发
