@@ -4,7 +4,12 @@ import {
   CalendarClock,
   Clock,
   Factory,
+  FileWarning,
+  Landmark,
   PackageCheck,
+  PackagePlus,
+  Receipt,
+  Scale,
   Settings2,
   Truck,
 } from 'lucide-react'
@@ -14,7 +19,6 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Separator } from '@/components/ui/separator'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { orderStatusBadgeVariant } from '@/lib/order-status-workflow'
 import { loadArApAlerts, type ArApAlerts } from '@/server/ar-ap'
@@ -28,6 +32,8 @@ import {
   type DeliveryBoardPartialOrder,
   type DeliveryBoardSubcontract,
 } from '@/server/dashboard'
+
+import { AssistantPanel } from './AssistantPanel'
 
 export const dynamic = 'force-dynamic'
 
@@ -73,66 +79,283 @@ export default async function HomePage(props: {
   }
   const { board } = data
   const { settings, counts } = board
+  const totalOrders = data.statusBuckets.reduce((n, b) => n + b.count, 0)
+  const maxBucket = Math.max(1, ...data.statusBuckets.map((b) => b.count))
+
+  const kpis: Array<{
+    label: string
+    value: number
+    href: string
+    tone: 'destructive' | 'warn' | 'neutral'
+    hint: string
+  }> = [
+    {
+      label: '出货逾期',
+      value: counts.overdueOrders,
+      href: '/orders?deliveryOverdue=1',
+      tone: counts.overdueOrders > 0 ? 'destructive' : 'neutral',
+      hint: '未发完且已过预计出货日',
+    },
+    {
+      label: '临近出货',
+      value: counts.dueSoonOrders,
+      href: '/orders?deliveryDueSoon=1',
+      tone: counts.dueSoonOrders > 0 ? 'warn' : 'neutral',
+      hint: `${settings.orderLeadDays} 天内到期`,
+    },
+    {
+      label: '子合同逾期',
+      value: counts.overdueSubcontracts,
+      href: '/orders?subcontractOverdue=1',
+      tone: counts.overdueSubcontracts > 0 ? 'destructive' : 'neutral',
+      hint: `另有 ${counts.dueSoonSubcontracts} 个临近到期`,
+    },
+    {
+      label: '批次未发完',
+      value: counts.partialUnfinished,
+      href: '/orders?partialUnfinished=1',
+      tone: counts.partialStale > 0 ? 'destructive' : counts.partialUnfinished > 0 ? 'warn' : 'neutral',
+      hint: counts.partialStale > 0 ? `${counts.partialStale} 单停滞标红` : '部分发货待续发',
+    },
+    ...(data.isAdmin && financeAlerts
+      ? [
+          {
+            label: '逾期应收',
+            value: financeAlerts.overdueReceivableCount,
+            href: '/finance',
+            tone: (financeAlerts.overdueReceivableCount > 0 ? 'destructive' : 'neutral') as
+              | 'destructive'
+              | 'neutral',
+            hint: '仅管理员可见',
+          },
+        ]
+      : []),
+    ...(data.isAdmin && taxRebateAlerts
+      ? [
+          {
+            label: '退税待申报',
+            value: taxRebateAlerts.warnCount + taxRebateAlerts.overdueCount,
+            href: '/tax-rebates',
+            tone: (taxRebateAlerts.overdueCount > 0
+              ? 'destructive'
+              : taxRebateAlerts.warnCount > 0
+                ? 'warn'
+                : 'neutral') as 'destructive' | 'warn' | 'neutral',
+            hint: `异常 ${taxRebateAlerts.exceptionCount} 条`,
+          },
+        ]
+      : []),
+  ]
+
+  const quickLinks = [
+    { href: '/orders/new', label: '新建订单', icon: PackagePlus },
+    { href: '/incoming-invoices', label: '进项发票', icon: Receipt },
+    { href: '/order-files', label: '订单文件', icon: FileWarning },
+    ...(data.isAdmin
+      ? [
+          { href: '/finance', label: '应收应付', icon: Scale },
+          { href: '/tax-rebates', label: '退税跟踪', icon: Landmark },
+        ]
+      : []),
+  ]
 
   return (
-    <main className="mx-auto w-full max-w-6xl px-4 py-8 md:px-8 md:py-10 space-y-10">
-      <header className="space-y-2">
-        <p className="text-xs uppercase tracking-widest text-muted-foreground">Console</p>
-        <h1 className="text-3xl font-semibold tracking-tight">控制台</h1>
-        <p className="text-muted-foreground max-w-2xl">
-          生产看板按预计出货日提醒：订单提前 {settings.orderLeadDays} 天、子合同提前{' '}
-          {settings.subcontractLeadDays} 天、部分发货停滞 {settings.partialStaleDays} 天标红。
-        </p>
-        {settingsSaved ? (
-          <p className="text-sm text-emerald-700 dark:text-emerald-400">提醒规则已保存，看板已按新规则刷新。</p>
-        ) : null}
-        {settingsError ? <p className="text-sm text-destructive">{settingsError}</p> : null}
-        {!board.settingsPersisted ? (
-          <p className="text-sm text-amber-700 dark:text-amber-400">
-            提醒规则表还没迁移（0029），当前使用默认值，部署时请先跑迁移再改规则。
+    <main className="mx-auto w-full max-w-6xl space-y-6 px-4 py-6 md:px-8 md:py-8">
+      <header className="flex flex-wrap items-end justify-between gap-3">
+        <div className="space-y-1">
+          <p className="text-xs uppercase tracking-widest text-muted-foreground">Console · {board.today}</p>
+          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">控制台</h1>
+          <p className="max-w-2xl text-sm text-muted-foreground">
+            共 {totalOrders} 个订单。逾期与异常优先，点指标卡直达对应筛选列表。
           </p>
-        ) : null}
+        </div>
+        <nav aria-label="快捷入口" className="flex flex-wrap gap-2">
+          {quickLinks.map((l) => (
+            <Button key={l.href} asChild variant="outline" size="sm">
+              <Link href={l.href}>
+                <l.icon className="size-4" />
+                {l.label}
+              </Link>
+            </Button>
+          ))}
+        </nav>
       </header>
 
-      <section className="space-y-4">
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <h2 className="text-xl font-semibold">生产看板</h2>
-            <p className="text-sm text-muted-foreground">
-              {board.today} · 每组列最紧急的 8 条，点计数看全部；同一订单可同时出现在多组。
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2 text-sm">
-            <Link href="/orders?shipmentDelayed=1" className="hover:underline">
-              <Badge variant={counts.delayedShipments > 0 ? 'warn' : 'secondary'}>
-                <Truck className="size-3" /> 物流延误 {counts.delayedShipments}
-              </Badge>
-            </Link>
-            <Link href="/orders?shipmentException=1" className="hover:underline">
-              <Badge variant={counts.exceptionShipments > 0 ? 'destructive' : 'secondary'}>
-                <PackageCheck className="size-3" /> 物流异常 {counts.exceptionShipments}
-              </Badge>
-            </Link>
-          </div>
-        </div>
+      {settingsSaved ? (
+        <p className="text-sm text-emerald-700 dark:text-emerald-400">提醒规则已保存，看板已按新规则刷新。</p>
+      ) : null}
+      {settingsError ? <p className="text-sm text-destructive">{settingsError}</p> : null}
+      {!board.settingsPersisted ? (
+        <p className="text-sm text-amber-700 dark:text-amber-400">
+          提醒规则表还没迁移（0029），当前使用默认值，部署时请先跑迁移再改规则。
+        </p>
+      ) : null}
 
-        {(counts.missingShipDateOrders > 0 || counts.missingDeliverySubcontracts > 0) && (
-          <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
-            <span className="font-medium">有单据没填日期，提醒不了：</span>
-            {counts.missingShipDateOrders > 0 ? (
-              <>
+      <AssistantPanel isAdmin={data.isAdmin} />
+
+      <section aria-label="关键指标" className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
+        {kpis.map((k) => (
+          <Link key={k.label} href={k.href} className="block">
+            <Card
+              className={[
+                'h-full transition hover:shadow-sm',
+                k.tone === 'destructive' && k.value > 0 ? 'border-destructive/50' : '',
+                k.tone === 'warn' && k.value > 0 ? 'border-amber-500/50' : '',
+              ].join(' ')}
+            >
+              <CardContent className="space-y-1 px-4 py-4">
+                <div className="text-xs text-muted-foreground">{k.label}</div>
+                <div
+                  className={[
+                    'text-3xl font-semibold tabular-nums',
+                    k.tone === 'destructive' && k.value > 0 ? 'text-destructive' : '',
+                    k.tone === 'warn' && k.value > 0 ? 'text-amber-700 dark:text-amber-400' : '',
+                  ].join(' ')}
+                >
+                  {k.value}
+                </div>
+                <div className="truncate text-xs text-muted-foreground">{k.hint}</div>
+              </CardContent>
+            </Card>
+          </Link>
+        ))}
+      </section>
+
+      {(counts.delayedShipments > 0 ||
+        counts.exceptionShipments > 0 ||
+        counts.missingShipDateOrders > 0 ||
+        counts.missingDeliverySubcontracts > 0 ||
+        missingFileOrders.length > 0) && (
+        <section aria-label="提醒" className="grid gap-3 md:grid-cols-2">
+          {(counts.missingShipDateOrders > 0 || counts.missingDeliverySubcontracts > 0) && (
+            <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
+              <span className="font-medium">有单据没填日期，提醒不了：</span>
+              {counts.missingShipDateOrders > 0 ? (
+                <>
+                  {' '}
+                  <Link href="/orders?missingShipDate=1" className="underline hover:no-underline">
+                    {counts.missingShipDateOrders} 个待发货订单未填预计出货日
+                  </Link>
+                </>
+              ) : null}
+              {counts.missingDeliverySubcontracts > 0 ? (
+                <span> · {counts.missingDeliverySubcontracts} 个未交付子合同未填交付日</span>
+              ) : null}
+            </div>
+          )}
+          {(counts.delayedShipments > 0 || counts.exceptionShipments > 0) && (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border px-4 py-3 text-sm">
+              <span className="font-medium">物流：</span>
+              <Link href="/orders?shipmentDelayed=1" className="hover:underline">
+                <Badge variant={counts.delayedShipments > 0 ? 'warn' : 'secondary'}>
+                  <Truck className="size-3" /> 物流延误 {counts.delayedShipments}
+                </Badge>
+              </Link>
+              <Link href="/orders?shipmentException=1" className="hover:underline">
+                <Badge variant={counts.exceptionShipments > 0 ? 'destructive' : 'secondary'}>
+                  <PackageCheck className="size-3" /> 物流异常 {counts.exceptionShipments}
+                </Badge>
+              </Link>
+            </div>
+          )}
+          {missingFileOrders.length > 0 && (
+            <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm md:col-span-2">
+              <span className="font-medium">缺必备文件：</span>{' '}
+              {missingFileOrders.map((o, i) => (
+                <span key={o.orderId}>
+                  {i > 0 ? '；' : ''}
+                  <Link href={`/orders/${o.orderId}`} className="underline hover:no-underline">
+                    {o.orderCode} {o.title}
+                  </Link>
+                  （缺{o.missing.map((c) => ORDER_FILE_CATEGORY_LABELS[c]).join('、')}）
+                </span>
+              ))}{' '}
+              <Link href="/order-files" className="underline hover:no-underline">
+                去文件库 →
+              </Link>
+            </div>
+          )}
+        </section>
+      )}
+
+      {data.isAdmin && financeAlerts && (financeAlerts.overdueReceivableCount > 0 || financeAlerts.dueSoonPayableCount > 0) && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
+          <span className="font-medium">资金提醒（仅管理员）：</span>
+          {financeAlerts.overdueReceivableCount > 0 && (
+            <span className="text-destructive">
+              {' '}
+              逾期应收 {financeAlerts.overdueReceivableCount} 单（
+              {Object.entries(financeAlerts.overdueReceivableByCurrency)
+                .map(([cur, cents]) => `${cur} ${(cents / 100).toFixed(2)}`)
+                .join('；')}
+              ）
+            </span>
+          )}
+          {financeAlerts.dueSoonPayableCount > 0 && (
+            <span>
+              {' · '}7 天内到期应付 {financeAlerts.dueSoonPayableCount} 单
+              {financeAlerts.overduePayableCount > 0
+                ? `（其中逾期 ${financeAlerts.overduePayableCount} 单）`
+                : ''}
+              （
+              {Object.entries(financeAlerts.dueSoonPayableByCurrency)
+                .map(([cur, cents]) => `${cur} ${(cents / 100).toFixed(2)}`)
+                .join('；')}
+              ）
+            </span>
+          )}{' '}
+          <Link href="/finance" className="underline hover:no-underline">
+            去应收应付对账 →
+          </Link>
+        </div>
+      )}
+
+      {data.isAdmin &&
+        taxRebateAlerts &&
+        (taxRebateAlerts.warnCount > 0 || taxRebateAlerts.overdueCount > 0 || taxRebateAlerts.exceptionCount > 0) && (
+          <div
+            className={`rounded-xl border px-4 py-3 text-sm ${
+              taxRebateAlerts.overdueCount > 0 || taxRebateAlerts.exceptionCount > 0
+                ? 'border-destructive/40 bg-destructive/10'
+                : 'border-amber-500/40 bg-amber-500/10'
+            }`}
+          >
+            <span className="font-medium">退税提醒（仅管理员）：</span>
+            {taxRebateAlerts.overdueCount > 0 && (
+              <span className="text-destructive">
                 {' '}
-                <Link href="/orders?missingShipDate=1" className="underline hover:no-underline">
-                  {counts.missingShipDateOrders} 个待发货订单未填预计出货日
-                </Link>
-              </>
-            ) : null}
-            {counts.missingDeliverySubcontracts > 0 ? (
-              <span> · {counts.missingDeliverySubcontracts} 个未交付子合同未填交付日</span>
-            ) : null}
+                {taxRebateAlerts.overdueCount} 条出口超过 {taxRebateAlerts.overdueDays} 天未申报退税
+              </span>
+            )}
+            {taxRebateAlerts.warnCount > 0 && (
+              <span>
+                {' · '}
+                {taxRebateAlerts.warnCount} 条超过 {taxRebateAlerts.warnDays} 天待申报
+              </span>
+            )}
+            {taxRebateAlerts.exceptionCount > 0 && (
+              <span className="text-destructive">
+                {' · '}
+                {taxRebateAlerts.exceptionCount} 条退税异常待处理
+              </span>
+            )}
+            {taxRebateAlerts.urgentEstimatedCents > 0 && (
+              <span>（涉及应退估算 ¥{(taxRebateAlerts.urgentEstimatedCents / 100).toFixed(2)}）</span>
+            )}{' '}
+            <Link href="/tax-rebates" className="underline hover:no-underline">
+              去退税跟踪 →
+            </Link>
           </div>
         )}
 
+      <section aria-label="生产看板" className="space-y-3">
+        <div>
+          <h2 className="text-lg font-semibold">生产看板</h2>
+          <p className="text-sm text-muted-foreground">
+            按预计出货日提醒：订单提前 {settings.orderLeadDays} 天、子合同提前{' '}
+            {settings.subcontractLeadDays} 天、部分发货停滞 {settings.partialStaleDays} 天标红。每组列最紧急的 8 条。
+          </p>
+        </div>
         <div className="grid gap-4 lg:grid-cols-2">
           <BoardCard
             icon={AlertTriangle}
@@ -146,7 +369,6 @@ export default async function HomePage(props: {
               <OrderRow key={o.id} order={o} badge={<DaysBadge days={o.daysUntilShip} />} />
             ))}
           </BoardCard>
-
           <BoardCard
             icon={Clock}
             title={`临近出货（${settings.orderLeadDays} 天内）`}
@@ -159,7 +381,6 @@ export default async function HomePage(props: {
               <OrderRow key={o.id} order={o} badge={<DaysBadge days={o.daysUntilShip} />} />
             ))}
           </BoardCard>
-
           <BoardCard
             icon={Factory}
             title="子合同逾期"
@@ -179,7 +400,6 @@ export default async function HomePage(props: {
               <SubcontractRow key={sc.id} subcontract={sc} />
             ))}
           </BoardCard>
-
           <BoardCard
             icon={CalendarClock}
             title="批次未发完"
@@ -201,295 +421,182 @@ export default async function HomePage(props: {
           </BoardCard>
         </div>
 
-        {missingFileOrders.length > 0 && (
-          <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
-            <span className="font-medium">缺必备文件：</span>{' '}
-            {missingFileOrders.map((o, i) => (
-              <span key={o.orderId}>
-                {i > 0 ? '；' : ''}
-                <Link href={`/orders/${o.orderId}`} className="underline hover:no-underline">
-                  {o.orderCode} {o.title}
-                </Link>
-                （缺{o.missing.map((c) => ORDER_FILE_CATEGORY_LABELS[c]).join('、')}）
-              </span>
-            ))}{' '}
-            <Link href="/order-files" className="underline hover:no-underline">
-              去文件库 →
-            </Link>
-          </div>
-        )}
-
-        {financeAlerts &&
-          (financeAlerts.overdueReceivableCount > 0 ||
-            financeAlerts.dueSoonPayableCount > 0) && (
-            <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
-              <span className="font-medium">资金提醒（仅管理员）：</span>
-              {financeAlerts.overdueReceivableCount > 0 && (
-                <span className="text-destructive">
-                  {' '}
-                  逾期应收 {financeAlerts.overdueReceivableCount} 单（
-                  {Object.entries(financeAlerts.overdueReceivableByCurrency)
-                    .map(([cur, cents]) => `${cur} ${(cents / 100).toFixed(2)}`)
-                    .join('；')}
-                  ）
-                </span>
-              )}
-              {financeAlerts.dueSoonPayableCount > 0 && (
-                <span>
-                  {' · '}7 天内到期应付 {financeAlerts.dueSoonPayableCount} 单
-                  {financeAlerts.overduePayableCount > 0
-                    ? `（其中逾期 ${financeAlerts.overduePayableCount} 单）`
-                    : ''}
-                  （
-                  {Object.entries(financeAlerts.dueSoonPayableByCurrency)
-                    .map(([cur, cents]) => `${cur} ${(cents / 100).toFixed(2)}`)
-                    .join('；')}
-                  ）
-                </span>
-              )}{' '}
-              <Link href="/finance" className="underline hover:no-underline">
-                去应收应付对账 →
-              </Link>
-            </div>
-          )}
-
-        {taxRebateAlerts &&
-          (taxRebateAlerts.warnCount > 0 ||
-            taxRebateAlerts.overdueCount > 0 ||
-            taxRebateAlerts.exceptionCount > 0) && (
-            <div
-              className={`rounded-md border px-4 py-3 text-sm ${
-                taxRebateAlerts.overdueCount > 0 || taxRebateAlerts.exceptionCount > 0
-                  ? 'border-destructive/40 bg-destructive/10'
-                  : 'border-amber-500/40 bg-amber-500/10'
-              }`}
-            >
-              <span className="font-medium">退税提醒（仅管理员）：</span>
-              {taxRebateAlerts.overdueCount > 0 && (
-                <span className="text-destructive">
-                  {' '}
-                  {taxRebateAlerts.overdueCount} 条出口超过 {taxRebateAlerts.overdueDays}{' '}
-                  天未申报退税
-                </span>
-              )}
-              {taxRebateAlerts.warnCount > 0 && (
-                <span>
-                  {' · '}
-                  {taxRebateAlerts.warnCount} 条超过 {taxRebateAlerts.warnDays} 天待申报
-                </span>
-              )}
-              {taxRebateAlerts.exceptionCount > 0 && (
-                <span className="text-destructive">
-                  {' · '}
-                  {taxRebateAlerts.exceptionCount} 条退税异常待处理
-                </span>
-              )}
-              {taxRebateAlerts.urgentEstimatedCents > 0 && (
-                <span>
-                  （涉及应退估算 ¥{(taxRebateAlerts.urgentEstimatedCents / 100).toFixed(2)}）
-                </span>
-              )}{' '}
-              <Link href="/tax-rebates" className="underline hover:no-underline">
-                去退税跟踪 →
-              </Link>
-            </div>
-          )}
-
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-base flex items-center gap-2">
-              <Settings2 className="size-4" /> 提醒规则
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
+        <details className="rounded-xl border bg-card px-4 py-3">
+          <summary className="flex cursor-pointer items-center gap-2 text-sm font-medium">
+            <Settings2 className="size-4" /> 提醒规则
+            <span className="font-normal text-muted-foreground">
+              订单 {settings.orderLeadDays} 天 · 子合同 {settings.subcontractLeadDays} 天 · 停滞{' '}
+              {settings.partialStaleDays} 天
+            </span>
+          </summary>
+          <div className="pt-3">
             {data.isAdmin ? (
               <form action={updateDeliveryReminderSettings} className="flex flex-wrap items-end gap-4">
                 <div className="space-y-1.5">
                   <Label htmlFor="orderLeadDays">订单提前提醒（天）</Label>
-                  <Input
-                    id="orderLeadDays"
-                    name="orderLeadDays"
-                    type="number"
-                    min={0}
-                    max={90}
-                    step={1}
-                    required
-                    defaultValue={settings.orderLeadDays}
-                    className="w-32"
-                  />
+                  <Input id="orderLeadDays" name="orderLeadDays" type="number" min={0} max={90} step={1} required defaultValue={settings.orderLeadDays} className="w-32" />
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="subcontractLeadDays">子合同提前提醒（天）</Label>
-                  <Input
-                    id="subcontractLeadDays"
-                    name="subcontractLeadDays"
-                    type="number"
-                    min={0}
-                    max={90}
-                    step={1}
-                    required
-                    defaultValue={settings.subcontractLeadDays}
-                    className="w-32"
-                  />
+                  <Input id="subcontractLeadDays" name="subcontractLeadDays" type="number" min={0} max={90} step={1} required defaultValue={settings.subcontractLeadDays} className="w-32" />
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="partialStaleDays">部分发货停滞标红（天）</Label>
-                  <Input
-                    id="partialStaleDays"
-                    name="partialStaleDays"
-                    type="number"
-                    min={1}
-                    max={365}
-                    step={1}
-                    required
-                    defaultValue={settings.partialStaleDays}
-                    className="w-32"
-                  />
+                  <Input id="partialStaleDays" name="partialStaleDays" type="number" min={1} max={365} step={1} required defaultValue={settings.partialStaleDays} className="w-32" />
                 </div>
                 <Button type="submit">保存规则</Button>
                 <p className="text-xs text-muted-foreground">0 天 = 只提醒当天到期；保存后看板立即按新规则计算。</p>
               </form>
             ) : (
-              <p className="text-sm text-muted-foreground">
-                订单提前 {settings.orderLeadDays} 天、子合同提前 {settings.subcontractLeadDays}{' '}
-                天、部分发货停滞 {settings.partialStaleDays} 天标红。规则由管理员维护。
-              </p>
+              <p className="text-sm text-muted-foreground">规则由管理员维护。</p>
             )}
-          </CardContent>
-        </Card>
+          </div>
+        </details>
       </section>
 
-      <Separator />
-
-      <section className="space-y-4">
-        <div className="flex items-end justify-between gap-4">
-          <div>
-            <h2 className="text-xl font-semibold">我的待办</h2>
-            <p className="text-sm text-muted-foreground">统一首页，后续可由管理员配置模块开关与排序。</p>
-          </div>
-        </div>
-
-        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-5">
-          {data.todos.map((c) => (
-            <Card key={c.key} className="h-full">
-              <CardHeader className="pb-2">
-                <CardTitle className="text-base">{c.title}</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-2">
+      <section aria-label="待办与状态" className="grid gap-4 lg:grid-cols-2">
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base">我的待办</CardTitle>
+          </CardHeader>
+          <CardContent className="grid gap-2 sm:grid-cols-2">
+            {data.todos.map((c) => (
+              <div key={c.key} className="space-y-2 rounded-lg border p-3">
+                <div className="text-sm font-medium">{c.title}</div>
                 <TodoLink href={c.primary.href} label={c.primary.label} count={c.primary.count} />
                 {c.secondary ? (
                   <TodoLink href={c.secondary.href} label={c.secondary.label} count={c.secondary.count} subtle />
                 ) : null}
-              </CardContent>
-            </Card>
-          ))}
-        </div>
-      </section>
-
-      <Separator />
-
-      <section className="space-y-4">
-        <div className="flex items-end justify-between gap-4">
-          <div>
-            <h2 className="text-xl font-semibold">订单概览</h2>
-            <p className="text-sm text-muted-foreground">按主订单状态聚合。</p>
-          </div>
-          <Link href="/orders" className="text-sm text-primary hover:underline">
-            查看全部订单
-          </Link>
-        </div>
-
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {data.statusBuckets.map((b) => (
-            <Link key={b.status} href={b.href} className="block">
-              <Card className="transition hover:shadow-sm hover:border-primary/30">
-                <CardContent className="py-4 flex items-start justify-between gap-4">
-                  <div className="min-w-0">
-                    <div className="text-sm font-medium truncate">{b.label}</div>
-                    <div className="text-xs text-muted-foreground mt-0.5">{b.status}</div>
-                  </div>
-                  <div className="text-2xl font-semibold tabular-nums">{b.count}</div>
-                </CardContent>
-              </Card>
-            </Link>
-          ))}
-        </div>
-
-        {data.subcontractStatusBuckets.length > 0 ? (
-          <div className="flex flex-wrap items-center gap-2 text-sm">
-            <span className="text-muted-foreground">子合同状态：</span>
-            {data.subcontractStatusBuckets.map((b) => (
-              <Badge key={b.status} variant="secondary" className="tabular-nums">
-                {b.label} {b.count}
-              </Badge>
+              </div>
             ))}
-          </div>
-        ) : null}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="pb-2">
+            <div className="flex items-center justify-between gap-3">
+              <CardTitle className="text-base">订单状态分布</CardTitle>
+              <Link href="/orders" className="text-sm text-primary hover:underline">
+                全部订单
+              </Link>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-2.5">
+            {data.statusBuckets.length === 0 ? (
+              <p className="py-6 text-center text-sm text-muted-foreground">
+                还没有订单。用上方 AI 助手一句话生成草稿，或点「新建订单」开始。
+              </p>
+            ) : (
+              data.statusBuckets.map((b) => (
+                <Link key={b.status} href={b.href} className="block space-y-1">
+                  <span className="flex items-center justify-between gap-3 text-sm">
+                    <span className="truncate">{b.label}</span>
+                    <span className="font-semibold tabular-nums">{b.count}</span>
+                  </span>
+                  <span className="block h-1.5 overflow-hidden rounded-full bg-muted">
+                    <span
+                      className="block h-full rounded-full bg-primary/70"
+                      style={{ width: `${Math.max(4, Math.round((b.count / maxBucket) * 100))}%` }}
+                    />
+                  </span>
+                </Link>
+              ))
+            )}
+            {data.subcontractStatusBuckets.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-2 pt-1 text-sm">
+                <span className="text-muted-foreground">子合同：</span>
+                {data.subcontractStatusBuckets.map((b) => (
+                  <Badge key={b.status} variant="secondary" className="tabular-nums">
+                    {b.label} {b.count}
+                  </Badge>
+                ))}
+              </div>
+            ) : null}
+          </CardContent>
+        </Card>
       </section>
 
-      <Separator />
-
-      <section className="space-y-4">
+      <section aria-label="重点订单" className="space-y-3">
         <div className="flex items-end justify-between gap-4">
           <div>
-            <h2 className="text-xl font-semibold">重点订单</h2>
+            <h2 className="text-lg font-semibold">重点订单</h2>
             <p className="text-sm text-muted-foreground">风险优先：出货逾期 → 临近出货 → 预计出货日近。</p>
           </div>
-          <Link href="/orders" className="text-sm text-primary hover:underline">
+          <Link href="/orders" className="shrink-0 text-sm text-primary hover:underline">
             去订单列表
           </Link>
         </div>
-
         <Card>
-          <CardHeader>
-            <CardTitle className="text-base">订单清单</CardTitle>
-          </CardHeader>
-          <CardContent>
+          <CardContent className="px-0 py-0 sm:px-6 sm:py-2">
             {data.focusOrders.length === 0 ? (
-              <div className="border border-dashed rounded-md py-14 text-center text-sm text-muted-foreground">暂无订单。</div>
+              <div className="px-4 py-12 text-center text-sm text-muted-foreground">
+                暂无订单。用上方 AI 助手输入一句话生成草稿，或手动新建订单。
+              </div>
             ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>订单号</TableHead>
-                    <TableHead>标题</TableHead>
-                    <TableHead>客户</TableHead>
-                    <TableHead>状态</TableHead>
-                    <TableHead>交期</TableHead>
-                    <TableHead className="text-right">发货（套）</TableHead>
-                    <TableHead className="text-muted-foreground">预计出货</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
+              <>
+                <ul className="divide-y sm:hidden">
                   {data.focusOrders.map((o) => (
-                    <TableRow key={o.id} className={o.isOverdue ? 'bg-destructive/5' : undefined}>
-                      <TableCell className="font-mono text-xs">
-                        <Link href={`/orders/${o.id}`} className="hover:underline">
-                          {o.code}
-                        </Link>
-                      </TableCell>
-                      <TableCell className="max-w-[320px] truncate">
-                        <Link href={`/orders/${o.id}`} className="hover:underline">
-                          {o.title}
-                        </Link>
-                      </TableCell>
-                      <TableCell className="truncate">{o.customerName}</TableCell>
-                      <TableCell>
-                        <Badge variant={orderStatusBadgeVariant(o.status)}>{o.statusLabel}</Badge>
-                      </TableCell>
-                      <TableCell>
-                        <DaysBadge days={o.daysUntilShip} />
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {o.shippedSets.toLocaleString()}/{o.totalSets.toLocaleString()}
-                      </TableCell>
-                      <TableCell className={o.isOverdue ? 'text-destructive font-medium' : 'text-muted-foreground'}>
-                        {o.expectedShipDate ?? '未填'}
-                      </TableCell>
-                    </TableRow>
+                    <li key={o.id} className={o.isOverdue ? 'bg-destructive/5' : undefined}>
+                      <Link href={`/orders/${o.id}`} className="block space-y-1 px-4 py-3">
+                        <span className="flex items-center justify-between gap-2">
+                          <span className="min-w-0 truncate text-sm font-medium">
+                            <span className="font-mono text-xs">{o.code}</span> {o.title}
+                          </span>
+                          <DaysBadge days={o.daysUntilShip} />
+                        </span>
+                        <span className="block truncate text-xs text-muted-foreground">
+                          {o.customerName} · {o.statusLabel} · 已发 {o.shippedSets.toLocaleString()}/
+                          {o.totalSets.toLocaleString()} 套 · 预计 {o.expectedShipDate ?? '未填'}
+                        </span>
+                      </Link>
+                    </li>
                   ))}
-                </TableBody>
-              </Table>
+                </ul>
+                <div className="hidden overflow-x-auto sm:block">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>订单号</TableHead>
+                        <TableHead>标题</TableHead>
+                        <TableHead>客户</TableHead>
+                        <TableHead>状态</TableHead>
+                        <TableHead>交期</TableHead>
+                        <TableHead className="text-right">发货（套）</TableHead>
+                        <TableHead className="text-muted-foreground">预计出货</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {data.focusOrders.map((o) => (
+                        <TableRow key={o.id} className={o.isOverdue ? 'bg-destructive/5' : undefined}>
+                          <TableCell className="font-mono text-xs">
+                            <Link href={`/orders/${o.id}`} className="hover:underline">
+                              {o.code}
+                            </Link>
+                          </TableCell>
+                          <TableCell className="max-w-[320px] truncate">
+                            <Link href={`/orders/${o.id}`} className="hover:underline">
+                              {o.title}
+                            </Link>
+                          </TableCell>
+                          <TableCell className="truncate">{o.customerName}</TableCell>
+                          <TableCell>
+                            <Badge variant={orderStatusBadgeVariant(o.status)}>{o.statusLabel}</Badge>
+                          </TableCell>
+                          <TableCell>
+                            <DaysBadge days={o.daysUntilShip} />
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums">
+                            {o.shippedSets.toLocaleString()}/{o.totalSets.toLocaleString()}
+                          </TableCell>
+                          <TableCell className={o.isOverdue ? 'font-medium text-destructive' : 'text-muted-foreground'}>
+                            {o.expectedShipDate ?? '未填'}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              </>
             )}
           </CardContent>
         </Card>
@@ -497,7 +604,6 @@ export default async function HomePage(props: {
     </main>
   )
 }
-
 function BoardCard({
   icon: Icon,
   title,

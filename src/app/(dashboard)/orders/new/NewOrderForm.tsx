@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -73,6 +73,23 @@ export function NewOrderForm({
   const [carrySelected, setCarrySelected] = useState<Set<string>>(
     () => new Set((initial?.carryCandidates ?? []).map((c) => c.id)),
   )
+
+  // 控制台 AI 助手草稿交接：?aiDraft=1 时读 sessionStorage 预填，只预填不保存
+  const aiDraftAppliedRef = useRef(false)
+  useEffect(() => {
+    if (aiDraftAppliedRef.current) return
+    if (!new URLSearchParams(window.location.search).has('aiDraft')) return
+    aiDraftAppliedRef.current = true
+    try {
+      const raw = sessionStorage.getItem('erp-ai-order-draft')
+      sessionStorage.removeItem('erp-ai-order-draft')
+      if (!raw) return
+      const draft = JSON.parse(raw) as SmartParseResult
+      if (draft && typeof draft === 'object' && draft.fields) applyParsed(draft)
+    } catch {
+      // 草稿损坏/不可用时静默，用户可用智能录入面板重贴文本
+    }
+  }, [])
 
   const totalComponents = products.reduce((n, p) => n + p.components.length, 0)
   const canSubmit = customerId && title.trim() && totalComponents > 0 && !submitting
