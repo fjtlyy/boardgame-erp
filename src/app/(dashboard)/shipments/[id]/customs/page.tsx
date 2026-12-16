@@ -42,9 +42,16 @@ export default async function ShipmentCustomsPage({
             箱规带入计算箱数与毛净重体积。生成后可编辑修正再保存打印，缺失项列入待补清单。
           </p>
         </div>
-        <Button variant="outline" size="sm" asChild>
-          <Link href="/orders">返回订单</Link>
-        </Button>
+        <div className="flex shrink-0 gap-2">
+          {user?.role === 'admin' && (
+            <Button variant="outline" size="sm" asChild>
+              <Link href="/tax-rebates">退税跟踪</Link>
+            </Button>
+          )}
+          <Button variant="outline" size="sm" asChild>
+            <Link href="/orders">返回订单</Link>
+          </Button>
+        </div>
       </div>
       <CustomsEditor shipmentId={id} initialView={view} isAdmin={user?.role === 'admin'} />
     </main>

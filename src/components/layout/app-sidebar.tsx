@@ -9,6 +9,7 @@ import {
   Factory,
   FileText,
   FolderOpen,
+  Landmark,
   LayoutDashboard,
   LogOut,
   Package,
@@ -42,6 +43,8 @@ const mainNav = [
   { href: '/quotes', label: '报价与利润', icon: TrendingUp, adminOnly: true, match: (p: string) => p.startsWith('/quotes') },
   // 应收应付资金数据仅管理员可见
   { href: '/finance', label: '应收应付', icon: Scale, adminOnly: true, match: (p: string) => p.startsWith('/finance') },
+  // 退税数据仅管理员可见
+  { href: '/tax-rebates', label: '退税跟踪', icon: Landmark, adminOnly: true, match: (p: string) => p.startsWith('/tax-rebates') },
   { href: '/#accessories', label: '配件表单', icon: Boxes, match: (p: string) => p.startsWith('/accessories') },
 ] as const
 

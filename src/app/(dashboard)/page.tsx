@@ -18,6 +18,7 @@ import { Separator } from '@/components/ui/separator'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { orderStatusBadgeVariant } from '@/lib/order-status-workflow'
 import { loadArApAlerts, type ArApAlerts } from '@/server/ar-ap'
+import { loadTaxRebateAlerts, type TaxRebateAlerts } from '@/server/tax-rebate'
 import { ORDER_FILE_CATEGORY_LABELS } from '@/lib/order-files'
 import { listMissingFileOrders, type MissingFileOrder } from '@/server/order-files'
 import {
@@ -52,6 +53,15 @@ export default async function HomePage(props: {
       financeAlerts = await loadArApAlerts()
     } catch {
       financeAlerts = null
+    }
+  }
+  // 退税提醒仅管理员；退税表未迁移（0033）时降级不显示，不拖垮首页
+  let taxRebateAlerts: TaxRebateAlerts | null = null
+  if (data.isAdmin) {
+    try {
+      taxRebateAlerts = await loadTaxRebateAlerts()
+    } catch {
+      taxRebateAlerts = null
     }
   }
   // 缺必备文件提醒（0032 未迁移时降级不显示）
@@ -239,6 +249,48 @@ export default async function HomePage(props: {
               )}{' '}
               <Link href="/finance" className="underline hover:no-underline">
                 去应收应付对账 →
+              </Link>
+            </div>
+          )}
+
+        {taxRebateAlerts &&
+          (taxRebateAlerts.warnCount > 0 ||
+            taxRebateAlerts.overdueCount > 0 ||
+            taxRebateAlerts.exceptionCount > 0) && (
+            <div
+              className={`rounded-md border px-4 py-3 text-sm ${
+                taxRebateAlerts.overdueCount > 0 || taxRebateAlerts.exceptionCount > 0
+                  ? 'border-destructive/40 bg-destructive/10'
+                  : 'border-amber-500/40 bg-amber-500/10'
+              }`}
+            >
+              <span className="font-medium">退税提醒（仅管理员）：</span>
+              {taxRebateAlerts.overdueCount > 0 && (
+                <span className="text-destructive">
+                  {' '}
+                  {taxRebateAlerts.overdueCount} 条出口超过 {taxRebateAlerts.overdueDays}{' '}
+                  天未申报退税
+                </span>
+              )}
+              {taxRebateAlerts.warnCount > 0 && (
+                <span>
+                  {' · '}
+                  {taxRebateAlerts.warnCount} 条超过 {taxRebateAlerts.warnDays} 天待申报
+                </span>
+              )}
+              {taxRebateAlerts.exceptionCount > 0 && (
+                <span className="text-destructive">
+                  {' · '}
+                  {taxRebateAlerts.exceptionCount} 条退税异常待处理
+                </span>
+              )}
+              {taxRebateAlerts.urgentEstimatedCents > 0 && (
+                <span>
+                  （涉及应退估算 ¥{(taxRebateAlerts.urgentEstimatedCents / 100).toFixed(2)}）
+                </span>
+              )}{' '}
+              <Link href="/tax-rebates" className="underline hover:no-underline">
+                去退税跟踪 →
               </Link>
             </div>
           )}
