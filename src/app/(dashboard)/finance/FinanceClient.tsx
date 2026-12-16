@@ -197,10 +197,14 @@ export function FinanceClient({ data }: { data: ArApData }) {
 
   return (
     <div className="space-y-4">
-      <section className="rounded-lg border bg-card p-4 space-y-3">
+      <section id="record-payment" className="scroll-mt-24 rounded-lg border bg-card p-4 space-y-3">
         <h2 className="text-lg font-semibold">
-          {editing ? '编辑收付款' : '录入收付款'}
+          {editing ? '编辑收付款' : '录入收付款（在这里录第一笔）'}
         </h2>
+        <p className="text-sm text-muted-foreground">
+          收款选客户、付款选供应商；保存后用下方“拆分核销”对到订单/子合同，未核销部分挂往来账。
+          若往来单位下拉为空，请先到客户/供应商管理建档。
+        </p>
         <div className="flex flex-wrap items-end gap-3">
           <label className="text-sm">
             方向
@@ -355,7 +359,7 @@ export function FinanceClient({ data }: { data: ArApData }) {
         </div>
       </section>
 
-      <section className="rounded-lg border bg-card p-4 space-y-3">
+      <section id="payment-terms" className="scroll-mt-24 rounded-lg border bg-card p-4 space-y-3">
         <h2 className="text-lg font-semibold">账期维护</h2>
         <div className="flex flex-wrap items-end gap-3">
           <label className="text-sm">
@@ -386,7 +390,7 @@ export function FinanceClient({ data }: { data: ArApData }) {
         </p>
       </section>
 
-      <section className="rounded-lg border bg-card p-4 space-y-3">
+      <section id="payment-records" className="scroll-mt-24 rounded-lg border bg-card p-4 space-y-3">
         <h2 className="text-lg font-semibold">收付款记录</h2>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -438,7 +442,7 @@ export function FinanceClient({ data }: { data: ArApData }) {
                 </tr>
               ))}
               {data.payments.length === 0 && (
-                <tr><td colSpan={7} className="py-4 text-muted-foreground">暂无收付款记录</td></tr>
+                <tr><td colSpan={7} className="py-4 text-muted-foreground">暂无收付款记录：还没有录入过收款或付款。请到上方“录入收付款”选方向与往来单位、填金额后保存，并尽量拆分核销到订单/子合同。</td></tr>
               )}
             </tbody>
           </table>

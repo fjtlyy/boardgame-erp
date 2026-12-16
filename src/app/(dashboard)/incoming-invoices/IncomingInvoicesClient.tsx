@@ -418,9 +418,9 @@ export function IncomingInvoicesClient({
 
   return (
     <div className="space-y-6">
-      <Card>
+      <Card id="upload-invoice" className="scroll-mt-24">
         <CardHeader>
-          <CardTitle className="text-base">上传电子发票 PDF</CardTitle>
+          <CardTitle className="text-base">上传电子发票 PDF（第一步）</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="flex flex-wrap items-center gap-3">
@@ -770,7 +770,7 @@ export function IncomingInvoicesClient({
         </CardContent>
       </Card>
 
-      <Card>
+      <Card id="invoice-ledger" className="scroll-mt-24">
         <CardHeader>
           <CardTitle className="text-base">
             台账（{summary.count} 张 · 金额 ¥{centsToYuan(summary.amountCents)} · 税额 ¥
@@ -893,7 +893,7 @@ export function IncomingInvoicesClient({
                 {items.length === 0 && (
                   <TableRow>
                     <TableCell colSpan={11} className="text-center text-muted-foreground">
-                      暂无记录，上传电子发票 PDF 开始录入
+                      暂无符合当前筛选的发票记录。若从未录入，请到上方“上传电子发票 PDF”选择 PDF、核对后保存；若已保存过，请清空页面上方筛选再看。
                     </TableCell>
                   </TableRow>
                 )}

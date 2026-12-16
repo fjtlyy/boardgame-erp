@@ -1,5 +1,6 @@
 import Link from 'next/link'
 
+import { FirstUseGuide } from '@/components/first-use-guide'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { aggregateProfit } from '@/lib/quote-profit'
@@ -71,6 +72,9 @@ export default async function QuotesPage({
           </tr>
         </thead>
         <tbody>
+          {aggregateProfit(rows, groupBy).length === 0 && (
+            <tr><td colSpan={6} className="py-2 text-muted-foreground">暂无可汇总的订单：先有订单（及成本数据）后这里才有汇总；也可检查下方筛选是否过窄。</td></tr>
+          )}
           {aggregateProfit(rows, groupBy).map((a) => (
             <tr key={a.key} className={`border-b ${a.grossMargin !== null && a.grossMargin < 0.1 ? 'text-red-600' : ''}`}>
               <td className="py-1 pr-2">{a.key}{a.incompleteCount > 0 ? `（${a.incompleteCount} 单未录全）` : ''}</td>
@@ -98,13 +102,36 @@ export default async function QuotesPage({
         </p>
       </div>
 
+      <FirstUseGuide
+        title="第一次使用：报价与利润先做什么"
+        intro="本页三块：①报价测算（按历史同类订单成本或手动成本、目标毛利率反推建议报价）；②汇率维护（外币折人民币）；③订单利润与报表（已有订单的收入−成本）。三块数据来源不同，空着通常是前置数据还没准备好，不是功能没做。"
+        steps={[
+          '先维护汇率：到“汇率维护”保存 USD 汇率（1 美元 = ? 元人民币）。没汇率时外币利润只能分币种列示、无法合并成人民币毛利。',
+          '做报价：到“报价测算”填游戏名、套数、目标毛利率后点“测算”；没有历史同类订单时，填“手动单位成本”再测算。测算后可保存为报价记录。',
+          '看利润：下方“订单利润与报表”来自已有订单及其成本（子合同/供应商发票/出口单证运费保费/费用与手动成本）。订单没有成本数据时毛利不完整，页面会标注“成本未录全”。',
+        ]}
+        emptyReason={
+          rates.length === 0
+            ? '当前还没有维护任何汇率：请先在下方“汇率维护”保存 USD 汇率，否则外币报价与利润折算会缺人民币口径。'
+            : rows.length === 0 && quotes.length === 0
+              ? '当前没有订单利润行、也没有报价记录：订单利润需要先有订单（及子合同等成本数据）；报价记录需要先完成一次测算并保存。'
+              : undefined
+        }
+        actions={[
+          { href: '#exchange-rates', label: '先维护汇率', primary: rates.length === 0 },
+          { href: '#quote-estimate', label: '去报价测算', primary: rates.length > 0 },
+          { href: '#order-profits', label: '看订单利润' },
+        ]}
+        defaultOpen={rates.length === 0 || (rows.length === 0 && quotes.length === 0)}
+      />
+
       <QuoteToolClient
         customers={customers.map((c) => ({ id: c.id, name: c.name }))}
         rates={rates}
         quotes={quotes}
       />
 
-      <section className="space-y-3">
+      <section id="order-profits" className="scroll-mt-24 space-y-3">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <h2 className="text-lg font-semibold">订单利润与报表</h2>
           <a href={`/api/quotes/export${exportQs ? `?${exportQs}` : ''}`}>
@@ -165,7 +192,7 @@ export default async function QuotesPage({
                               （{c.basis}{c.counted ? '' : '，不计入'}）
                             </li>
                           ))}
-                          {r.costs.length === 0 && <li>暂无成本数据</li>}
+                          {r.costs.length === 0 && <li>暂无成本数据：该订单还没有子合同、关联供应商发票、出口单证费用或手动成本，利润暂不完整；可在下方加手动成本，或先补子合同/发票。</li>}
                         </ul>
                         <div className="mt-2">
                           <ManualCostForm orderId={r.orderId} manualCosts={r.manualCosts} />
@@ -202,7 +229,7 @@ export default async function QuotesPage({
                 )
               })}
               {rows.length === 0 && (
-                <tr><td colSpan={7} className="px-3 py-4 text-muted-foreground">暂无符合条件的订单</td></tr>
+                <tr><td colSpan={7} className="px-3 py-4 text-muted-foreground">暂无符合条件的订单：若系统里还没有订单，这里本来就是空的，请先建订单并录子合同等成本；若已有订单，请清空月份/客户/关键词筛选再看。</td></tr>
               )}
             </tbody>
           </table>

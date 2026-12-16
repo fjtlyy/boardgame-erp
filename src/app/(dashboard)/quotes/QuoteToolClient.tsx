@@ -152,7 +152,7 @@ export function QuoteToolClient({
 
   return (
     <div className="space-y-6">
-      <section className="rounded-lg border bg-card p-4 space-y-4">
+      <section id="quote-estimate" className="scroll-mt-24 rounded-lg border bg-card p-4 space-y-4">
         <h2 className="font-semibold">报价测算</h2>
         <p className="text-sm text-muted-foreground">
           填游戏名称自动参考历史同类订单的子合同单位成本（人民币含税口径，中位值），
@@ -230,7 +230,7 @@ export function QuoteToolClient({
         )}
       </section>
 
-      <section className="rounded-lg border bg-card p-4 space-y-3">
+      <section id="exchange-rates" className="scroll-mt-24 rounded-lg border bg-card p-4 space-y-3">
         <h2 className="font-semibold">汇率维护</h2>
         <p className="text-sm text-muted-foreground">
           1 单位外币 = ? 元人民币。利润折算与外币报价都用这里的最新汇率；
@@ -258,7 +258,7 @@ export function QuoteToolClient({
       <section className="rounded-lg border bg-card p-4 space-y-3">
         <h2 className="font-semibold">报价记录</h2>
         {quotes.length === 0 ? (
-          <p className="text-sm text-muted-foreground">暂无报价记录，测算后点“保存为报价记录”。</p>
+          <p className="text-sm text-muted-foreground">暂无报价记录：先在上方“报价测算”填游戏名/套数/毛利率点“测算”（无历史成本时填手动单位成本），再点“保存为报价记录”，这里才会出现记录。</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">

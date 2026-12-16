@@ -1,5 +1,6 @@
 import Link from 'next/link'
 
+import { FirstUseGuide } from '@/components/first-use-guide'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { AGING_LABELS, type OpenItem, type PartySummary } from '@/lib/ar-ap'
@@ -39,7 +40,7 @@ export default async function FinancePage({
   const data = await loadArAp(basis)
   const year = data.today.slice(0, 4)
 
-  const summaryTable = (title: string, rows: PartySummary[]) => (
+  const summaryTable = (title: string, rows: PartySummary[], emptyText: string) => (
     <div className="rounded-lg border bg-card p-4">
       <h3 className="font-semibold">{title}</h3>
       <div className="overflow-x-auto">
@@ -72,7 +73,7 @@ export default async function FinancePage({
               </tr>
             ))}
             {rows.length === 0 && (
-              <tr><td colSpan={7} className="py-3 text-muted-foreground">暂无数据</td></tr>
+              <tr><td colSpan={7} className="py-3 text-muted-foreground">{emptyText}</td></tr>
             )}
           </tbody>
         </table>
@@ -80,7 +81,7 @@ export default async function FinancePage({
     </div>
   )
 
-  const itemTable = (title: string, items: OpenItem[], partyLabel: string) => (
+  const itemTable = (title: string, items: OpenItem[], partyLabel: string, emptyText: string) => (
     <section className="space-y-2">
       <h2 className="text-lg font-semibold">{title}</h2>
       <div className="overflow-x-auto rounded-lg border bg-card">
@@ -120,7 +121,7 @@ export default async function FinancePage({
                                 </li>
                               )),
                           )}
-                        {it.allocatedCents === 0 && <li>暂无核销</li>}
+                        {it.allocatedCents === 0 && <li>暂无核销：还没有收付款核销到这张单据，可到上方“录入收付款”录入并拆分核销。</li>}
                       </ul>
                     </details>
                   </td>
@@ -149,7 +150,7 @@ export default async function FinancePage({
               )
             })}
             {items.length === 0 && (
-              <tr><td colSpan={7} className="px-3 py-4 text-muted-foreground">暂无数据</td></tr>
+              <tr><td colSpan={7} className="px-3 py-4 text-muted-foreground">{emptyText}</td></tr>
             )}
           </tbody>
         </table>
@@ -184,9 +185,47 @@ export default async function FinancePage({
         </div>
       </div>
 
+      <FirstUseGuide
+        title="第一次使用：应收应付的数据从哪来"
+        intro="本页不是手工建应收/应付单：应收自动来自订单（或切换为出口单证已出金额），应付自动来自子合同（无子合同时进项发票兜底）。你在这里主要做的是录入实际收付款，并把金额核销到对应单据。"
+        steps={[
+          '先确认前置数据：应收需要有非草稿、非取消的订单；应付需要有子合同（或已录入的供应商进项发票）。没有这些单据时，下方汇总与明细为空是正常的。',
+          '收到客户款/付给供应商时，点“去录入收付款”，选方向与往来单位、填金额币种日期，保存。',
+          '录入时可用“拆分核销”把一笔款分到多张订单/子合同；未核销部分挂往来账，之后仍可编辑补核销。核销币种须与单据一致。',
+          '到期日按账期算（默认 30 天），可在下方“账期维护”按客户/供应商调整；页尾可生成对账单。',
+        ]}
+        emptyReason={
+          data.receivableItems.length === 0 && data.payableItems.length === 0
+            ? '当前应收与应付都为空：通常是还没有订单/出口单证，也还没有子合同/供应商进项发票。请先建订单、子合同或录入进项发票，再回本页录收付款核销。'
+            : data.payments.length === 0
+              ? '已有应收/应付单据，但还没有录入任何收付款：点“去录入收付款”录入第一笔并核销，未结余额才会减少。'
+              : undefined
+        }
+        actions={[
+          { href: '#record-payment', label: '去录入收付款', primary: true },
+          { href: '#payment-records', label: '看收付款记录' },
+          { href: '#payment-terms', label: '维护账期' },
+        ]}
+        defaultOpen={
+          data.receivableItems.length === 0 ||
+          data.payableItems.length === 0 ||
+          data.payments.length === 0
+        }
+      />
+
       <div className="grid gap-4 lg:grid-cols-2">
-        {summaryTable('应收汇总（按客户+币种）', data.receivableSummary)}
-        {summaryTable('应付汇总（按供应商+币种）', data.payableSummary)}
+        {summaryTable(
+          '应收汇总（按客户+币种）',
+          data.receivableSummary,
+          basis === 'customs'
+            ? '暂无应收汇总：当前为出口单证口径，还没有已生成出口单证的发货批次；可切换上方“订单全额口径”，或先在发货批次生成出口单证。'
+            : '暂无应收汇总：还没有非草稿、非取消的订单。先建订单后，这里会按客户+币种自动汇总应收。',
+        )}
+        {summaryTable(
+          '应付汇总（按供应商+币种）',
+          data.payableSummary,
+          '暂无应付汇总：还没有子合同，也没有可兜底的供应商进项发票。先建子合同或在进项发票台账录入供应商发票后，这里会自动汇总应付。',
+        )}
       </div>
 
       {data.supplierInvoiceRefs.some((r) => r.warnings.length > 0) && (
@@ -209,8 +248,16 @@ export default async function FinancePage({
         `应收明细（${basis === 'customs' ? '单证已出金额口径' : '订单全额口径'}）`,
         data.receivableItems,
         '客户',
+        basis === 'customs'
+          ? '暂无应收明细：还没有出口单证金额。请先在发货批次生成出口单证，或切换到上方“订单全额口径”查看订单应收。'
+          : '暂无应收明细：还没有符合口径的订单（非草稿、非取消）。先建订单后明细会自动出现，再到上方录入收款核销。',
       )}
-      {itemTable('应付明细（子合同口径优先）', data.payableItems, '供应商')}
+      {itemTable(
+        '应付明细（子合同口径优先）',
+        data.payableItems,
+        '供应商',
+        '暂无应付明细：还没有子合同，也没有供应商进项发票兜底。先建子合同或录入供应商进项发票后明细会自动出现，再到上方录入付款核销。',
+      )}
 
       <section className="rounded-lg border bg-card p-4 space-y-3">
         <h2 className="text-lg font-semibold">生成对账单</h2>

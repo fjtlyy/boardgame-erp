@@ -1,3 +1,4 @@
+import { FirstUseGuide } from '@/components/first-use-guide'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -71,6 +72,33 @@ export default async function TaxRebatesPage({
           已预留与收款记录的关联接口（payment_id），待往来单位模型支持代理后再一键生成。
         </p>
       </div>
+
+      <FirstUseGuide
+        title="第一次使用：退税跟踪按这个顺序做"
+        intro="退税记录不是在本页凭空新建的：它按发货批次的出口单证一条一条生成，再关联进项专票算应退估算。顺序错了（比如还没生成出口单证）本页就会是空的。"
+        steps={[
+          '第 1 步：在发货批次里生成出口单证（本页的待生成批次只列已有出口单证、尚无退税记录的批次）。',
+          '第 2 步：回本页点“去生成退税记录”，选待生成批次生成记录；合同号、出口金额、HS 编码、退税率与汇率快照会自动带入，可后改，报关单号可后填。',
+          '第 3 步：编辑记录，关联已确认的进项增值税专用发票（先在进项发票台账上传并确认专票种类）；没有专票就没有可抵扣税额，应退估算会显示暂无。',
+          '第 4 步：确认汇率与退税率：汇率取最新维护汇率（在报价与利润页维护），退税率按 HS 维护表/全局默认（在本页下方设置）；缺任一项估算都算不出来。',
+          '第 5 步：按 待申报 → 已申报 → 已审核 → 已到账 逐级流转状态（不可跳级），到账后填实际到账金额与代理费。',
+        ]}
+        emptyReason={
+          data.records.length === 0 && data.candidates.length === 0
+            ? '当前既没有退税记录、也没有待生成批次：通常是发货批次还没有生成出口单证。请先到发货批次生成出口单证，再回本页生成退税记录；上方筛选只查已有记录，第一次使用不用先筛选。'
+            : data.records.length === 0
+              ? `已有 ${data.candidates.length} 个待生成批次（已有出口单证）：点“去生成退税记录”选批次生成第一条记录。`
+              : undefined
+        }
+        actions={[
+          { href: '#generate-rebate', label: '去生成退税记录', primary: true },
+          { href: '#rebate-records', label: '看退税记录' },
+          { href: '#rebate-settings', label: '退税率/提醒设置' },
+          { href: '/incoming-invoices#upload-invoice', label: '去录入进项专票' },
+          { href: '/quotes#exchange-rates', label: '去维护汇率' },
+        ]}
+        defaultOpen={data.records.length === 0}
+      />
 
       <form method="get" className="flex flex-wrap items-end gap-3">
         <label className="space-y-1 text-sm">
@@ -147,7 +175,7 @@ export default async function TaxRebatesPage({
               {data.months.length === 0 && (
                 <tr>
                   <td colSpan={8} className="py-3 text-muted-foreground">
-                    暂无数据
+                    暂无月份汇总：还没有退税记录（或当前筛选无匹配）。先在发货批次生成出口单证，再到下方“从出口单证生成退税记录”生成记录，汇总会自动出现；若已有记录，请清空上方筛选。
                   </td>
                 </tr>
               )}

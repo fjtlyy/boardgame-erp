@@ -196,8 +196,8 @@ export function TaxRebatesClient({ data }: { data: TaxRebateData }) {
         </p>
       )}
 
-      <section className="rounded-lg border bg-card p-4 space-y-3">
-        <h2 className="text-lg font-semibold">从出口单证生成退税记录</h2>
+      <section id="generate-rebate" className="scroll-mt-24 rounded-lg border bg-card p-4 space-y-3">
+        <h2 className="text-lg font-semibold">从出口单证生成退税记录（第一步）</h2>
         <div className="flex flex-wrap items-end gap-3">
           {field(
             '待生成批次（已有出口单证、尚无退税记录）',
@@ -232,6 +232,12 @@ export function TaxRebatesClient({ data }: { data: TaxRebateData }) {
           （HS 维护表最长前缀匹配，无匹配用全局默认）、汇率快照（取最新维护汇率）；均可后改。
           报关单号待海关编号出来后补填。
         </p>
+        {data.candidates.length === 0 && (
+          <p className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
+            当前没有待生成批次：要么发货批次还没生成出口单证，要么已有单证的批次都已生成退税记录。
+            若是前者，请先到发货批次生成出口单证，再回本页刷新生成。
+          </p>
+        )}
       </section>
 
       {editing && form && (
@@ -338,7 +344,7 @@ export function TaxRebatesClient({ data }: { data: TaxRebateData }) {
                   })}
                   {invoiceOptions.length === 0 && (
                     <tr><td colSpan={6} className="px-3 py-3 text-muted-foreground">
-                      无可关联专票（需先在进项发票台账确认专票种类）
+                      无可关联专票：需先在进项发票台账上传供应商发票、确认其为增值税专用发票且状态已确认；普票/待确认发票不能关联抵扣。
                     </td></tr>
                   )}
                 </tbody>
@@ -365,7 +371,7 @@ export function TaxRebatesClient({ data }: { data: TaxRebateData }) {
         </section>
       )}
 
-      <section className="space-y-2">
+      <section id="rebate-records" className="scroll-mt-24 space-y-2">
         <h2 className="text-lg font-semibold">退税记录</h2>
         <div className="overflow-x-auto rounded-lg border bg-card">
           <table className="w-full text-sm">
@@ -414,7 +420,7 @@ export function TaxRebatesClient({ data }: { data: TaxRebateData }) {
                   <td className="pr-3">
                     ¥{money(r.deductibleTaxCents)} /{' '}
                     <span className="font-medium">
-                      {r.estimatedRebateCents === null ? '暂无估算' : `¥${money(r.estimatedRebateCents)}`}
+                      {r.estimatedRebateCents === null ? '暂无估算（缺专票/汇率/退税率，点编辑补齐）' : `¥${money(r.estimatedRebateCents)}`}
                     </span>
                     <div className="text-xs text-muted-foreground">
                       退税率 {r.rebateRate === null ? '未填' : `${(r.rebateRate * 100).toFixed(2)}%`}
@@ -457,7 +463,7 @@ export function TaxRebatesClient({ data }: { data: TaxRebateData }) {
               ))}
               {data.records.length === 0 && (
                 <tr><td colSpan={8} className="px-3 py-4 text-muted-foreground">
-                  暂无退税记录（先在发货批次生成出口单证，再在上方生成）
+                  暂无退税记录：先在发货批次生成出口单证，再到上方“从出口单证生成退税记录”选批次生成；生成后在这里编辑、关联进项专票并流转申报状态。若已生成过，请检查页面上方筛选。
                 </td></tr>
               )}
             </tbody>
@@ -485,7 +491,7 @@ export function TaxRebatesClient({ data }: { data: TaxRebateData }) {
       </section>
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <section className="rounded-lg border bg-card p-4 space-y-3">
+        <section id="rebate-settings" className="scroll-mt-24 rounded-lg border bg-card p-4 space-y-3">
           <h2 className="text-lg font-semibold">退税设置</h2>
           <div className="flex flex-wrap items-end gap-3">
             {field('全局默认退税率 %',
@@ -561,7 +567,7 @@ export function TaxRebatesClient({ data }: { data: TaxRebateData }) {
               </li>
             ))}
             {data.rates.length === 0 && (
-              <li className="text-muted-foreground">暂无 HS 税率，新记录将用全局默认退税率。</li>
+              <li className="text-muted-foreground">暂无 HS 税率：新记录将用左侧全局默认退税率；如各商品税率不同，请在此按 HS 编码维护后再生成记录。</li>
             )}
           </ul>
           <p className="text-sm text-muted-foreground">

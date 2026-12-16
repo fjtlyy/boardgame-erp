@@ -1,3 +1,4 @@
+import { FirstUseGuide } from '@/components/first-use-guide'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { requireUser } from '@/server/auth'
@@ -51,6 +52,27 @@ export default async function IncomingInvoicesPage({
           供应商发票与费用发票统一录入：上传电子发票 PDF 自动解析，核对后保存。
         </p>
       </div>
+
+      <FirstUseGuide
+        title="第一次使用：进项发票怎么录入"
+        intro="这里是供应商发票与费用发票的台账。发票不是手工逐行敲的：上传电子发票 PDF 后系统自动解析预填，你核对无误再保存，保存后才进入下方台账。"
+        steps={[
+          '点下方“去上传发票 PDF”，选择一张或多张电子发票 PDF（可多选）。',
+          '系统自动解析发票号码、销方、金额与税额并预填；逐项核对，必要时改类型/类别/关联订单。',
+          '销方能匹配到供应商的，按供应商发票入账并可关联订单；匹配不到的默认费用发票、保存为“待确认”，需管理员在台账里确认。',
+          '保存需管理员权限；同一发票号码重复上传会被拒绝（防重复）。台账上方的筛选只用于查已保存的发票，第一次录入不用先筛选。',
+        ]}
+        emptyReason={
+          items.length === 0
+            ? '当前台账为空：还没有保存过发票，或上方筛选条件没有匹配结果。先上传一张电子发票 PDF 并保存，这里就会出现记录；若刚保存却看不到，请清空筛选再看。'
+            : undefined
+        }
+        actions={[
+          { href: '#upload-invoice', label: '去上传发票 PDF', primary: true },
+          { href: '#invoice-ledger', label: '看发票台账' },
+        ]}
+        defaultOpen={items.length === 0}
+      />
 
       <form method="get" className="flex flex-wrap items-end gap-3">
         <label className="text-sm">
