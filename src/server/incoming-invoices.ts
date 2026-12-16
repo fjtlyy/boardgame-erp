@@ -313,6 +313,7 @@ export async function saveIncomingInvoice(
   input: SaveIncomingInvoiceInput,
   pdf: { buffer: Uint8Array; fileName: string },
   createdBy: string,
+  options?: { forcePending?: boolean; sourceLabel?: string },
 ): Promise<{ id: string; status: string }> {
   assertPdf(pdf.buffer)
   const hash = pdfSha256(pdf.buffer)
@@ -320,6 +321,8 @@ export async function saveIncomingInvoice(
     throw new InvoiceValidationError(['附件与解析的 PDF 不一致（哈希校验失败），请重新上传核对'])
   }
   const v = await prepareSave(input)
+  // 助手文件导入等自动入队场景：一律 pending 待管理员在台账核对确认
+  const status = options?.forcePending ? 'pending' : v.status
   try {
     return await withTransaction(async (client) => {
       const head = await client.query<{ id: string }>(
@@ -333,7 +336,7 @@ export async function saveIncomingInvoice(
          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$24)
          RETURNING id`,
         [
-          input.invoiceNumber, input.invoiceType, input.invoiceKind, v.status,
+          input.invoiceNumber, input.invoiceType, input.invoiceKind, status,
           input.sellerName, input.sellerTaxNo || null,
           input.buyerName || null, input.buyerTaxNo || null,
           v.buyerCheck.abnormal, Boolean(input.buyerTitleAck), v.isRedLetter,
@@ -347,9 +350,9 @@ export async function saveIncomingInvoice(
       const id = head.rows[0].id
       await insertLines(client, id, input.lines)
       await audit(client, id, 'create', createdBy,
-        `录入${input.invoiceType === 'expense' ? '费用' : '供应商'}发票，状态 ${v.status}` +
+        `${options?.sourceLabel ?? '录入'}${input.invoiceType === 'expense' ? '费用' : '供应商'}发票，状态 ${status}` +
         (v.buyerCheck.abnormal ? `；抬头异常已确认（${v.buyerCheck.reasons.join('；')}）` : ''))
-      return { id, status: v.status }
+      return { id, status }
     })
   } catch (e) {
     if (typeof e === 'object' && e !== null && 'code' in e &&
