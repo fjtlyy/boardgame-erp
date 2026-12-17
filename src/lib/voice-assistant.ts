@@ -21,6 +21,10 @@ export type VoiceSettings = {
   continuous: boolean
   /** 允许语音说“确认/取消”操作确认卡，默认关 */
   voiceConfirmEnabled: boolean
+  /** 转写完成后自动发送，默认关（写操作仍停在授权确认卡等待手点允许） */
+  autoSendOnStop: boolean
+  /** 微信式按住说话（松手结束、上滑取消），默认关 */
+  holdToTalk: boolean
 }
 
 export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
@@ -29,9 +33,46 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   ttsRate: 1,
   continuous: false,
   voiceConfirmEnabled: false,
+  autoSendOnStop: false,
+  holdToTalk: false,
 }
 
 export const VOICE_SETTINGS_STORAGE_KEY = 'erp-voice-assistant-settings'
+/** 方案B 录音上传隐私提示已确认标记（按设备本机记住，避免每次说话都弹窗） */
+export const VOICE_PRIVACY_ACK_STORAGE_KEY = 'erp-voice-privacy-ack-v1'
+
+export const PREFERRED_RECORDER_MIMES = [
+  'audio/webm;codecs=opus',
+  'audio/webm',
+  'audio/mp4',
+  'audio/ogg;codecs=opus',
+  'audio/ogg',
+] as const
+
+/** 挑选当前浏览器 MediaRecorder 支持的音频 MIME（规避 iOS Safari 留空导致校验失败） */
+export function pickRecorderMimeType(
+  isTypeSupported?: (mime: string) => boolean,
+): string | undefined {
+  if (!isTypeSupported) return undefined
+  return PREFERRED_RECORDER_MIMES.find((m) => {
+    try {
+      return isTypeSupported(m)
+    } catch {
+      return false
+    }
+  })
+}
+
+/** 归一化录音 Blob 的 MIME：优先使用 MediaRecorder/分片回报的非空类型，留空时回退预设或 audio/mp4 */
+export function resolveRecordingMimeType(
+  recorderMime?: string | null,
+  chunkMime?: string | null,
+  pickedMime?: string | null,
+): string {
+  const direct = recorderMime?.trim() || chunkMime?.trim()
+  if (direct) return direct
+  return pickedMime?.trim() || 'audio/mp4'
+}
 
 export function parseVoiceSettings(raw: unknown): VoiceSettings {
   const s = { ...DEFAULT_VOICE_SETTINGS }
@@ -42,6 +83,12 @@ export function parseVoiceSettings(raw: unknown): VoiceSettings {
   if (typeof o.continuous === 'boolean') s.continuous = o.continuous
   if (typeof o.voiceConfirmEnabled === 'boolean') {
     s.voiceConfirmEnabled = o.voiceConfirmEnabled
+  }
+  if (typeof o.autoSendOnStop === 'boolean') {
+    s.autoSendOnStop = o.autoSendOnStop
+  }
+  if (typeof o.holdToTalk === 'boolean') {
+    s.holdToTalk = o.holdToTalk
   }
   if (typeof o.ttsRate === 'number' && Number.isFinite(o.ttsRate)) {
     s.ttsRate = Math.min(1.4, Math.max(0.7, o.ttsRate))
@@ -118,6 +165,32 @@ export function validateRecording(input: {
     return { ok: false, error: '录音超过 60 秒上限，请分段说或缩短后重试。' }
   }
   return { ok: true, extension }
+}
+
+export const BASE_TRANSCRIBE_PROMPT =
+  '桌游卡牌印刷 ERP 语音指令，可能包含：卡牌、盒子、说明书、套数、克重、铜版纸、白卡、黑芯纸、哑膜、两头插盒、交期、发货、应收、退税、进项发票、子合同，以及英文游戏名称。'
+
+const MAX_TRANSCRIBE_PROMPT_CHARS = 450
+
+/** 拼接动态业务热词（客户名/游戏名/别名）到转写提示词，去重并严格限长 */
+export function buildDynamicTranscribePrompt(hotwords: string[] = []): string {
+  const seen = new Set<string>()
+  const cleanWords: string[] = []
+  for (const w of hotwords) {
+    const trimmed = w.trim()
+    if (trimmed.length < 2 || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    cleanWords.push(trimmed)
+  }
+  if (cleanWords.length === 0) return BASE_TRANSCRIBE_PROMPT
+
+  let out = `${BASE_TRANSCRIBE_PROMPT} 常见客户与游戏名：`
+  for (let i = 0; i < cleanWords.length; i++) {
+    const piece = i === 0 ? cleanWords[i] : `、${cleanWords[i]}`
+    if (out.length + piece.length > MAX_TRANSCRIBE_PROMPT_CHARS) break
+    out += piece
+  }
+  return out
 }
 
 /** 转写文本清洗：去首尾空白与多余空格，不改业务内容 */

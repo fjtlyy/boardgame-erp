@@ -1,5 +1,11 @@
 import { z } from 'zod'
 
+import {
+  parseOrderReference,
+  type LastOrderRef,
+  type OrderRefMatch,
+} from './ai-actions'
+import { isDraftPatchIntent } from './mobile-draft-patch'
 import type { OrderStatus } from './order-status-workflow'
 
 /**
@@ -7,17 +13,24 @@ import type { OrderStatus } from './order-status-workflow'
  *
  * 分层原则（与智能录入一致）：规则优先覆盖常见问法；规则识别不了时
  * 服务端才在配置了 LLM 的情况下让模型做意图分类（结构化校验后才执行）；
- * 未配置模型则降级为规则结果并明示。写操作（建单等）只生成草稿/确认卡，
+ * 未配置模型则降级为规则结果并明示。写操作（建单/推状态/发货/收付款）只生成草稿/确认卡，
  * 本模块不落库、不执行任何写操作。
  */
 
 export type AssistantIntent =
   | 'create_order'
+  | 'patch_order_draft'
   | 'query_orders'
+  | 'order_detail'
+  | 'paper_order_query'
+  | 'quote_estimate'
   | 'finance_query'
   | 'tax_rebate_query'
   | 'invoice_query'
   | 'delivery_query'
+  | 'advance_order_status'
+  | 'create_shipment'
+  | 'record_payment'
   | 'navigate'
   | 'unknown'
 
@@ -67,6 +80,10 @@ export function emptyOrderQueryFilter(): OrderQueryFilter {
 export type AssistantContext = {
   /** 上一轮订单查询的筛选条件，追问时合并 */
   lastOrderFilter: OrderQueryFilter | null
+  /** 上一轮展示的订单列表（用于「第一单」「这单」指代消解） */
+  lastOrders?: LastOrderRef[]
+  /** 当前存在未确认建单草稿时，用于判断「客户是…/改成3000套」增量修改意图 */
+  hasActiveDraft?: boolean
 }
 
 export type IntentResult = {
@@ -74,6 +91,10 @@ export type IntentResult = {
   /** 规则命中的依据说明，界面标注「规则识别」时展示 */
   basis: string
   orderFilter: OrderQueryFilter | null
+  /** 单单详情或行动目标订单引用 */
+  orderRef?: OrderRefMatch | null
+  /** 应收/应付按往来单位筛选时的名称提示 */
+  financePartyHint?: string | null
   /** navigate 意图的目标页 */
   navHref: string | null
   navLabel: string | null
@@ -275,6 +296,27 @@ const CREATE_RE =
   /^(新建|创建|生成|录入|下单|做一?个?订单|帮我(新建|创建|生成|录入))|做\s*\d+\s*套|生产\s*\d+\s*套|订\s*\d+\s*套|\d+\s*套.*(卡牌|桌游|游戏|盒)/
 const QUERY_RE = /查|看|列出|显示|有哪些|哪些|多少|几张|几个|到哪一步|进度|状态/
 const NAV_RE = /^(打开|进入|去|跳转|前往)/
+const QUOTE_ESTIMATE_RE = /估价|估个价|报价多少|大概多少钱|测算报价|算个报价/
+const RECORD_PAYMENT_RE =
+  /(?:收到|登记收款|记一笔收款|回款|付给|登记付款|付款给|打款给|支付给|汇给)/
+const ADVANCE_STATUS_RE =
+  /(?:^|\s)(?:把|将)?.*?(?:改成|改为|推进到|更新为|标记为|设为|推进下一步)|推进.*状态|((?:BG|ORD|PO|SO|O)[-_]?[A-Z0-9]{2,}(?:[-_][A-Z0-9]+)*|第\s*(?:\d+|[一二两三四五六七八九十])\s*(?:单|个|条|笔)|这单|该订单).*(?:推进|改成|改为|标记为|设为|开工|开始生产|质检通过|已入库|入库完成|归档)/i
+const CREATE_SHIPMENT_RE =
+  /(?:登记|创建|发一?批).*发货|发一批|(?:(?:BG|ORD|PO|SO|O)[-_]?[A-Z0-9]{2,}(?:[-_][A-Z0-9]+)*|第\s*(?:\d+|[一二两三四五六七八九十])\s*(?:单|个|条|笔)|这单|给.*).*发\s*\d+\s*套/i
+const ORDER_DETAIL_RE = /详情|全貌|明细|到哪一步|进度|文件|子合同|发货情况|怎么样|看看|查/
+
+function extractFinancePartyHint(text: string): string | null {
+  let s = text
+  for (const w of [
+    '查看一下', '查看', '查一下', '查一查', '查询', '查', '问一下', '帮我', '请',
+    '客户', '供应商', '逾期', '应收款', '应付款', '应收', '应付', '欠款', '未收款',
+    '账款', '货款', '余额', '金额', '多少', '还有', '有多少', '有几笔', '哪些', '的', '有', '吗', '呢',
+  ]) {
+    s = s.split(w).join(' ')
+  }
+  const cleaned = s.replace(/[，。？?！!、：:；;「」『』“”"'（）()]/g, ' ').replace(/\s+/g, ' ').trim()
+  return cleaned.length >= 2 ? cleaned : null
+}
 
 export function classifyIntent(
   rawText: string,
@@ -286,6 +328,8 @@ export function classifyIntent(
     intent: 'unknown',
     basis: '未识别',
     orderFilter: null,
+    orderRef: null,
+    financePartyHint: null,
     navHref: null,
     navLabel: null,
     financeKind: null,
@@ -293,6 +337,44 @@ export function classifyIntent(
     needsLlm: false,
   }
   if (!text) return base
+
+  const lastOrders = context.lastOrders ?? []
+  const orderRef = parseOrderReference(text, lastOrders)
+
+  // 显式写操作意图（只生成确认卡，绝不直接写库）
+  const isQueryQuestion = /有多少|几笔|几单|哪些|吗\??$|？$/.test(text) && !/^(把|将|登记|帮我登记|帮我把)/.test(text)
+  if (
+    !isQueryQuestion &&
+    RECORD_PAYMENT_RE.test(text) &&
+    (/\d/.test(text) || /登记收款|登记付款/.test(text))
+  ) {
+    return { ...base, intent: 'record_payment', orderRef, basis: '收付款登记指令' }
+  }
+  if (
+    !isQueryQuestion &&
+    !/^(查|看|列出)/.test(text) &&
+    ADVANCE_STATUS_RE.test(text) &&
+    !/新建|创建|生成/.test(text)
+  ) {
+    return { ...base, intent: 'advance_order_status', orderRef, basis: '订单状态推进指令' }
+  }
+  if (
+    !isQueryQuestion &&
+    !/未发货|部分发货的订单|^(查|看|列出)/.test(text) &&
+    CREATE_SHIPMENT_RE.test(text)
+  ) {
+    return { ...base, intent: 'create_shipment', orderRef, basis: '分批发货登记指令' }
+  }
+
+  // 快速估价（置于 CREATE_RE 之前，避免「5000 套卡牌报价多少」误判建单）
+  if (QUOTE_ESTIMATE_RE.test(text) && !NAV_RE.test(text)) {
+    return { ...base, intent: 'quote_estimate', basis: '报价估算关键词' }
+  }
+
+  // 多轮对话增量修改当前待确认建单草稿
+  if (isDraftPatchIntent(text, Boolean(context.hasActiveDraft))) {
+    return { ...base, intent: 'patch_order_draft', basis: '基于当前草稿增量修改' }
+  }
 
   // 追问：有上一轮订单查询上下文且本句是筛选式追问
   if (context.lastOrderFilter && FOLLOW_UP_RE.test(text) && !CREATE_RE.test(text)) {
@@ -306,15 +388,38 @@ export function classifyIntent(
     }
   }
 
+  // 单订单全貌（显式订单号或指代上一轮「第一单/这单」）
+  if (orderRef && ORDER_DETAIL_RE.test(text) && !NAV_RE.test(text)) {
+    return { ...base, intent: 'order_detail', orderRef, basis: '单订单全貌查询' }
+  }
+
   // 财务查询（利润/应收/应付）优先于订单查询，避免「待收款订单利润」误判
   if (/利润|毛利|赚了|盈利/.test(text)) {
-    return { ...base, intent: 'finance_query', financeKind: 'profit', basis: '利润关键词' }
+    return {
+      ...base,
+      intent: 'finance_query',
+      financeKind: 'profit',
+      orderFilter: parseOrderQueryFilter(text, today),
+      basis: '利润关键词',
+    }
   }
   if (/应收|欠款|逾期.*款|款.*逾期|未收款金额|收款/.test(text) && !/订单/.test(text)) {
-    return { ...base, intent: 'finance_query', financeKind: 'receivable', basis: '应收关键词' }
+    return {
+      ...base,
+      intent: 'finance_query',
+      financeKind: 'receivable',
+      financePartyHint: extractFinancePartyHint(text),
+      basis: '应收关键词',
+    }
   }
   if (/应付|欠供应商|要付.*款|付款/.test(text) && !/订单/.test(text)) {
-    return { ...base, intent: 'finance_query', financeKind: 'payable', basis: '应付关键词' }
+    return {
+      ...base,
+      intent: 'finance_query',
+      financeKind: 'payable',
+      financePartyHint: extractFinancePartyHint(text),
+      basis: '应付关键词',
+    }
   }
   if (/退税/.test(text)) {
     return { ...base, intent: 'tax_rebate_query', basis: '退税关键词' }
@@ -335,6 +440,11 @@ export function classifyIntent(
         return { ...base, intent: 'navigate', navHref: t.href, navLabel: t.label, basis: '导航关键词' }
       }
     }
+  }
+
+  // 订纸工单查询（置于导航之后，避免影响「打开订纸工单」）
+  if (/订纸|纸单/.test(text)) {
+    return { ...base, intent: 'paper_order_query', basis: '订纸工单关键词' }
   }
 
   // 复杂数值/统计查询优先 LLM（服务端处理），规则结果仅降级
@@ -360,7 +470,7 @@ export function classifyIntent(
   return base
 }
 
-/** 权限门：利润/应收/应付/退税仅管理员；返回拒绝原因或 null */
+/** 权限门：利润/应收/应付/退税/报价测算/收付款登记仅管理员；返回拒绝原因或 null */
 export function assistantPermissionDenial(
   intent: AssistantIntent,
   financeKind: IntentResult['financeKind'],
@@ -373,6 +483,8 @@ export function assistantPermissionDenial(
       : '应收应付数据仅管理员可见，我不能为你查询。'
   }
   if (intent === 'tax_rebate_query') return '退税数据仅管理员可见，我不能为你查询。'
+  if (intent === 'quote_estimate') return '报价测算仅管理员可用，我不能为你查询。'
+  if (intent === 'record_payment') return '收付款登记仅管理员可用，我不能为你操作。'
   return null
 }
 
@@ -381,10 +493,16 @@ export const LlmIntentSchema = z.object({
   intent: z.enum([
     'create_order',
     'query_orders',
+    'order_detail',
+    'paper_order_query',
+    'quote_estimate',
     'finance_query',
     'tax_rebate_query',
     'invoice_query',
     'delivery_query',
+    'advance_order_status',
+    'create_shipment',
+    'record_payment',
     'navigate',
     'unknown',
   ]),
@@ -398,11 +516,12 @@ export const LlmIntentSchema = z.object({
 
 export type LlmIntent = z.infer<typeof LlmIntentSchema>
 
-/** 把 LLM 分类结果转成 IntentResult；导航目标必须在白名单内，关键词须在原文出现 */
+/** 把 LLM 分类结果转成 IntentResult；导航目标必须在白名单内，关键词反脱敏后须在原文出现 */
 export function intentFromLlm(
   raw: unknown,
   text: string,
   today: string,
+  replacements: Array<{ placeholder: string; original: string }> = [],
 ): IntentResult | null {
   const parsed = LlmIntentSchema.safeParse(raw)
   if (!parsed.success) return null
@@ -419,29 +538,61 @@ export function intentFromLlm(
   }
   if (intent === 'query_orders' || intent === 'delivery_query') {
     const filter = parseOrderQueryFilter(text, today)
-    // 模型抽的关键词必须能在原文找到，防编造筛选条件
-    if (keyword && text.includes(keyword)) {
-      filter.keyword = keyword
-      if (!filter.labels.some((l) => l.includes(keyword))) {
-        filter.labels.push(`关键词「${keyword}」`)
+    // 反脱敏：将「客户A」等占位代号还原为原文中的客户名再校验，避免防编造校验误丢
+    let restoredKeyword = keyword?.trim() || null
+    if (restoredKeyword && replacements.length > 0) {
+      for (const { placeholder, original } of replacements) {
+        if (restoredKeyword.includes(placeholder)) {
+          restoredKeyword = restoredKeyword.split(placeholder).join(original)
+        }
       }
     }
-    // 数量条件：数值须在原文出现（防编造），区间须合法
-    const numInText = (n:number|null|undefined)=> n!=null && new RegExp(`(^|[^0-9])${String(n).replace('.','\\.')}([^0-9]|$)`).test(text)
-    if (quantityKind && (numInText(minQuantity)||numInText(maxQuantity))) {
+    // 模型抽的关键词必须能在原文找到，防编造筛选条件
+    if (restoredKeyword && text.includes(restoredKeyword)) {
+      filter.keyword = restoredKeyword
+      filter.labels = filter.labels.filter((l) => !l.startsWith('关键词「'))
+      filter.labels.push(`关键词「${restoredKeyword}」`)
+    }
+    // 数量条件：数值须在原文出现（允许整数严格大于/小于 ±1 语义换算，防编造），区间须合法
+    const hasRawNum = (n: number) =>
+      new RegExp(`(^|[^0-9.])${String(n).replace('.', '\\.')}([^0-9.]|$)`).test(text)
+    const validBound = (n: number | null | undefined, side: 'min' | 'max') => {
+      if (n == null) return false
+      if (hasRawNum(n)) return true
+      if (quantityKind !== 'amount' && Number.isInteger(n)) {
+        if (side === 'min' && n > 0 && hasRawNum(n - 1) && /超过|大于|多于/.test(text)) return true
+        if (side === 'max' && hasRawNum(n + 1) && /少于|低于/.test(text)) return true
+      }
+      return false
+    }
+    const minOk = validBound(minQuantity, 'min')
+    const maxOk = validBound(maxQuantity, 'max')
+    if (quantityKind && (minOk || maxOk)) {
       filter.quantityKind = quantityKind
-      filter.minQuantity = numInText(minQuantity) ? minQuantity! : filter.minQuantity
-      filter.maxQuantity = numInText(maxQuantity) ? maxQuantity! : filter.maxQuantity
-      if (filter.minQuantity!=null && filter.maxQuantity!=null && filter.minQuantity>filter.maxQuantity) {
-        filter.minQuantity=null; filter.maxQuantity=null; filter.quantityKind=null
+      filter.minQuantity = minOk ? minQuantity! : null
+      filter.maxQuantity = maxOk ? maxQuantity! : null
+      if (filter.minQuantity != null && filter.maxQuantity != null && filter.minQuantity > filter.maxQuantity) {
+        filter.minQuantity = null
+        filter.maxQuantity = null
+        filter.quantityKind = null
       } else {
-        const kl = quantityKind==='cardsPerSet'?'单套卡牌张数':quantityKind==='amount'?'订单金额':'订单总套数'
-        filter.labels.push(`${kl} ${filter.minQuantity!=null?`≥${filter.minQuantity}`:''}${filter.maxQuantity!=null?` ≤${filter.maxQuantity}`:''}`.trim())
+        const kl = quantityKind === 'cardsPerSet' ? '单套卡牌张数' : quantityKind === 'amount' ? '订单金额' : '订单总套数'
+        const unit = quantityKind === 'cardsPerSet' ? ' 张' : quantityKind === 'sets' ? ' 套' : ' 元'
+        const range =
+          filter.minQuantity != null && filter.maxQuantity != null
+            ? `${filter.minQuantity}–${filter.maxQuantity}`
+            : filter.minQuantity != null
+              ? `≥${filter.minQuantity}`
+              : `≤${filter.maxQuantity}`
+        filter.labels = filter.labels.filter(
+          (l) => !l.startsWith('单套卡牌张数 ') && !l.startsWith('订单金额 ') && !l.startsWith('订单总套数 '),
+        )
+        filter.labels.push(`${kl} ${range}${unit}`)
       }
     }
     if (countOnly) filter.countOnly = true
     // 复杂问法关键词清洗：去掉数量短语残留
-    if (needsLlmQuery(text) && !keyword) filter.keyword = ''
+    if (needsLlmQuery(text) && !restoredKeyword) filter.keyword = ''
     return { ...base, intent: 'query_orders', orderFilter: filter }
   }
   if (intent === 'navigate') {

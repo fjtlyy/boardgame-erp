@@ -23,15 +23,34 @@ const OrderFilterSchema = z.object({
   labels: z.array(z.string().max(100)).max(20),
 })
 
+const LastOrderRefSchema = z.object({
+  id: z.string().uuid(),
+  code: z.string().max(64),
+  title: z.string().max(200),
+  customerName: z.string().max(200),
+})
+
 const BodySchema = z.object({
   text: z.string().trim().min(1).max(20_000),
   context: z
-    .object({ lastOrderFilter: OrderFilterSchema.nullable() })
+    .object({
+      lastOrderFilter: OrderFilterSchema.nullable(),
+      lastOrders: z.array(LastOrderRefSchema).max(20).optional(),
+      activeDraft: z.unknown().nullable().optional(),
+    })
     .nullable()
     .optional(),
 })
 
-/** POST /api/dashboard-assistant 控制台自然语言助手：查询只读，建单只出草稿 */
+function sseEvent(event: string, data: unknown): Uint8Array {
+  return new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+}
+
+/**
+ * POST /api/dashboard-assistant 控制台自然语言助手：
+ * 查询只读；写操作只生成草稿或确认卡。
+ * 支持普通 JSON 与 SSE 流式进度（?stream=1 或 Accept: text/event-stream）。
+ */
 export async function POST(req: NextRequest) {
   const user = await getCurrentUser()
   if (!user) {
@@ -41,20 +60,64 @@ export async function POST(req: NextRequest) {
   if (!parsed.success) {
     return NextResponse.json({ ok: false, error: 'BAD_REQUEST' }, { status: 400 })
   }
+
+  const context = parsed.data.context
+    ? {
+        lastOrderFilter: parsed.data.context.lastOrderFilter
+          ? {
+              ...parsed.data.context.lastOrderFilter,
+              statuses: parsed.data.context.lastOrderFilter.statuses as never,
+            }
+          : null,
+        lastOrders: parsed.data.context.lastOrders,
+      }
+    : null
+
+  const rawDraft = parsed.data.context?.activeDraft
+  const activeDraft =
+    rawDraft && typeof rawDraft === 'object' && 'fields' in rawDraft
+      ? (rawDraft as never)
+      : null
+
+  const wantsStream =
+    req.nextUrl.searchParams.get('stream') === '1' ||
+    req.headers.get('accept')?.includes('text/event-stream')
+
+  if (wantsStream) {
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        try {
+          const reply = await runDashboardAssistant({
+            text: parsed.data.text,
+            context,
+            activeDraft,
+            onStage: (stage) => {
+              controller.enqueue(sseEvent('stage', stage))
+            },
+          })
+          controller.enqueue(sseEvent('done', { ok: true, reply }))
+        } catch (e) {
+          const requestId = logServerError('POST /api/dashboard-assistant (stream)', e)
+          controller.enqueue(sseEvent('error', { ok: false, error: 'INTERNAL', requestId }))
+        } finally {
+          controller.close()
+        }
+      },
+    })
+    return new Response(stream, {
+      headers: {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+      },
+    })
+  }
+
   try {
     const reply = await runDashboardAssistant({
       text: parsed.data.text,
-      context: parsed.data.context
-        ? {
-            lastOrderFilter: parsed.data.context.lastOrderFilter
-              ? {
-                  ...parsed.data.context.lastOrderFilter,
-                  statuses: parsed.data.context.lastOrderFilter
-                    .statuses as never,
-                }
-              : null,
-          }
-        : null,
+      context,
+      activeDraft,
     })
     return NextResponse.json({ ok: true, reply })
   } catch (e) {

@@ -3,7 +3,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { logServerError } from '@/lib/server-errors'
 import { validateRecording } from '@/lib/voice-assistant'
 import { getCurrentUser } from '@/server/auth'
-import { transcribeRecording, VoiceTranscribeError } from '@/server/voice-transcribe'
+import { loadVoiceHotwords, transcribeRecording, VoiceTranscribeError } from '@/server/voice-transcribe'
 
 export const dynamic = 'force-dynamic'
 
@@ -39,7 +39,10 @@ export async function POST(req: NextRequest) {
   }
   try {
     const buffer = new Uint8Array(await file.arrayBuffer())
-    const { text, model } = await transcribeRecording(buffer, file.type, validation.extension)
+    const hotwords = await loadVoiceHotwords().catch(() => [])
+    const { text, model } = await transcribeRecording(buffer, file.type, validation.extension, {
+      hotwords,
+    })
     return NextResponse.json({ ok: true, text, model })
   } catch (e) {
     if (e instanceof VoiceTranscribeError) {

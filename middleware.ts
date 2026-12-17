@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { jwtVerify } from 'jose'
 
+import { buildLoginRedirectUrl } from '@/lib/auth-redirect'
 import { isPublicRegisterAllowed } from '@/lib/register-policy'
 import { sessionSecretKey } from '@/lib/session-secret'
 
@@ -13,7 +14,7 @@ function isPublicPath(pathname: string) {
 }
 
 export async function middleware(req: NextRequest) {
-  const { pathname } = req.nextUrl
+  const { pathname, search } = req.nextUrl
 
   if (!isPublicRegisterAllowed() && (pathname === '/register' || pathname.startsWith('/register/'))) {
     return NextResponse.redirect(new URL('/login', req.url))
@@ -26,7 +27,7 @@ export async function middleware(req: NextRequest) {
     if (pathname.startsWith('/api/')) {
       return NextResponse.json({ ok: false, error: 'UNAUTHORIZED' }, { status: 401 })
     }
-    return NextResponse.redirect(new URL('/login', req.url))
+    return NextResponse.redirect(new URL(buildLoginRedirectUrl(pathname, search), req.url))
   }
 
   // 密钥缺失/太短在此显式抛错（500 + 日志指引），不被 catch 吞成 401
@@ -38,7 +39,7 @@ export async function middleware(req: NextRequest) {
     if (pathname.startsWith('/api/')) {
       return NextResponse.json({ ok: false, error: 'UNAUTHORIZED' }, { status: 401 })
     }
-    return NextResponse.redirect(new URL('/login', req.url))
+    return NextResponse.redirect(new URL(buildLoginRedirectUrl(pathname, search), req.url))
   }
 }
 

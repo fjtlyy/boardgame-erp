@@ -39,6 +39,9 @@ import {
   detectVoiceConfirmIntent,
   MAX_RECORDING_MS,
   parseVoiceSettings,
+  pickRecorderMimeType,
+  resolveRecordingMimeType,
+  VOICE_PRIVACY_ACK_STORAGE_KEY,
   VOICE_PRIVACY_NOTICE,
   VOICE_SCHEME_INFO,
   VOICE_SETTINGS_STORAGE_KEY,
@@ -233,10 +236,26 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
       setVoiceHint('当前浏览器不支持录音，请切换方案A或打字输入。')
       return
     }
-    if (!window.confirm(VOICE_PRIVACY_NOTICE)) return
+    let acked = false
+    try {
+      acked = localStorage.getItem(VOICE_PRIVACY_ACK_STORAGE_KEY) === '1'
+    } catch { /* 忽略 */ }
+    if (!acked) {
+      if (!window.confirm(VOICE_PRIVACY_NOTICE)) return
+      try {
+        localStorage.setItem(VOICE_PRIVACY_ACK_STORAGE_KEY, '1')
+      } catch { /* 忽略 */ }
+    }
+    const pickedMime = pickRecorderMimeType(
+      typeof MediaRecorder.isTypeSupported === 'function'
+        ? (m) => MediaRecorder.isTypeSupported(m)
+        : undefined,
+    )
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      const recorder = new MediaRecorder(stream)
+      const recorder = pickedMime
+        ? new MediaRecorder(stream, { mimeType: pickedMime })
+        : new MediaRecorder(stream)
       recordChunksRef.current = []
       recorder.ondataavailable = (e) => {
         if (e.data.size > 0) recordChunksRef.current.push(e.data)
@@ -245,7 +264,12 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
         stream.getTracks().forEach((t) => t.stop())
         if (recordTimerRef.current) clearTimeout(recordTimerRef.current)
         const durationMs = Date.now() - recordStartedRef.current
-        const blob = new Blob(recordChunksRef.current, { type: recorder.mimeType })
+        const mimeType = resolveRecordingMimeType(
+          recorder.mimeType,
+          recordChunksRef.current[0]?.type,
+          pickedMime,
+        )
+        const blob = new Blob(recordChunksRef.current, { type: mimeType })
         void uploadRecording(blob, durationMs)
       }
       recorderRef.current = recorder
@@ -384,7 +408,7 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
             intent: 'unknown', engine: 'rule',
             message: results.map((r) => `${r.fileName}：${r.message}`).join(' '),
             filterLabels: [], orders: [], orderTotal: 0, orderFilter: null,
-            draft: null, navHref: null, navLabel: null, summaryLines: [],
+            draft: null, actionProposal: null, navHref: null, navLabel: null, summaryLines: [],
             links: results.flatMap((r) => r.links), examples: [], warnings: [],
           },
         },

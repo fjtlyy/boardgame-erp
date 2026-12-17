@@ -5,9 +5,13 @@ import { describe, expect, it } from 'vitest'
 
 import { assistantPermissionDenial, classifyIntent } from '@/lib/dashboard-assistant'
 import {
+  AI_ORDER_DRAFT_STORAGE_KEY,
   buildDraftCard,
   canConfirm,
   draftToOrderInput,
+  MOBILE_DRAFT_EDIT_HREF,
+  mobileChatChips,
+  mobileChatHistoryKey,
   mobileChatMarker,
   nextConfirmState,
   parseChatHistory,
@@ -112,15 +116,52 @@ describe('手机一问一答：查询与权限复用助手', () => {
     expect(parseChatHistory('[1,2]')).toEqual([1, 2])
   })
 
-  it('聊天页与确认服务结构核查：独立路由、授权卡、防重标记', () => {
+  it('聊天记录按用户隔离，非管理员隐藏财务/退税快捷词', () => {
+    expect(mobileChatHistoryKey('u1')).not.toBe(mobileChatHistoryKey('u2'))
+    expect(mobileChatHistoryKey('u1')).toContain('u1')
+    const staffChips = mobileChatChips(false)
+    expect(staffChips.length).toBeGreaterThan(0)
+    expect(staffChips.some((c) => /应收|应付|利润|退税/.test(c))).toBe(false)
+    const adminChips = mobileChatChips(true)
+    expect(adminChips.some((c) => c.includes('应收'))).toBe(true)
+    expect(adminChips.some((c) => c.includes('退税'))).toBe(true)
+  })
+
+  it('聊天页、行动执行、SSE、晨报与 0038 迁移结构核查', () => {
     const page = readFileSync(join(process.cwd(), 'src/app/m/page.tsx'), 'utf8')
     const chat = readFileSync(join(process.cwd(), 'src/app/m/MobileChat.tsx'), 'utf8')
     const server = readFileSync(join(process.cwd(), 'src/server/mobile-chat.ts'), 'utf8')
+    const actionsServer = readFileSync(join(process.cwd(), 'src/server/mobile-actions.ts'), 'utf8')
+    const route = readFileSync(join(process.cwd(), 'src/app/api/dashboard-assistant/route.ts'), 'utf8')
+    const migration = readFileSync(join(process.cwd(), 'db/migrations/0038_ai_action_logs.sql'), 'utf8')
     expect(page).toContain('requireUser')
+    expect(page).toContain('getMobileDailyBriefing')
+    expect(page).toContain('userId={user.id}')
+    expect(page).toContain('isAdmin={isAdmin}')
     expect(chat).toContain('授权确认')
     expect(chat).toContain('允许')
     expect(chat).toContain('拒绝')
+    expect(chat).toContain('AI_ORDER_DRAFT_STORAGE_KEY')
+    expect(chat).toContain('MOBILE_DRAFT_EDIT_HREF')
+    expect(AI_ORDER_DRAFT_STORAGE_KEY).toBe('erp-ai-order-draft')
+    expect(MOBILE_DRAFT_EDIT_HREF).toBe('/orders/new?aiDraft=1')
+    expect(chat).toContain('mobileChatHistoryKey')
+    expect(chat).toContain('showVoiceSettings')
+    expect(chat).toContain('transcribing')
+    expect(chat).toContain('executeMobileAction')
+    expect(chat).toContain('listMyAiActionLogs')
+    expect(chat).toContain('activeDraft')
+    expect(chat).toContain('/api/dashboard-assistant/import')
+    expect(chat).toContain('holdToTalk')
+    expect(chat).toContain('customers')
+    expect(chat).toContain('今日晨报')
+    expect(chat).toContain('text/event-stream')
     expect(server).toContain('mobileChatMarker')
+    expect(server).toContain('inFlightConfirmations')
     expect(server).toContain('createOrder')
+    expect(actionsServer).toContain('requireAdmin')
+    expect(actionsServer).toContain('ai_action_logs')
+    expect(route).toContain('text/event-stream')
+    expect(migration).toContain('CREATE TABLE IF NOT EXISTS erp.ai_action_logs')
   })
 })

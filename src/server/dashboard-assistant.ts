@@ -1,6 +1,17 @@
 import 'server-only'
 
 import {
+  computeShipmentItemsForSets,
+  formatMoneyCents,
+  parseOrderReference,
+  parsePaymentParams,
+  parseQuoteEstimateParams,
+  parseShipmentParams,
+  parseTargetOrderStatus,
+  type AiActionProposal,
+  type OrderRefMatch,
+} from '@/lib/ai-actions'
+import {
   ASSISTANT_EXAMPLES,
   assistantPermissionDenial,
   classifyIntent,
@@ -10,22 +21,34 @@ import {
   type OrderQueryFilter,
 } from '@/lib/dashboard-assistant'
 import { query } from '@/lib/db'
-import { ORDER_STATUS_LABELS } from '@/lib/order-status-workflow'
+import {
+  allowedOrderTransitions,
+  canTransitionOrderStatus,
+  ORDER_STATUS_LABELS,
+  ORDER_STATUSES_ALLOW_SHIPMENT,
+  type OrderStatus,
+} from '@/lib/order-status-workflow'
+import { aggregateProfit } from '@/lib/quote-profit'
+import { applyDraftPatch } from '@/lib/mobile-draft-patch'
 import { logServerError } from '@/lib/server-errors'
 import { desensitizeForLlm, type SmartParseResult } from '@/lib/smart-order-entry'
 
-import { loadArApAlerts, todayShanghai } from './ar-ap'
+import { loadArAp, loadArApAlerts, todayShanghai } from './ar-ap'
 import { getCurrentUser } from './auth'
 import { getDashboardData } from './dashboard'
-import { listOrders } from './orders'
+import { getOrder, listOrders } from './orders'
+import { listPaperOrders } from './paper-orders'
+import { estimateQuoteForGame, listOrderProfits } from './quote-profit'
+import { getUnshippedAllocations } from './shipments'
 import { parseSmartOrderEntry } from './smart-order-entry'
 import { loadTaxRebateAlerts } from './tax-rebate'
 
 /**
  * 控制台 AI 助手服务端执行层。
  * 规则意图优先；识别不了且配置了 LLM 时模型只做意图分类（脱敏+结构化校验）；
- * 未配置降级规则并明示。查询只读；建单只生成草稿预填，绝不直接保存；
- * 利润/应收应付/退税仅管理员，服务端复核权限不信任客户端。
+ * 未配置降级规则并明示。查询只读；所有写操作（建单/推状态/发货/收付款）
+ * 只生成草稿或 ActionProposal 授权卡，绝不直接落库；
+ * 利润/应收应付/退税/报价/收付款仅管理员，服务端复核权限不信任客户端。
  */
 
 export type AssistantOrderCard = {
@@ -52,12 +75,14 @@ export type AssistantReply = {
   orderTotal: number
   /** 本轮订单筛选，客户端保存用于追问 */
   orderFilter: OrderQueryFilter | null
-  /** 建单草稿：客户端存 sessionStorage 后跳新建订单确认，服务端不落库 */
+  /** 建单草稿：客户端确认或交接新建订单页 */
   draft: SmartParseResult | null
+  /** 统一行动授权卡（推状态 / 分批发货 / 登记收付款），点允许才执行 */
+  actionProposal: AiActionProposal | null
   /** 导航目标 */
   navHref: string | null
   navLabel: string | null
-  /** 摘要卡片行（财务/退税/发票/交期） */
+  /** 摘要卡片行（财务/退税/发票/交期/单单全貌） */
   summaryLines: string[]
   /** 入口链接 */
   links: Array<{ href: string; label: string }>
@@ -75,6 +100,7 @@ function emptyReply(partial: Partial<AssistantReply>): AssistantReply {
     orderTotal: 0,
     orderFilter: null,
     draft: null,
+    actionProposal: null,
     navHref: null,
     navLabel: null,
     summaryLines: [],
@@ -96,7 +122,7 @@ async function llmClassifyIntent(text: string, today: string): Promise<IntentRes
       `SELECT id, code, name FROM erp.customers WHERE active = true`,
     )
   ).rows
-  const { text: safeText } = desensitizeForLlm(text, {
+  const { text: safeText, replacements } = desensitizeForLlm(text, {
     customers,
     aliases: [],
     sendAmounts: process.env.LLM_SEND_AMOUNTS === '1',
@@ -115,7 +141,7 @@ async function llmClassifyIntent(text: string, today: string): Promise<IntentRes
         {
           role: 'system',
           content:
-            '你是桌游印刷 ERP 控制台助手的意图分类器。只输出 JSON：{"intent":"create_order|query_orders|finance_query|tax_rebate_query|invoice_query|delivery_query|navigate|unknown","keyword":string|null,"navLabel":string|null,"quantityKind":"sets|cardsPerSet|amount"|null,"minQuantity":number|null,"maxQuantity":number|null,"countOnly":boolean}。字段对齐：sets=订单总套数(orders total_sets)，cardsPerSet=单套卡牌张数(components 中 type=card 的 values.quantity)，amount=订单金额(total_amount)。超过20张 => quantityKind=cardsPerSet,minQuantity=21；不少于/以上含本数，少于/以下按语义换算整数区间。统计问法 countOnly=true。keyword 只抽原文出现的客户名/游戏名/订单号并去掉所有/全部/名下/客户/相关/有关等停用词，没有填 null，绝不编造数值。',
+            '你是桌游印刷 ERP 控制台助手的意图分类器。只输出 JSON：{"intent":"create_order|query_orders|order_detail|paper_order_query|quote_estimate|finance_query|tax_rebate_query|invoice_query|delivery_query|advance_order_status|create_shipment|record_payment|navigate|unknown","keyword":string|null,"navLabel":string|null,"quantityKind":"sets|cardsPerSet|amount"|null,"minQuantity":number|null,"maxQuantity":number|null,"countOnly":boolean}。字段对齐：sets=订单总套数(orders total_sets)，cardsPerSet=单套卡牌张数(components 中 type=card 的 values.quantity)，amount=订单金额(total_amount)。超过20张 => quantityKind=cardsPerSet,minQuantity=21；不少于/以上含本数，少于/以下按语义换算整数区间。统计问法 countOnly=true。keyword 只抽原文出现的客户名/游戏名/订单号并去掉所有/全部/名下/客户/相关/有关等停用词，客户名可能已脱敏为「客户A」等代号原样返回即可，没有填 null，绝不编造数值。',
         },
         { role: 'user', content: safeText },
       ],
@@ -128,24 +154,47 @@ async function llmClassifyIntent(text: string, today: string): Promise<IntentRes
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/, '')
     .trim()
-  return intentFromLlm(JSON.parse(content), text, today)
+  return intentFromLlm(JSON.parse(content), text, today, replacements)
+}
+
+async function resolveTargetOrderId(
+  orderRef: OrderRefMatch | null | undefined,
+): Promise<{ id: string; code: string } | null> {
+  if (!orderRef) return null
+  if (orderRef.kind === 'id') return { id: orderRef.orderId, code: orderRef.code }
+  const r = await query<{ id: string; code: string }>(
+    `SELECT id, code FROM erp.orders WHERE upper(code) = $1 LIMIT 1`,
+    [orderRef.code.toUpperCase()],
+  )
+  return r.rows[0] ?? null
 }
 
 export async function runDashboardAssistant(input: {
   text: string
   context?: AssistantContext | null
+  activeDraft?: SmartParseResult | null
+  onStage?: (stage: { step: string; label: string }) => void
 }): Promise<AssistantReply> {
   const user = await getCurrentUser()
   if (!user) throw new Error('UNAUTHORIZED')
   const isAdmin = user.role === 'admin'
   const text = input.text.trim().slice(0, 20_000)
   const today = todayShanghai()
+  const emit = (step: string, label: string) => {
+    input.onStage?.({ step, label })
+  }
 
-  let result = classifyIntent(text, today, input.context ?? { lastOrderFilter: null })
+  emit('intent', '正在理解你的需求…')
+  let result = classifyIntent(text, today, {
+    lastOrderFilter: input.context?.lastOrderFilter ?? null,
+    lastOrders: input.context?.lastOrders,
+    hasActiveDraft: Boolean(input.activeDraft),
+  })
   let engine: 'rule' | 'llm' = 'rule'
   const warnings: string[] = []
 
   if (result.intent === 'unknown' || result.needsLlm) {
+    emit('llm', '正在调用 AI 深度识别意图…')
     try {
       const llmResult = await llmClassifyIntent(text, today)
       if (llmResult && llmResult.intent !== 'unknown') {
@@ -166,8 +215,37 @@ export async function runDashboardAssistant(input: {
   }
 
   switch (result.intent) {
+    case 'patch_order_draft': {
+      if (!input.activeDraft) {
+        return emptyReply({
+          intent: result.intent,
+          engine,
+          message: '当前没有待修改的订单草稿，请先描述要创建的订单（例如：「给示例客户做 500 套卡牌」）。',
+          warnings,
+        })
+      }
+      emit('patch_draft', '正在基于当前草稿增量更新字段…')
+      const customers = (
+        await query<{ id: string; code: string; name: string }>(
+          `SELECT id, code, name FROM erp.customers WHERE active = true`,
+        )
+      ).rows
+      const patched = applyDraftPatch(input.activeDraft, text, customers, today)
+      return emptyReply({
+        intent: result.intent,
+        engine,
+        message:
+          patched.changes.length > 0
+            ? `已更新草稿：${patched.changes.join('，')}。请核对下方订单信息卡后点「允许」保存。`
+            : '已核对当前草稿，未识别到可修改的字段，你可以直接在草稿卡内点「行内补齐/修改」。',
+        draft: patched.draft,
+        links: [{ href: '/orders/new', label: '去新建订单确认' }],
+        warnings: [...warnings, ...patched.warnings],
+      })
+    }
+
     case 'create_order': {
-      // 复用智能录入解析（规则打底+LLM+历史补全），只生成草稿不保存
+      emit('parse_order', '正在抽取订单规格并匹配历史同类商品…')
       const draft = await parseSmartOrderEntry({ text })
       const f = draft.fields
       const productSummary = (draft.products?.length ? draft.products : draft.product ? [draft.product] : [])
@@ -196,13 +274,15 @@ export async function runDashboardAssistant(input: {
       return emptyReply({
         intent: result.intent,
         engine: draft.engine === 'llm' ? 'llm' : engine,
-        message: `已生成订单草稿（${parts.join('，')}）。草稿尚未保存，点「去确认」核对字段后手动保存。`,
+        message: `已生成订单草稿（${parts.join('，')}）。草稿尚未保存，请核对确认后保存。`,
         draft,
         links: [{ href: '/orders/new', label: '去新建订单确认' }],
         warnings: [...warnings, ...draft.warnings],
       })
     }
+
     case 'query_orders': {
+      emit('query_orders', '正在检索订单台账…')
       const filter = result.orderFilter!
       if (filter.quantityKind === 'amount' && !isAdmin) {
         return emptyReply({ intent: result.intent, engine, message: '按金额筛选仅管理员可用。', warnings })
@@ -214,12 +294,12 @@ export async function runDashboardAssistant(input: {
         deliveryOverdue: filter.deliveryOverdue || undefined,
         deliveryDueSoon: filter.deliveryDueSoon || undefined,
         partialUnfinished: filter.partialUnfinished || undefined,
-        minSets: filter.quantityKind==='sets' ? filter.minQuantity ?? undefined : undefined,
-        maxSets: filter.quantityKind==='sets' ? filter.maxQuantity ?? undefined : undefined,
-        minCardsPerSet: filter.quantityKind==='cardsPerSet' ? filter.minQuantity ?? undefined : undefined,
-        maxCardsPerSet: filter.quantityKind==='cardsPerSet' ? filter.maxQuantity ?? undefined : undefined,
-        minAmount: filter.quantityKind==='amount' ? filter.minQuantity ?? undefined : undefined,
-        maxAmount: filter.quantityKind==='amount' ? filter.maxQuantity ?? undefined : undefined,
+        minSets: filter.quantityKind === 'sets' ? filter.minQuantity ?? undefined : undefined,
+        maxSets: filter.quantityKind === 'sets' ? filter.maxQuantity ?? undefined : undefined,
+        minCardsPerSet: filter.quantityKind === 'cardsPerSet' ? filter.minQuantity ?? undefined : undefined,
+        maxCardsPerSet: filter.quantityKind === 'cardsPerSet' ? filter.maxQuantity ?? undefined : undefined,
+        minAmount: filter.quantityKind === 'amount' ? filter.minQuantity ?? undefined : undefined,
+        maxAmount: filter.quantityKind === 'amount' ? filter.maxQuantity ?? undefined : undefined,
       })
       const inRange = orders.filter((o) => {
         const created = o.createdAt.slice(0, 10)
@@ -246,7 +326,7 @@ export async function runDashboardAssistant(input: {
             ? '没有符合条件的订单。可以换个说法，或去掉部分条件再查。'
             : filter.countOnly
               ? `符合条件的订单共 ${inRange.length} 个${inRange.length > cards.length ? `，先列最靠前的 ${cards.length} 个` : ''}。`
-              : `找到 ${inRange.length} 个订单${inRange.length > cards.length ? `，先列最靠前的 ${cards.length} 个` : ''}。可以追问「其中未发货的」。`,
+              : `找到 ${inRange.length} 个订单${inRange.length > cards.length ? `，先列最靠前的 ${cards.length} 个` : ''}。可以追问「其中未发货的」或「第一单详情」。`,
         filterLabels: filter.labels,
         orders: cards,
         orderTotal: inRange.length,
@@ -255,7 +335,154 @@ export async function runDashboardAssistant(input: {
         warnings,
       })
     }
+
+    case 'order_detail': {
+      emit('order_detail', '正在读取订单进度、拆单、发货与文件全貌…')
+      const ref = result.orderRef ?? parseOrderReference(text, input.context?.lastOrders ?? [])
+      const hit = await resolveTargetOrderId(ref)
+      if (!hit) {
+        return emptyReply({
+          intent: result.intent,
+          engine,
+          message: '没有找到对应订单。请带上订单号（如 BG-2026-001），或先查出订单列表后再说「第一单详情」。',
+          links: [{ href: '/orders', label: '去订单列表' }],
+          warnings,
+        })
+      }
+      const order = await getOrder(hit.id)
+      if (!order) {
+        return emptyReply({
+          intent: result.intent,
+          engine,
+          message: `未读取到订单 ${hit.code} 的详情。`,
+          warnings,
+        })
+      }
+      let fileCount = 0
+      try {
+        const fr = await query<{ cnt: number }>(
+          `SELECT COUNT(*)::int AS cnt FROM erp.order_files WHERE order_id = $1 AND deleted_at IS NULL AND is_current = true`,
+          [order.id],
+        )
+        fileCount = fr.rows[0]?.cnt ?? 0
+      } catch {
+        // 兼容未执行 0032 迁移的环境
+      }
+      const unallocated = order.allocations.filter((a) => a.unallocatedQuantity > 0).length
+      const nextTransitions = allowedOrderTransitions(order.status).filter((s) => s !== 'cancelled')
+      const examples: string[] = []
+      if (nextTransitions[0]) {
+        examples.push(`把 ${order.code} 推进到${ORDER_STATUS_LABELS[nextTransitions[0]].split('/')[0].trim()}`)
+      }
+      if (ORDER_STATUSES_ALLOW_SHIPMENT.has(order.status) && order.shippedSets < order.totalSets) {
+        examples.push(`给 ${order.code} 发 ${Math.max(1, order.totalSets - order.shippedSets)} 套`)
+      }
+      const summaryLines = [
+        `客户：${order.customerName}（${order.customerCode}）`,
+        `状态：${ORDER_STATUS_LABELS[order.status] ?? order.status}`,
+        `套数与发货：已发 ${order.shippedSets.toLocaleString()} / ${order.totalSets.toLocaleString()} 套（${order.shipmentCount} 批）`,
+        `预计出货日：${order.expectedShipDate ?? '未填写'}`,
+        `子合同拆单：${order.subContractCount} 个（已交付 ${order.subContractsDelivered} 个${unallocated > 0 ? `，仍有 ${unallocated} 项配件未分配` : ''}）`,
+        `BOM 配件 ${order.itemCount} 项 · 当前有效附件 ${fileCount} 个`,
+      ]
+      return emptyReply({
+        intent: result.intent,
+        engine,
+        message: `订单 ${order.code}「${order.title}」全貌如下：`,
+        summaryLines,
+        orders: [
+          {
+            id: order.id,
+            code: order.code,
+            title: order.title,
+            customerName: order.customerName,
+            statusLabel: ORDER_STATUS_LABELS[order.status] ?? order.status,
+            expectedShipDate: order.expectedShipDate,
+            totalSets: order.totalSets,
+            shippedSets: order.shippedSets,
+            href: `/orders/${order.id}`,
+          },
+        ],
+        orderTotal: 1,
+        examples,
+        links: [{ href: `/orders/${order.id}`, label: `打开 ${order.code} 详情页` }],
+        warnings,
+      })
+    }
+
+    case 'paper_order_query': {
+      emit('paper_order_query', '正在查询订纸工单…')
+      const kw = text
+        .replace(/查一下|查看|查询|查|看看|最近|的|订纸工单|订纸单|订纸|纸单|有哪些|有多少/g, ' ')
+        .trim()
+      const list = await listPaperOrders(kw ? { q: kw } : undefined)
+      const top = list.slice(0, 8)
+      return emptyReply({
+        intent: result.intent,
+        engine,
+        message:
+          list.length === 0
+            ? '没有查到匹配的订纸工单。'
+            : `共找到 ${list.length} 条订纸工单${list.length > top.length ? `，先列最近 ${top.length} 条` : ''}：`,
+        summaryLines: top.map(
+          (p) =>
+            `${p.code} · ${p.plateName ?? '未填版名'}（${p.customerName ?? '未关联客户'}）· ${p.paperName ?? ''}${p.paperWeightGsm ? ` ${p.paperWeightGsm}g` : ''}${p.deliveryDate ? ` · 交期 ${p.deliveryDate}` : ''}`,
+        ),
+        links: [{ href: '/paper-orders', label: '去订纸工单列表' }],
+        warnings,
+      })
+    }
+
+    case 'quote_estimate': {
+      emit('quote_estimate', '正在检索历史同类订单成本并测算建议报价…')
+      const q = parseQuoteEstimateParams(text)
+      if (!q.gameName) {
+        return emptyReply({
+          intent: result.intent,
+          engine,
+          message: '请带上游戏/商品名以便匹配历史成本，例如：「暗黑地牢 2000 套美金估价，毛利 30%」。',
+          links: [{ href: '/quotes', label: '去报价与利润页' }],
+          warnings,
+        })
+      }
+      const est = await estimateQuoteForGame({
+        gameName: q.gameName,
+        sets: q.sets,
+        targetMargin: q.targetMargin,
+        quoteCurrency: q.quoteCurrency,
+      })
+      const lines: string[] = [
+        `测算对象：「${q.gameName}」${q.sets.toLocaleString()} 套 · 目标毛利率 ${Math.round(q.targetMargin * 100)}% · 报价币种 ${q.quoteCurrency}`,
+        `匹配到历史参考订单：${est.references.length} 单`,
+      ]
+      if (est.unitCostCnyCents !== null) {
+        lines.push(`参考单位成本：CNY ${(est.unitCostCnyCents / 100).toFixed(2)} / 套`)
+      }
+      if (est.suggestedUnitPriceCents !== null && est.suggestedTotalCents !== null) {
+        lines.push(
+          `建议报价单价：${formatMoneyCents(est.suggestedUnitPriceCents, q.quoteCurrency)} / 套（总价 ${formatMoneyCents(est.suggestedTotalCents, q.quoteCurrency)}）`,
+        )
+      }
+      if (est.suggestedUnitPriceRangeCents) {
+        lines.push(
+          `±5% 毛利区间：${formatMoneyCents(est.suggestedUnitPriceRangeCents[0], q.quoteCurrency)} ~ ${formatMoneyCents(est.suggestedUnitPriceRangeCents[1], q.quoteCurrency)}`,
+        )
+      }
+      return emptyReply({
+        intent: result.intent,
+        engine,
+        message:
+          est.suggestedUnitPriceCents !== null
+            ? `「${q.gameName}」报价测算结果如下：`
+            : `已检索「${q.gameName}」历史成本，但数据不足以直接给出建议价：`,
+        summaryLines: lines,
+        links: [{ href: '/quotes', label: '去报价与利润页细算' }],
+        warnings: [...warnings, ...est.warnings],
+      })
+    }
+
     case 'delivery_query': {
+      emit('delivery_query', '正在汇总交期看板指标…')
       const data = await getDashboardData()
       const c = data.board.counts
       return emptyReply({
@@ -278,18 +505,84 @@ export async function runDashboardAssistant(input: {
         warnings,
       })
     }
+
     case 'finance_query': {
       // 权限已在上方复核（仅管理员）
       if (result.financeKind === 'profit') {
-        return emptyReply({
-          intent: result.intent,
-          engine,
-          message: '利润按订单在报价与利润页汇总（收入减子合同/发票/运费成本，防重复计），点入口查看明细与报表。',
-          links: [{ href: '/quotes', label: '去报价与利润' }],
-          warnings,
-        })
+        emit('finance_profit', '正在汇总订单真实成本与毛利…')
+        try {
+          const month = result.orderFilter?.createdFrom
+            ? result.orderFilter.createdFrom.slice(0, 7)
+            : undefined
+          const kw = result.orderFilter?.keyword || undefined
+          const rows = await listOrderProfits({ month, keyword: kw })
+          if (rows.length === 0) {
+            return emptyReply({
+              intent: result.intent,
+              engine,
+              message: '未查到符合条件的订单利润数据。',
+              links: [{ href: '/quotes', label: '去报价与利润' }],
+              warnings,
+            })
+          }
+          const agg = aggregateProfit(rows, month ? 'month' : 'customer')
+          const totalRev = agg.reduce((s, r) => s + r.revenueCnyCents, 0)
+          const totalCost = agg.reduce((s, r) => s + r.costCnyCents, 0)
+          const totalGp = agg.reduce((s, r) => s + r.grossProfitCnyCents, 0)
+          const margin = totalRev > 0 ? `${((totalGp / totalRev) * 100).toFixed(1)}%` : '汇率或收入不全'
+          const incompleteCount = rows.filter((r) => r.profit.incomplete).length
+          const topLines = rows.slice(0, 5).map((r) => {
+            const gp =
+              r.profit.grossProfitCnyCents !== null
+                ? `毛利 CNY ${(r.profit.grossProfitCnyCents / 100).toFixed(2)}${r.profit.grossMargin !== null ? `（${(r.profit.grossMargin * 100).toFixed(1)}%）` : ''}`
+                : '收入或汇率不全'
+            return `${r.orderCode} · ${r.customerName} · ${gp}`
+          })
+          return emptyReply({
+            intent: result.intent,
+            engine,
+            message: `共统计 ${rows.length} 单：人民币口径收入 ¥${(totalRev / 100).toLocaleString()}，成本 ¥${(totalCost / 100).toLocaleString()}，毛利 ¥${(totalGp / 100).toLocaleString()}（综合毛利率 ${margin}）。`,
+            summaryLines: [
+              ...topLines,
+              ...(incompleteCount > 0 ? [`其中 ${incompleteCount} 单成本/收入尚不完整，仅供参考`] : []),
+            ],
+            links: [{ href: '/quotes', label: '去报价与利润看完整报表' }],
+            warnings,
+          })
+        } catch {
+          return emptyReply({
+            intent: result.intent,
+            engine,
+            message: '利润按订单在报价与利润页汇总（收入减子合同/发票/运费成本，防重复计），点入口查看明细与报表。',
+            links: [{ href: '/quotes', label: '去报价与利润' }],
+            warnings,
+          })
+        }
       }
+
+      emit('finance_arap', '正在核算应收应付账款…')
       try {
+        if (result.financePartyHint) {
+          const data = await loadArAp()
+          const hintLower = result.financePartyHint.toLowerCase()
+          const pool =
+            result.financeKind === 'payable' ? data.payableSummary : data.receivableSummary
+          const hits = pool.filter((p) => p.partyName.toLowerCase().includes(hintLower))
+          if (hits.length > 0) {
+            const lines = hits.slice(0, 6).map(
+              (h) =>
+                `${h.partyName}（${h.currency}）：未结 ${(h.balanceCents / 100).toFixed(2)}，其中逾期 ${(h.overdueCents / 100).toFixed(2)}（${h.openCount} 笔未结）`,
+            )
+            return emptyReply({
+              intent: result.intent,
+              engine,
+              message: `「${result.financePartyHint}」${result.financeKind === 'payable' ? '应付' : '应收'}对账明细：`,
+              summaryLines: lines,
+              links: [{ href: '/finance', label: '去应收应付对账' }],
+              warnings,
+            })
+          }
+        }
         const alerts = await loadArApAlerts()
         const fmt = (m: Record<string, number>) =>
           Object.entries(m)
@@ -323,7 +616,9 @@ export async function runDashboardAssistant(input: {
         })
       }
     }
+
     case 'tax_rebate_query': {
+      emit('tax_rebate', '正在检查退税待申报台账…')
       try {
         const alerts = await loadTaxRebateAlerts()
         return emptyReply({
@@ -351,7 +646,9 @@ export async function runDashboardAssistant(input: {
         })
       }
     }
+
     case 'invoice_query': {
+      emit('invoice_query', '正在统计待确认进项发票…')
       let pending = 0
       let pendingExpense = 0
       try {
@@ -383,6 +680,258 @@ export async function runDashboardAssistant(input: {
         warnings,
       })
     }
+
+    case 'advance_order_status': {
+      emit('plan_advance', '正在校验订单状态机并生成变更确认卡…')
+      const ref = result.orderRef ?? parseOrderReference(text, input.context?.lastOrders ?? [])
+      const hit = await resolveTargetOrderId(ref)
+      if (!hit) {
+        return emptyReply({
+          intent: result.intent,
+          engine,
+          message: '请明确要推进哪个订单，例如「把 BG-2026-001 推进到生产中」或先查订单后说「把第一单改成生产中」。',
+          warnings,
+        })
+      }
+      const order = await getOrder(hit.id)
+      if (!order) {
+        return emptyReply({ intent: result.intent, engine, message: `未找到订单 ${hit.code}。`, warnings })
+      }
+      let nextStatus: OrderStatus | null = parseTargetOrderStatus(text)
+      if (!nextStatus && /下一步/.test(text)) {
+        const candidates = allowedOrderTransitions(order.status).filter((s) => s !== 'cancelled')
+        if (candidates.length === 1) nextStatus = candidates[0]
+      }
+      const missing: string[] = []
+      const fromLabel = ORDER_STATUS_LABELS[order.status] ?? order.status
+      let nextLabel = '未识别目标状态'
+      if (!nextStatus) {
+        const legal = allowedOrderTransitions(order.status)
+          .filter((s) => s !== 'cancelled')
+          .map((s) => ORDER_STATUS_LABELS[s])
+          .join(' / ')
+        missing.push(legal ? `未识别目标状态，当前可推进至：${legal}` : '当前订单已处于终态，无法继续推进')
+      } else {
+        nextLabel = ORDER_STATUS_LABELS[nextStatus] ?? nextStatus
+        if (!canTransitionOrderStatus(order.status, nextStatus)) {
+          missing.push(`状态机不允许从「${fromLabel}」变更为「${nextLabel}」`)
+        } else if (order.status === 'draft' && nextStatus === 'confirmed') {
+          if (order.subContractCount <= 0) {
+            missing.push('草稿订单须先拆单（至少 1 个子合同）才能确认/待排产')
+          } else if (order.allocations.some((a) => a.unallocatedQuantity > 0)) {
+            missing.push('订单仍有未分配配件，需先完成拆单分配')
+          }
+        }
+      }
+      const proposal: AiActionProposal = {
+        type: 'advance_order_status',
+        title: `推进订单状态 · ${order.code}`,
+        summary: `将订单 ${order.code}（${order.title}）状态变更为「${nextLabel}」`,
+        diff: [
+          { label: '订单', before: null, after: `${order.code} · ${order.title}` },
+          { label: '客户', before: null, after: order.customerName },
+          { label: '订单状态', before: fromLabel, after: nextLabel },
+        ],
+        adminOnly: false,
+        missing,
+        payload:
+          missing.length === 0 && nextStatus
+            ? {
+                orderId: order.id,
+                orderCode: order.code,
+                orderTitle: order.title,
+                fromStatus: order.status,
+                nextStatus,
+              }
+            : null,
+      }
+      return emptyReply({
+        intent: result.intent,
+        engine,
+        message:
+          missing.length === 0
+            ? `已准备推进订单 ${order.code} 状态，请核对下方确认卡并点「允许」执行。`
+            : `暂时无法推进 ${order.code}，原因已列在下方确认卡中：`,
+        actionProposal: proposal,
+        links: [{ href: `/orders/${order.id}`, label: `查看 ${order.code}` }],
+        warnings,
+      })
+    }
+
+    case 'create_shipment': {
+      emit('plan_shipment', '正在核对未发余量与 BOM 配件装箱比例…')
+      const ref = result.orderRef ?? parseOrderReference(text, input.context?.lastOrders ?? [])
+      const hit = await resolveTargetOrderId(ref)
+      if (!hit) {
+        return emptyReply({
+          intent: result.intent,
+          engine,
+          message: '请指定要发货的订单号（如「给 BG-2026-001 发 500 套，海运」），或先查列表后说「给第一单发 500 套」。',
+          warnings,
+        })
+      }
+      const order = await getOrder(hit.id)
+      if (!order) {
+        return emptyReply({ intent: result.intent, engine, message: `未找到订单 ${hit.code}。`, warnings })
+      }
+      const params = parseShipmentParams(text, today)
+      const remainingSets = Math.max(0, order.totalSets - order.shippedSets)
+      const shipSets = params.sets ?? (remainingSets > 0 ? remainingSets : order.totalSets)
+      const missing: string[] = []
+      if (!ORDER_STATUSES_ALLOW_SHIPMENT.has(order.status)) {
+        missing.push(
+          `当前状态为「${ORDER_STATUS_LABELS[order.status]}」，须先推进至「已入库/部分入库待发货」才允许发货`,
+        )
+      }
+      const allocations = await getUnshippedAllocations(order.id)
+      const items = computeShipmentItemsForSets(allocations, order.totalSets, shipSets)
+      if (items.length === 0 && missing.length === 0) {
+        missing.push('该订单已无未发货配件余量')
+      }
+      const afterShipped = Math.min(order.totalSets, order.shippedSets + shipSets)
+      const proposal: AiActionProposal = {
+        type: 'create_shipment',
+        title: `登记分批发货 · ${order.code}`,
+        summary: `为 ${order.code}（${order.title}）登记发货 ${shipSets.toLocaleString()} 套${params.carrier ? `（${params.carrier}）` : ''}`,
+        diff: [
+          { label: '订单', before: null, after: `${order.code} · ${order.customerName}` },
+          {
+            label: '已发套数',
+            before: `${order.shippedSets.toLocaleString()} / ${order.totalSets.toLocaleString()} 套`,
+            after: `${afterShipped.toLocaleString()} / ${order.totalSets.toLocaleString()} 套（本次 +${shipSets.toLocaleString()}）`,
+          },
+          {
+            label: '物流与日期',
+            before: null,
+            after: [params.carrier ?? '未填承运商', params.trackingNo ? `单号 ${params.trackingNo}` : null, params.shipDate]
+              .filter(Boolean)
+              .join(' · '),
+          },
+          {
+            label: '装箱配件',
+            before: null,
+            after: items.length > 0 ? items.map((i) => `${i.alias}×${i.quantity}`).join('，') : '无可发配件',
+          },
+        ],
+        adminOnly: false,
+        missing,
+        payload:
+          missing.length === 0
+            ? {
+                orderId: order.id,
+                orderCode: order.code,
+                orderTitle: order.title,
+                sets: shipSets,
+                carrier: params.carrier,
+                trackingNo: params.trackingNo,
+                shipDate: params.shipDate,
+                notes: '手机/AI助手授权登记发货',
+                items,
+              }
+            : null,
+      }
+      return emptyReply({
+        intent: result.intent,
+        engine,
+        message:
+          missing.length === 0
+            ? `已核算出 ${order.code} 的分批发货清单，请核对后点「允许」登记。`
+            : `暂无法登记 ${order.code} 发货：`,
+        actionProposal: proposal,
+        links: [{ href: `/orders/${order.id}`, label: `查看 ${order.code}` }],
+        warnings,
+      })
+    }
+
+    case 'record_payment': {
+      emit('plan_payment', '正在匹配往来单位并校验收付款要素…')
+      const params = parsePaymentParams(text, today)
+      const missing: string[] = []
+      if (!params.direction) missing.push('未明确是收款还是付款')
+      if (!params.amountCents || params.amountCents <= 0) missing.push('未识别到有效金额')
+
+      let partyId: string | null = null
+      let partyName = params.partyHint || '未识别'
+      if (params.direction && params.partyHint) {
+        const hint = params.partyHint.toLowerCase()
+        if (params.direction === 'in') {
+          const rows = (
+            await query<{ id: string; name: string }>(
+              `SELECT id, name FROM erp.customers WHERE active = true`,
+            )
+          ).rows
+          const hit = rows.find((r) => r.name.toLowerCase().includes(hint) || hint.includes(r.name.toLowerCase()))
+          if (hit) {
+            partyId = hit.id
+            partyName = hit.name
+          }
+        } else {
+          const rows = (
+            await query<{ id: string; name: string }>(
+              `SELECT id, name FROM erp.suppliers WHERE active = true`,
+            )
+          ).rows
+          const hit = rows.find((r) => r.name.toLowerCase().includes(hint) || hint.includes(r.name.toLowerCase()))
+          if (hit) {
+            partyId = hit.id
+            partyName = hit.name
+          }
+        }
+      }
+      if (!partyId) {
+        missing.push(
+          params.direction === 'out' ? '未匹配到已有供应商' : '未匹配到已有客户',
+        )
+      }
+
+      const ref = result.orderRef ?? parseOrderReference(text, input.context?.lastOrders ?? [])
+      const orderHit = params.direction === 'in' ? await resolveTargetOrderId(ref) : null
+      const dirLabel = params.direction === 'out' ? '付款（支出）' : '收款（入账）'
+      const amtLabel = params.amountCents ? formatMoneyCents(params.amountCents, params.currency) : '未填金额'
+
+      const proposal: AiActionProposal = {
+        type: 'record_payment',
+        title: `登记${dirLabel}`,
+        summary: `${dirLabel} · ${partyName} · ${amtLabel}`,
+        diff: [
+          { label: '类型', before: null, after: dirLabel },
+          { label: params.direction === 'out' ? '供应商' : '客户', before: null, after: partyName },
+          { label: '金额', before: null, after: amtLabel },
+          { label: '日期与方式', before: null, after: `${params.paidOn} · ${params.method}` },
+          ...(orderHit ? [{ label: '关联核销订单', before: null, after: orderHit.code }] : []),
+        ],
+        adminOnly: true,
+        missing,
+        payload:
+          missing.length === 0 && params.direction && params.amountCents && partyId
+            ? {
+                direction: params.direction,
+                customerId: params.direction === 'in' ? partyId : null,
+                supplierId: params.direction === 'out' ? partyId : null,
+                partyName,
+                amountCents: params.amountCents,
+                currency: params.currency,
+                paidOn: params.paidOn,
+                method: params.method,
+                note: '手机/AI助手授权登记',
+                allocateOrderId: orderHit?.id ?? null,
+                allocateOrderCode: orderHit?.code ?? null,
+              }
+            : null,
+      }
+      return emptyReply({
+        intent: result.intent,
+        engine,
+        message:
+          missing.length === 0
+            ? `已生成${dirLabel}确认卡（${partyName} ${amtLabel}），请核对后点「允许」入账。`
+            : `收付款要素尚不完整：`,
+        actionProposal: proposal,
+        links: [{ href: '/finance', label: '去应收应付对账' }],
+        warnings,
+      })
+    }
+
     case 'navigate': {
       return emptyReply({
         intent: result.intent,
@@ -394,11 +943,12 @@ export async function runDashboardAssistant(input: {
         warnings,
       })
     }
+
     default:
       return emptyReply({
         intent: 'unknown',
         engine,
-        message: '我没理解这句。可以试试下面的说法，或换个更具体的问法（带客户名、游戏名、时间或状态）。',
+        message: '我没理解这句。可以试试下面的说法，或换个更具体的问法（带客户名、订单号、时间或状态）。',
         examples: ASSISTANT_EXAMPLES,
         warnings,
       })

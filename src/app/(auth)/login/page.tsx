@@ -5,21 +5,28 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { sanitizeNextPath } from '@/lib/auth-redirect'
 import { loginAction } from '@/server/auth'
 
 export default async function LoginPage(props: {
-  searchParams?: Promise<{ error?: string; registered?: string }>
+  searchParams?: Promise<{ error?: string; registered?: string; next?: string }>
 }) {
   const searchParams = (await props.searchParams) ?? undefined
+  const nextPath = sanitizeNextPath(searchParams?.next)
 
   async function action(formData: FormData) {
     'use server'
 
     const username = String(formData.get('username') ?? '')
     const password = String(formData.get('password') ?? '')
+    const target = sanitizeNextPath(String(formData.get('next') ?? ''))
     const res = await loginAction(username, password)
-    if (!res.ok) redirect(`/login?error=${res.error}`)
-    redirect('/')
+    if (!res.ok) {
+      const qs = new URLSearchParams({ error: res.error })
+      if (target !== '/') qs.set('next', target)
+      redirect(`/login?${qs.toString()}`)
+    }
+    redirect(target)
   }
 
   return (
@@ -36,6 +43,7 @@ export default async function LoginPage(props: {
           </CardHeader>
           <CardContent>
             <form className="space-y-4" action={action}>
+              <input type="hidden" name="next" value={nextPath} />
               {searchParams?.error === 'ACCOUNT_LOCKED' ? (
                 <div className="text-sm text-destructive">
                   尝试次数过多，账号已临时锁定，请 15 分钟后再试。

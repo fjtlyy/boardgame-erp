@@ -9,6 +9,14 @@ import { componentSummary, type SmartParseResult } from './smart-order-entry'
 
 export const MOBILE_CHAT_HISTORY_KEY = 'erp-mobile-chat-history'
 export const MOBILE_CHAT_MAX_TURNS = 30
+/** 手机端草稿交接给完整版新建订单页的 sessionStorage 键（与桌面端 AssistantPanel / NewOrderForm 共用） */
+export const AI_ORDER_DRAFT_STORAGE_KEY = 'erp-ai-order-draft'
+export const MOBILE_DRAFT_EDIT_HREF = '/orders/new?aiDraft=1'
+
+/** 按用户 ID 隔离本机聊天记录，避免同机切换账号时泄漏上一账号的财务查询结果 */
+export function mobileChatHistoryKey(userId: string): string {
+  return `${MOBILE_CHAT_HISTORY_KEY}:${userId}`
+}
 
 export const MOBILE_CHAT_CHIPS = [
   '查一下上个月未发货的订单',
@@ -17,6 +25,19 @@ export const MOBILE_CHAT_CHIPS = [
   '退税待申报还有多少',
   '进项发票待确认有几张',
 ] as const
+
+export const MOBILE_CHAT_STAFF_CHIPS = [
+  '查一下上个月未发货的订单',
+  '哪些订单出货逾期了',
+  '临近出货的订单有哪些',
+  '生产中的订单',
+  '进项发票待确认有几张',
+] as const
+
+/** 按角色返回可用快捷提问词（非管理员隐藏仅管理员可见的财务/退税示例） */
+export function mobileChatChips(isAdmin: boolean): readonly string[] {
+  return isAdmin ? MOBILE_CHAT_CHIPS : MOBILE_CHAT_STAFF_CHIPS
+}
 
 /** 授权确认卡状态机：pending 可允许/拒绝；saving 防重复提交；saved/rejected 终态 */
 export type ConfirmState = 'pending' | 'saving' | 'saved' | 'rejected' | 'failed'

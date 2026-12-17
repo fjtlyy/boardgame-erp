@@ -86,13 +86,36 @@ describe('查询筛选生成', () => {
 })
 
 describe('权限隔离', () => {
-  it('员工问利润/应收/退税被拒，管理员放行', () => {
+  it('员工问利润/应收/退税/报价测算/收付款被拒，管理员放行', () => {
     expect(assistantPermissionDenial('finance_query', 'profit', false)).toContain('仅管理员')
     expect(assistantPermissionDenial('finance_query', 'receivable', false)).toContain('仅管理员')
     expect(assistantPermissionDenial('tax_rebate_query', null, false)).toContain('仅管理员')
+    expect(assistantPermissionDenial('quote_estimate', null, false)).toContain('仅管理员')
+    expect(assistantPermissionDenial('record_payment', null, false)).toContain('仅管理员')
     expect(assistantPermissionDenial('finance_query', 'profit', true)).toBeNull()
+    expect(assistantPermissionDenial('quote_estimate', null, true)).toBeNull()
+    expect(assistantPermissionDenial('record_payment', null, true)).toBeNull()
     expect(assistantPermissionDenial('query_orders', null, false)).toBeNull()
     expect(assistantPermissionDenial('invoice_query', null, false)).toBeNull()
+  })
+
+  it('P2 新意图：快速估价不被建单截胡、单单全貌/订纸/推状态/发货/收付款分类准确', () => {
+    expect(classifyIntent('暗黑地牢 5000 套卡牌报价多少', TODAY).intent).toBe('quote_estimate')
+    expect(classifyIntent('查 BG-2026-001 详情', TODAY).intent).toBe('order_detail')
+    expect(
+      classifyIntent('第一单到哪一步了', TODAY, {
+        lastOrderFilter: null,
+        lastOrders: [{ id: '1', code: 'BG-1', title: 'X', customerName: 'C' }],
+      }).intent,
+    ).toBe('order_detail')
+    expect(classifyIntent('查一下最近的订纸工单', TODAY).intent).toBe('paper_order_query')
+    expect(classifyIntent('打开订纸工单', TODAY).intent).toBe('navigate')
+    expect(classifyIntent('把 BG-2026-001 推进到生产中', TODAY).intent).toBe('advance_order_status')
+    expect(classifyIntent('给 BG-2026-001 发 500 套海运', TODAY).intent).toBe('create_shipment')
+    expect(classifyIntent('收到 ABC Games 5000 美元电汇', TODAY).intent).toBe('record_payment')
+    expect(classifyIntent('应收还有多少', TODAY).intent).toBe('finance_query')
+    expect(classifyIntent('客户是 ABC Games', TODAY, { lastOrderFilter: null, hasActiveDraft: true }).intent).toBe('patch_order_draft')
+    expect(classifyIntent('客户是 ABC Games', TODAY, { lastOrderFilter: null, hasActiveDraft: false }).intent).not.toBe('patch_order_draft')
   })
 })
 
@@ -164,11 +187,29 @@ describe('助手查询优化：停用词/复杂数值/数量区间', () => {
     expect(parseQuantityCondition('套数不少于 1000 套的订单有多少个')).toMatchObject({quantityKind:'sets',minQuantity:1000,countOnly:true})
     expect(parseQuantityCondition('卡牌 30 张以下的订单')).toMatchObject({quantityKind:'cardsPerSet',maxQuantity:30})
   })
-  it('LLM 数量区间校验：数值须在原文，编造丢弃', () => {
+  it('LLM 数量区间校验：数值须在原文（含严格大于/小于整数±1换算），编造丢弃', () => {
     const ok = intentFromLlm({intent:'query_orders',keyword:null,quantityKind:'cardsPerSet',minQuantity:21,countOnly:true},'卡牌超过 21 张的订单数量',TODAY)
     expect(ok?.orderFilter).toMatchObject({quantityKind:'cardsPerSet',minQuantity:21,countOnly:true})
+    const strictGt = intentFromLlm({intent:'query_orders',keyword:null,quantityKind:'cardsPerSet',minQuantity:21,countOnly:true},'查看一下卡牌数量，超过 20 张的订单数量',TODAY)
+    expect(strictGt?.orderFilter).toMatchObject({quantityKind:'cardsPerSet',minQuantity:21,countOnly:true})
+    expect(strictGt?.orderFilter?.labels.filter((l) => l.startsWith('单套卡牌张数'))).toHaveLength(1)
+    const strictLt = intentFromLlm({intent:'query_orders',keyword:null,quantityKind:'cardsPerSet',maxQuantity:19},'卡牌少于 20 张的订单',TODAY)
+    expect(strictLt?.orderFilter).toMatchObject({quantityKind:'cardsPerSet',maxQuantity:19})
+    const noCompare = intentFromLlm({intent:'query_orders',keyword:null,quantityKind:'cardsPerSet',minQuantity:21},'查 20 张的订单',TODAY)
+    expect(noCompare?.orderFilter?.minQuantity).toBeNull()
     const bad = intentFromLlm({intent:'query_orders',keyword:null,quantityKind:'sets',minQuantity:9999},'查订单数量',TODAY)
     expect(bad?.orderFilter?.minQuantity).not.toBe(9999)
+  })
+  it('LLM 反脱敏：模型返回「客户A」代号能还原为原文客户名并通过防编造校验', () => {
+    const r = intentFromLlm(
+      { intent: 'query_orders', keyword: '客户A', quantityKind: 'sets', minQuantity: 1000, countOnly: true },
+      '查一下星辰桌游不少于 1000 套的订单有几个',
+      TODAY,
+      [{ placeholder: '客户A', original: '星辰桌游' }],
+    )
+    expect(r?.orderFilter?.keyword).toBe('星辰桌游')
+    expect(r?.orderFilter?.minQuantity).toBe(1000)
+    expect(r?.orderFilter?.labels).toContain('关键词「星辰桌游」')
   })
   it('数量筛选字段对齐与 PWA 放行静态核查', () => {
     const orders = readFileSync(join(process.cwd(),'src/server/orders.ts'),'utf8')

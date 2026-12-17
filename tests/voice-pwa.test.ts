@@ -7,13 +7,18 @@ vi.mock('server-only', () => ({}))
 
 import {
   audioExtensionForMime,
+  BASE_TRANSCRIBE_PROMPT,
   browserSpeechFallbackHint,
+  buildDynamicTranscribePrompt,
   cleanTranscript,
   DEFAULT_VOICE_SETTINGS,
   detectVoiceConfirmIntent,
   parseVoiceSettings,
+  pickRecorderMimeType,
   PWA_MANIFEST,
+  resolveRecordingMimeType,
   validateRecording,
+  VOICE_PRIVACY_ACK_STORAGE_KEY,
   VOICE_SCHEME_INFO,
 } from '@/lib/voice-assistant'
 import {
@@ -23,10 +28,12 @@ import {
 } from '@/server/voice-transcribe'
 
 describe('语音设置（方案切换/默认值）', () => {
-  it('默认方案A、播报关、语音确认关（防误操作）', () => {
+  it('默认方案A、播报关、语音确认关（防误操作）、按住说话与自动发送默认关', () => {
     expect(DEFAULT_VOICE_SETTINGS.scheme).toBe('browser')
     expect(DEFAULT_VOICE_SETTINGS.ttsEnabled).toBe(false)
     expect(DEFAULT_VOICE_SETTINGS.voiceConfirmEnabled).toBe(false)
+    expect(DEFAULT_VOICE_SETTINGS.autoSendOnStop).toBe(false)
+    expect(DEFAULT_VOICE_SETTINGS.holdToTalk).toBe(false)
     expect(parseVoiceSettings(null)).toEqual(DEFAULT_VOICE_SETTINGS)
     expect(parseVoiceSettings('junk')).toEqual(DEFAULT_VOICE_SETTINGS)
   })
@@ -38,10 +45,14 @@ describe('语音设置（方案切换/默认值）', () => {
       ttsRate: 9,
       continuous: true,
       voiceConfirmEnabled: true,
+      autoSendOnStop: true,
+      holdToTalk: true,
     })
     expect(s.scheme).toBe('model')
     expect(s.ttsRate).toBe(1.4)
     expect(s.voiceConfirmEnabled).toBe(true)
+    expect(s.autoSendOnStop).toBe(true)
+    expect(s.holdToTalk).toBe(true)
     expect(parseVoiceSettings({ scheme: 'x', ttsRate: 0.1 }).scheme).toBe('browser')
     expect(parseVoiceSettings({ ttsRate: 0.1 }).ttsRate).toBe(0.7)
   })
@@ -87,6 +98,22 @@ describe('录音校验', () => {
       validateRecording({ mimeType: 'audio/webm', sizeBytes: 1024, durationMs: 120_000 }).ok,
     ).toBe(false)
   })
+
+  it('iOS Safari 录音 MIME 探测与空类型兜底，且不覆盖非法非音频类型', () => {
+    expect(pickRecorderMimeType((m) => m === 'audio/mp4')).toBe('audio/mp4')
+    expect(pickRecorderMimeType(() => false)).toBeUndefined()
+    expect(pickRecorderMimeType(undefined)).toBeUndefined()
+    expect(resolveRecordingMimeType('audio/webm;codecs=opus', '', 'audio/mp4')).toBe('audio/webm;codecs=opus')
+    expect(resolveRecordingMimeType('', 'audio/mp4', undefined)).toBe('audio/mp4')
+    expect(resolveRecordingMimeType('', '', 'audio/mp4')).toBe('audio/mp4')
+    expect(resolveRecordingMimeType('', '', undefined)).toBe('audio/mp4')
+    expect(validateRecording({ mimeType: resolveRecordingMimeType('', '', undefined), sizeBytes: 512 })).toEqual({
+      ok: true,
+      extension: 'm4a',
+    })
+    expect(resolveRecordingMimeType('video/mp4', '', 'audio/mp4')).toBe('video/mp4')
+    expect(VOICE_PRIVACY_ACK_STORAGE_KEY).toContain('privacy-ack')
+  })
 })
 
 describe('方案B转写接口（mock）', () => {
@@ -124,6 +151,29 @@ describe('方案B转写接口（mock）', () => {
     })
     expect(seenUrl).toBe('https://api.example.com/v1/audio/transcriptions')
     expect(out.text).toBe('查一下 未发货的订单')
+  })
+
+  it('动态业务热词拼接去重且严格限制 450 字符内，transcribeRecording 支持透传 hotwords', async () => {
+    expect(buildDynamicTranscribePrompt([])).toBe(BASE_TRANSCRIBE_PROMPT)
+    const prompt = buildDynamicTranscribePrompt(['ABC Games', '星辰桌游', 'ABC Games', 'A'])
+    expect(prompt).toContain('ABC Games、星辰桌游')
+    const longWords = Array.from({ length: 80 }, (_, i) => `LongGameName_${i}_ABCDEFG`)
+    expect(buildDynamicTranscribePrompt(longWords).length).toBeLessThanOrEqual(450)
+
+    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+      const form = init?.body as FormData
+      expect(String(form.get('prompt'))).toContain('Gloomhaven')
+      return new Response(JSON.stringify({ text: '查 Gloomhaven 订单' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    })
+    const out = await transcribeRecording(new Uint8Array([1, 2]), 'audio/webm', 'webm', {
+      env,
+      hotwords: ['Gloomhaven'],
+      fetchImpl: fetchImpl as never,
+    })
+    expect(out.text).toBe('查 Gloomhaven 订单')
   })
 
   it('模型不支持/空结果明确报错不假装识别', async () => {
