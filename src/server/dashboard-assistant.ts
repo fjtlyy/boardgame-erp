@@ -29,6 +29,7 @@ import {
   type OrderStatus,
 } from '@/lib/order-status-workflow'
 import { aggregateProfit } from '@/lib/quote-profit'
+import { describeDieMatch, parseCardSizeInput } from '@/lib/die-match'
 import { applyDraftPatch } from '@/lib/mobile-draft-patch'
 import { logServerError } from '@/lib/server-errors'
 import { desensitizeForLlm, type SmartParseResult } from '@/lib/smart-order-entry'
@@ -42,6 +43,7 @@ import { estimateQuoteForGame, listOrderProfits } from './quote-profit'
 import { getUnshippedAllocations } from './shipments'
 import { parseSmartOrderEntry } from './smart-order-entry'
 import { loadTaxRebateAlerts } from './tax-rebate'
+import { matchCardDies } from './card-dies'
 
 /**
  * 控制台 AI 助手服务端执行层。
@@ -929,6 +931,30 @@ export async function runDashboardAssistant(input: {
         actionProposal: proposal,
         links: [{ href: '/finance', label: '去应收应付对账' }],
         warnings,
+      })
+    }
+
+    case 'die_query': {
+      emit('die_query', '正在查已有刀模…')
+      const size = parseCardSizeInput(text)
+      if (!size) {
+        return emptyReply({
+          intent: result.intent,
+          engine,
+          message: '请带上卡牌尺寸问我，例如「63x88有刀模吗」（单位 mm）。',
+          links: [{ href: '/card-dies', label: '打开已有刀模' }],
+          warnings,
+        })
+      }
+      const { result: match, migrated } = await matchCardDies(size)
+      const lines = describeDieMatch(match)
+      return emptyReply({
+        intent: result.intent,
+        engine,
+        message: lines[0] ?? '',
+        summaryLines: lines.slice(1),
+        links: [{ href: '/card-dies', label: '打开已有刀模' }],
+        warnings: migrated ? warnings : [...warnings, '刀模表还没迁移（0039），当前按种子清单查询'],
       })
     }
 

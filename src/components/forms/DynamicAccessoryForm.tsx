@@ -29,6 +29,7 @@ import { DatalistFieldRender } from './fields/DatalistFieldRender'
 import { NumberFieldRender } from './fields/NumberFieldRender'
 import { SelectFieldRender } from './fields/SelectFieldRender'
 import { TextFieldRender, TextareaFieldRender } from './fields/TextFieldRender'
+import { DieMatchHint } from '@/components/die-match-hint'
 
 type Values = Record<string, unknown>
 
@@ -117,6 +118,7 @@ export function DynamicAccessoryForm({
         {layout === 'dialog' ? (
           <DialogScrollBody className="space-y-6">
             <FormFieldsBody
+              accessoryCode={accessoryCode}
               def={def}
               control={form.control}
               watchedValues={watchedValues as Values}
@@ -125,6 +127,7 @@ export function DynamicAccessoryForm({
           </DialogScrollBody>
         ) : (
           <FormFieldsBody
+            accessoryCode={accessoryCode}
             def={def}
             control={form.control}
             watchedValues={watchedValues as Values}
@@ -161,11 +164,13 @@ export function DynamicAccessoryForm({
 }
 
 function FormFieldsBody({
+  accessoryCode,
   def,
   control,
   watchedValues,
   formErrors,
 }: {
+  accessoryCode: string
   def: { sections: ReadonlyArray<Section> }
   control: Control<Values>
   watchedValues: Values
@@ -178,6 +183,7 @@ function FormFieldsBody({
         if (!visible) return null
         return (
           <SectionCard
+            accessoryCode={accessoryCode}
             key={section.id}
             section={section}
             control={control}
@@ -202,11 +208,13 @@ function FormFieldsBody({
 }
 
 function SectionCard({
+  accessoryCode,
   section,
   control,
   values,
   errors,
 }: {
+  accessoryCode: string
   section: Section
   control: Control<Values>
   values: Values
@@ -225,7 +233,7 @@ function SectionCard({
             const visible = evalCondition(field.showIf, values)
             if (!visible) return null
             const error = errors[field.id]?.message
-            return <FieldRouter key={field.id} field={field} control={control} error={error} />
+            return <FieldRouter key={field.id} accessoryCode={accessoryCode} field={field} control={control} error={error} value={values[field.id]} />
           })}
         </div>
       </CardContent>
@@ -234,17 +242,32 @@ function SectionCard({
 }
 
 function FieldRouter({
+  accessoryCode,
   field,
   control,
   error,
+  value,
 }: {
+  accessoryCode: string
   field: Field
   control: Control<Values>
   error?: string
+  value?: unknown
 }) {
   switch (field.kind) {
-    case 'text':
-      return <TextFieldRender field={field} control={control} error={error} />
+    case 'text': {
+      const rendered = <TextFieldRender field={field} control={control} error={error} />
+      // 卡牌尺寸输入即时提示已有刀模（绿色可用 / 黄色前后最接近）
+      if (accessoryCode === 'card' && field.id === 'sizeMm') {
+        return (
+          <div className="col-span-12 md:col-span-6 space-y-1.5">
+            {rendered}
+            <DieMatchHint sizeText={typeof value === 'string' ? value : ''} />
+          </div>
+        )
+      }
+      return rendered
+    }
     case 'textarea':
       return <TextareaFieldRender field={field} control={control} error={error} />
     case 'number':

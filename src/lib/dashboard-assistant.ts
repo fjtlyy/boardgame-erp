@@ -27,6 +27,7 @@ export type AssistantIntent =
   | 'finance_query'
   | 'tax_rebate_query'
   | 'invoice_query'
+  | 'die_query'
   | 'delivery_query'
   | 'advance_order_status'
   | 'create_shipment'
@@ -121,7 +122,8 @@ const NAV_TARGETS: Array<{ keywords: string[]; href: string; label: string }> = 
   { keywords: ['应收应付', '对账', '应收', '应付'], href: '/finance', label: '应收应付' },
   { keywords: ['退税'], href: '/tax-rebates', label: '退税跟踪' },
   { keywords: ['报价', '利润'], href: '/quotes', label: '报价与利润' },
-  { keywords: ['订单文件', '文件库', '图稿', '刀模'], href: '/order-files', label: '订单文件' },
+  { keywords: ['已有刀模', '刀模清单'], href: '/card-dies', label: '已有刀模' },
+  { keywords: ['订单文件', '文件库', '图稿'], href: '/order-files', label: '订单文件' },
   { keywords: ['新建客户', '客户'], href: '/customers', label: '客户' },
   { keywords: ['供应商'], href: '/suppliers', label: '供应商' },
   { keywords: ['订纸'], href: '/paper-orders', label: '订纸工单' },
@@ -427,6 +429,10 @@ export function classifyIntent(
   if (/发票/.test(text) && (QUERY_RE.test(text) || /待确认|待核对/.test(text))) {
     return { ...base, intent: 'invoice_query', basis: '发票查询关键词' }
   }
+  // 刀模查询：「63x88有刀模吗」尺寸+刀模（登录可查）；纯「打开刀模」走导航
+  if (/刀模/.test(text) && /\d+(?:\.\d+)?\s*[xX×*]\s*\d+(?:\.\d+)?/.test(text)) {
+    return { ...base, intent: 'die_query', basis: '卡牌尺寸查刀模' }
+  }
   if (/交期|临近出货|出货逾期|子合同逾期|批次未发完/.test(text) && !/订单/.test(text.replace(/交期|出货/g, ''))) {
     // 纯交期问法走交期摘要；带客户/游戏名等具体条件时落到订单查询
     const kw = extractQueryKeyword(text)
@@ -499,6 +505,7 @@ export const LlmIntentSchema = z.object({
     'finance_query',
     'tax_rebate_query',
     'invoice_query',
+    'die_query',
     'delivery_query',
     'advance_order_status',
     'create_shipment',
