@@ -139,6 +139,8 @@ export function NewOrderForm({
           fileName: String(f.fileName),
           version: Number(f.version),
           productName: (f.productName as string | null) ?? null,
+          componentId: (f.componentId as string | null) ?? null,
+          componentLabel: (f.componentLabel as string | null) ?? null,
           sizeBytes: Number(f.sizeBytes),
           sourceOrderCode: orderCode,
         }))
@@ -251,7 +253,7 @@ export function NewOrderForm({
       {carryCandidates.length > 0 && (
         <div className="rounded-md border px-3 py-2 text-sm space-y-2">
           <p className="font-medium">
-            来源订单当前版文件（{carryCandidates.length}）：勾选的将以引用带入新订单
+            来源订单当前版文件（{carryCandidates.length}）：勾选的将按游戏/部件对应以引用带入新订单
             （不复制文件，标注来源；上传新版后独立版本链，避免返单用错图稿）
           </p>
           <ul className="space-y-1">
@@ -274,7 +276,7 @@ export function NewOrderForm({
                   <span className="text-xs text-muted-foreground">
                     {ORDER_FILE_CATEGORY_LABELS[c.category]} · v{c.version} ·{' '}
                     {formatFileSize(c.sizeBytes)} · 来自 {c.sourceOrderCode}
-                    {c.productName ? ` · 商品 ${c.productName}` : ''}
+                    {c.productName ? ` · ${c.productName}` : ''}{c.componentLabel ? ` / ${c.componentLabel}` : ' / 未归属'}
                   </span>
                 </label>
               </li>

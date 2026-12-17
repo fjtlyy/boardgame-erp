@@ -15,6 +15,7 @@ import {
   isPreviewableImage,
 } from '@/lib/order-files'
 import { searchOrderFiles, type OrderFileRow } from '@/server/order-files'
+import { orderFilePath } from '@/lib/order-file-scope'
 
 export const dynamic = 'force-dynamic'
 
@@ -53,7 +54,7 @@ export default async function OrderFilesSearchPage(props: {
       <Card>
         <CardHeader>
           <CardTitle className="text-base">搜索</CardTitle>
-          <CardDescription>按文件名、订单号、订单标题、客户、游戏名搜索</CardDescription>
+          <CardDescription>按文件名、订单号、订单标题、客户、游戏名、部件搜索；结果显示游戏/部件路径</CardDescription>
         </CardHeader>
         <CardContent>
           <form className="flex flex-wrap items-end gap-3" action="/order-files" method="get">
@@ -131,7 +132,7 @@ export default async function OrderFilesSearchPage(props: {
                       </Link>
                       {' · '}
                       {f.orderTitle} · {f.customerName}
-                      {f.productName && <> · 商品 {f.productName}</>}
+                      {' · '}{orderFilePath(f)}
                       {' · '}
                       {formatFileSize(f.sizeBytes)} · {f.createdAt.slice(0, 10)}
                     </p>

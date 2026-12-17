@@ -536,6 +536,7 @@ export function MobileChat({
       const form = new FormData()
       form.set('mode', 'preview')
       if (hasImage) form.set('aiPrivacyAck', '1')
+      if (text.trim()) form.set('contextText', text.trim())
       for (const f of files) form.append('files', f)
       const res = await fetch('/api/dashboard-assistant/import', { method: 'POST', body: form })
       const j = await res.json().catch(() => null)
@@ -562,11 +563,11 @@ export function MobileChat({
             receipt: null,
             confirmErrors: [],
           })
-        } else if (pv.route === 'invoice' && pv.invoice) {
+        } else if ((pv.route === 'invoice' && pv.invoice) || (pv.route === 'order_file' && pv.orderFile)) {
           if (srcFile) pendingFilesRef.current.set(turnId, srcFile)
           newTurns.push({
             id: turnId,
-            question: `上传发票：${pv.fileName}`,
+            question: pv.route === 'order_file' ? `上传文稿：${pv.fileName}` : `上传发票：${pv.fileName}`,
             reply: emptyAssistantReply(pv.message, {
               intent: 'invoice_query',
               warnings: pv.warnings,
@@ -606,8 +607,9 @@ export function MobileChat({
   async function confirmInvoiceTurn(turn: Turn) {
     const pv = turn.invoicePreview
     const inv = pv?.invoice
+    const orderFile = pv?.orderFile
     const file = pendingFilesRef.current.get(turn.id)
-    if (!pv || !inv || !canConfirm(turn.confirmState)) return
+    if (!pv || (!inv && !orderFile) || !canConfirm(turn.confirmState)) return
     if (!file) {
       setTurns((ts) =>
         ts.map((t) =>
@@ -632,13 +634,21 @@ export function MobileChat({
       form.set(
         'items',
         JSON.stringify([
-          {
-            sha256: pv.sha256,
-            action: 'invoice',
-            buyerTitleAck: true,
-            aiPrivacyAck: inv.extractionEngine === 'ai_image',
-            invoiceParsed: inv.parsed ?? undefined,
-          },
+          orderFile
+            ? {
+                sha256: pv.sha256,
+                action: 'order_file',
+                orderId: orderFile.orderId,
+                componentId: orderFile.componentId,
+                category: orderFile.category,
+              }
+            : {
+                sha256: pv.sha256,
+                action: 'invoice',
+                buyerTitleAck: true,
+                aiPrivacyAck: inv!.extractionEngine === 'ai_image',
+                invoiceParsed: inv!.parsed ?? undefined,
+              },
         ]),
       )
       const res = await fetch('/api/dashboard-assistant/import', { method: 'POST', body: form })
@@ -666,7 +676,7 @@ export function MobileChat({
             : t,
         ),
       )
-      speakText('进项发票已加入待确认队列')
+      speakText(orderFile ? '文稿已写入订单' : '进项发票已加入待确认队列')
     } catch {
       setTurns((ts) =>
         ts.map((t) =>
@@ -1576,6 +1586,41 @@ export function MobileChat({
                           </div>
                         </div>
                       )}
+                    </div>
+                  )}
+                  {invPv?.orderFile && (
+                    <div className="space-y-2 rounded-lg border px-3 py-2">
+                      <p className="font-medium">订单文稿归属</p>
+                      <p className="text-xs">
+                        {invPv.orderFile.orderCode} · {invPv.orderFile.scopeLabel} · {invPv.orderFile.categoryLabel}
+                      </p>
+                      {turn.confirmState === 'saved' && turn.invoiceReceipt ? (
+                        <p className="rounded-md bg-muted px-2 py-1.5 text-xs">✅ {turn.invoiceReceipt}</p>
+                      ) : turn.confirmState === 'rejected' ? (
+                        <p className="text-xs text-muted-foreground">已取消，文稿未写入。</p>
+                      ) : (
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            disabled={!canConfirm(turn.confirmState)}
+                            onClick={() => void confirmInvoiceTurn(turn)}
+                            className="flex flex-1 items-center justify-center gap-1 rounded-md bg-primary px-3 py-2.5 font-medium text-primary-foreground disabled:opacity-50"
+                          >
+                            允许写入文稿
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!canConfirm(turn.confirmState)}
+                            onClick={() => reject(turn)}
+                            className="flex flex-1 items-center justify-center gap-1 rounded-md border px-3 py-2.5 disabled:opacity-50"
+                          >
+                            拒绝
+                          </button>
+                        </div>
+                      )}
+                      {turn.confirmErrors.map((e) => (
+                        <p key={e} className="text-xs text-destructive">{e}</p>
+                      ))}
                     </div>
                   )}
                   {invPv?.invoice && (

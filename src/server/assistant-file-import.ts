@@ -47,6 +47,14 @@ import { extractPdfTextLines } from './incoming-invoice-pdf'
 import { createOrder } from './orders'
 import { parseSmartOrderEntry } from './smart-order-entry'
 import { createSupplier } from './suppliers'
+import { ORDER_FILE_CATEGORY_LABELS, type OrderFileCategory } from '@/lib/order-files'
+import {
+  categoryFromText,
+  resolveScopeFromText,
+  scopeOptionsFromBom,
+  type BomComponentLike,
+} from '@/lib/order-file-scope'
+import { uploadOrderFiles } from './order-files'
 import type { SupplierCategory } from './supplier-meta'
 
 /**
@@ -66,7 +74,7 @@ export type ImportPreviewItem = {
   fileName: string
   sizeBytes: number
   sha256: string
-  route: 'invoice' | 'order_draft' | 'table' | 'error'
+  route: 'invoice' | 'order_draft' | 'table' | 'order_file' | 'error'
   message: string
   warnings: string[]
   invoice: {
@@ -88,6 +96,14 @@ export type ImportPreviewItem = {
     parsed: ParsedIncomingInvoice | null
   } | null
   draft: SmartParseResult | null
+  orderFile: {
+    orderId: string
+    orderCode: string
+    category: OrderFileCategory
+    categoryLabel: string
+    componentId: string | null
+    scopeLabel: string
+  } | null
   table: {
     entity: ImportEntity
     entityLabel: string
@@ -106,7 +122,7 @@ export type ImportPreviewItem = {
 
 export type ImportConfirmItem = {
   sha256: string
-  action: 'invoice' | 'table'
+  action: 'invoice' | 'table' | 'order_file'
   entity?: ImportEntity
   mapping?: Record<string, number>
   skipRowNos?: number[]
@@ -114,6 +130,9 @@ export type ImportConfirmItem = {
   /** 图片发票：隐私确认（图片发送给视觉模型）+ 预览提取结果回传 */
   aiPrivacyAck?: boolean
   invoiceParsed?: ParsedIncomingInvoice
+  orderId?: string
+  componentId?: string | null
+  category?: OrderFileCategory
 }
 
 export type ImportConfirmResultItem = {
@@ -411,11 +430,53 @@ function invoicePreviewItem(
   }
 }
 
+
+const ORDER_FILE_INTENT_RE = /文稿|图稿|刀模|打样|客户确认稿|artwork|die[- ]?line/i
+
+async function orderFilePreview(
+  base: ImportPreviewItem,
+  file: ImportUploadFile,
+  contextText: string,
+): Promise<ImportPreviewItem> {
+  const codeMatch = contextText.match(/ORD[- ]?\d{4}[- ]?\d{3,}/i)
+  if (!codeMatch) {
+    return {
+      ...base,
+      message: '识别为订单文稿，但没说清是哪个订单。请在输入框写订单号+游戏名+部件（如「ORD-2026-0001 游戏A 卡牌图稿」）再上传，未写入任何数据。',
+    }
+  }
+  const code = codeMatch[0].replace(/\s+/g, '-').toUpperCase()
+  const r = await query<{ id: string; code: string; components: { items?: BomComponentLike[] } }>(
+    'SELECT id, code, components FROM erp.orders WHERE upper(code) = $1', [code])
+  const order = r.rows[0]
+  if (!order) return { ...base, message: `没找到订单 ${code}，请核对订单号后重新上传，未写入任何数据。` }
+  const options = scopeOptionsFromBom(order.components?.items ?? [])
+  const scope = resolveScopeFromText(contextText, options)
+  const category = categoryFromText(contextText)
+  return {
+    ...base,
+    route: 'order_file',
+    message: scope
+      ? `识别为订单文稿：将归到 ${order.code} · ${scope.productName ?? '游戏'} / ${scope.label}（${ORDER_FILE_CATEGORY_LABELS[category]}），确认后才写入。`
+      : `识别为订单文稿：将归到 ${order.code} 的未归属组（没说清游戏/部件，确认后可在订单页指派），类别 ${ORDER_FILE_CATEGORY_LABELS[category]}。`,
+    warnings: scope ? [] : ['游戏/部件未识别清楚，已进未归属，不会乱归到某个部件'],
+    orderFile: {
+      orderId: order.id,
+      orderCode: order.code,
+      category,
+      categoryLabel: ORDER_FILE_CATEGORY_LABELS[category],
+      componentId: scope?.componentId ?? null,
+      scopeLabel: scope ? `${scope.productName ?? '游戏'} / ${scope.label}` : '未归属',
+    },
+  }
+}
+
 async function previewOne(
   file: ImportUploadFile,
   isAdmin: boolean,
   override?: { entity?: ImportEntity },
   aiPrivacyAck = false,
+  contextText = '',
 ): Promise<ImportPreviewItem> {
   const base: ImportPreviewItem = {
     fileName: file.fileName,
@@ -426,6 +487,7 @@ async function previewOne(
     warnings: [],
     invoice: null,
     draft: null,
+    orderFile: null,
     table: null,
   }
   const check = validateImportFile({
@@ -436,6 +498,10 @@ async function previewOne(
   })
   if (!check.ok) return { ...base, message: check.error }
   try {
+    // 设计文稿（AI/PSD 等）或一句话里明说订单文稿 → 按游戏/部件归属预览
+    if (check.kind === 'order_file' || ORDER_FILE_INTENT_RE.test(contextText)) {
+      return await orderFilePreview(base, file, contextText)
+    }
     if (check.kind === 'image') {
       // 图片含税号金额且要发给视觉模型：非管理员/未确认隐私时不调用模型
       const denial = invoiceImageImportDenial(isAdmin, aiPrivacyAck)
@@ -515,7 +581,7 @@ async function previewOne(
 export async function previewAssistantImport(
   files: ImportUploadFile[],
   overrides?: Array<{ entity?: ImportEntity } | undefined>,
-  opts?: { aiPrivacyAck?: boolean },
+  opts?: { aiPrivacyAck?: boolean; contextText?: string },
 ): Promise<ImportPreviewItem[]> {
   const user = await getCurrentUser()
   if (!user) throw new Error('UNAUTHORIZED')
@@ -525,7 +591,7 @@ export async function previewAssistantImport(
   if (batchError) throw new Error(batchError)
   const isAdmin = user.role === 'admin'
   const items: ImportPreviewItem[] = []
-  for (const [i, file] of files.entries()) items.push(await previewOne(file, isAdmin, overrides?.[i], opts?.aiPrivacyAck))
+  for (const [i, file] of files.entries()) items.push(await previewOne(file, isAdmin, overrides?.[i], opts?.aiPrivacyAck, opts?.contextText ?? ''))
   return items
 }
 
@@ -747,7 +813,29 @@ export async function confirmAssistantImport(
       continue
     }
     try {
-      if (item.action === 'invoice') {
+      if (item.action === 'order_file') {
+        if (!item.orderId || !item.category) throw new Error('缺少订单/类别，请重新上传预览后再确认')
+        const [saved] = await uploadOrderFiles({
+          orderId: item.orderId,
+          category: item.category,
+          componentId: item.componentId ?? null,
+          files: [{ fileName: file.fileName, mimeType: file.mimeType, buffer: file.buffer }],
+          actorId: user.id,
+        })
+        const auditWarning = await auditImport({
+          actorId: user.id, fileName: file.fileName, sha256: item.sha256,
+          target: 'order_file', rowCount: 1, imported: 1, skipped: 0, failed: 0,
+          summary: `订单文稿 ${file.fileName} v${saved.version}${saved.duplicate ? '（与当前版相同）' : ''}`,
+        })
+        results.push({
+          fileName: file.fileName, ok: true,
+          message: saved.duplicate
+            ? '与当前版内容相同，未产生新版本。'
+            : `文稿已写入订单（v${saved.version}），可在订单详情按游戏/部件查看。${auditWarning ?? ''}`,
+          imported: 1, skipped: 0, failed: 0, rowResults: [], failureCsv: null,
+          links: [{ href: `/orders/${item.orderId}`, label: '去订单文稿' }],
+        })
+      } else if (item.action === 'invoice') {
         const denial = importPermissionDenial('invoice', isAdmin)
         if (denial) throw new Error(denial)
         if (check.kind !== 'pdf' && check.kind !== 'image') {

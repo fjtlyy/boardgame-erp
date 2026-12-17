@@ -171,7 +171,7 @@ describe('迁移与权限静态核查', () => {
 
   it('返单引用不复制字节且独立版本组', () => {
     expect(server).toContain('attachCarryReferencesInTx')
-    expect(server).toContain('NULL,$12,$13')
+    expect(server).toContain('NULL,$14,$15,$16,$17')
     expect(server).toContain('randomUUID()')
     const orders = readFileSync(join(root, 'src/server/orders.ts'), 'utf8')
     expect(orders).toContain('carryFileIds')

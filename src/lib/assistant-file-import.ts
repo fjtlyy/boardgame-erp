@@ -11,7 +11,7 @@ export const IMPORT_MAX_TOTAL_BYTES = 30 * 1024 * 1024
 export const IMPORT_MAX_ROWS = 1000
 export const IMPORT_MAX_COLS = 50
 
-export const IMPORT_ACCEPT = '.pdf,.jpg,.jpeg,.png,.webp,.xlsx,.xls,.csv,.docx,.txt,.md'
+export const IMPORT_ACCEPT = '.pdf,.jpg,.jpeg,.png,.webp,.xlsx,.xls,.csv,.docx,.txt,.md,.ai,.eps,.psd,.indd,.cdr,.zip'
 
 const EXTENSION_MIMES: Record<string, readonly string[]> = {
 pdf: ['application/pdf'],
@@ -25,11 +25,17 @@ csv: ['text/csv', 'text/plain', 'application/csv'],
 docx: ['application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
 txt: ['text/plain'],
 md: ['text/plain', 'text/markdown'],
+ai: ['application/pdf', 'application/illustrator', 'application/postscript'],
+eps: ['application/postscript', 'image/x-eps'],
+psd: ['image/vnd.adobe.photoshop'],
+indd: ['application/x-indesign'],
+cdr: ['application/coreldraw'],
+zip: ['application/zip', 'application/x-zip-compressed'],
 }
 const GENERIC_MIMES = new Set(['', 'application/octet-stream', 'binary/octet-stream'])
 const UNSUPPORTED_IMAGE_EXTS = new Set(['gif', 'bmp', 'tif', 'tiff', 'heic', 'svg'])
 
-export type ImportFileKind = 'pdf' | 'image' | 'xlsx' | 'xls' | 'csv' | 'docx' | 'text'
+export type ImportFileKind = 'pdf' | 'image' | 'xlsx' | 'xls' | 'csv' | 'docx' | 'text' | 'order_file'
 
 export function validateImportFile(input: {
 fileName: string
@@ -73,17 +79,18 @@ const isXml = headText.startsWith('<?xml') || headText.startsWith('<Workbook')
 if (!isXml &&!validateFileSignature('xls', input.head)) {
 return { ok: false, error: `文件「${name}」文件头与.xls 不符，已拒绝`}
 }
-} else if (['pdf', 'xlsx', 'docx', 'jpg', 'jpeg', 'png', 'webp'].includes(extension)) {
+} else if (['pdf', 'xlsx', 'docx', 'jpg', 'jpeg', 'png', 'webp', 'ai', 'eps', 'psd', 'zip'].includes(extension)) {
 if (!validateFileSignature(extension, input.head)) {
 return { ok: false, error: `文件「${name}」文件头与.${extension} 不符，已拒绝`}
 }
-} else {
+} else if (!['indd', 'cdr'].includes(extension)) {
 if (input.head.slice(0, 1024).includes(0)) {
 return { ok: false, error: `文件「${name}」含二进制内容，不是纯文本/CSV，已拒绝`}
 }
 }
-const kind: ImportFileKind =
-extension === 'txt' || extension === 'md'
+const kind: ImportFileKind = ['ai', 'eps', 'psd', 'indd', 'cdr', 'zip'].includes(extension)
+? 'order_file'
+: extension === 'txt' || extension === 'md'
 ? 'text'
 : ['jpg', 'jpeg', 'png', 'webp'].includes(extension)
 ? 'image'

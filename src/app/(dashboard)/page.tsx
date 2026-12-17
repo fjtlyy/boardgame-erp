@@ -24,7 +24,6 @@ import { formatVersionDetail, formatVersionLabel, getAppVersion } from '@/lib/ap
 import { orderStatusBadgeVariant } from '@/lib/order-status-workflow'
 import { loadArApAlerts, type ArApAlerts } from '@/server/ar-ap'
 import { loadTaxRebateAlerts, type TaxRebateAlerts } from '@/server/tax-rebate'
-import { ORDER_FILE_CATEGORY_LABELS } from '@/lib/order-files'
 import { listMissingFileOrders, type MissingFileOrder } from '@/server/order-files'
 import {
   getDashboardData,
@@ -277,7 +276,7 @@ export default async function HomePage(props: {
                   <Link href={`/orders/${o.orderId}`} className="underline hover:no-underline">
                     {o.orderCode} {o.title}
                   </Link>
-                  （缺{o.missing.map((c) => ORDER_FILE_CATEGORY_LABELS[c]).join('、')}）
+                  （{o.missingLabels.slice(0, 4).join('；')}{o.missingLabels.length > 4 ? ` 等 ${o.missingLabels.length} 项` : ''}）
                 </span>
               ))}{' '}
               <Link href="/order-files" className="underline hover:no-underline">

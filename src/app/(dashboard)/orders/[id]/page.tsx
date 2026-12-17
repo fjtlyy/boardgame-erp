@@ -23,10 +23,11 @@ import { getOrder } from '@/server/orders'
 import {
   getOrderFileSettings,
   listOrderFiles,
-  missingForOrder,
+  missingComponentLabelsForOrder,
   type OrderFileRow,
 } from '@/server/order-files'
 import { listSuppliers } from '@/server/suppliers'
+import { scopeOptionsFromBom } from '@/lib/order-file-scope'
 
 import { OrderActions, type ComponentRef } from './OrderActions'
 import { OrderFilesPanel } from './OrderFilesPanel'
@@ -50,7 +51,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     filesMigrated = false
   }
   const fileSettings = await getOrderFileSettings()
-  const missingFiles = filesMigrated ? await missingForOrder(id, order.status) : []
+  const missingFiles = filesMigrated ? await missingComponentLabelsForOrder(id, order.status) : []
 
   const componentRefs: Record<string, ComponentRef> = {}
   for (const it of order.components.items) {
@@ -460,13 +461,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         missing={missingFiles}
         requiredCategories={fileSettings.requiredCategories}
         settingsPersisted={fileSettings.persisted && filesMigrated}
-        scopeOptions={order.components.items.map((it) => ({
-          productName: it.productName ?? null,
-          componentId: it.id,
-          label:
-            it.alias ??
-            (typeof it.values?.alias === 'string' ? (it.values.alias as string) : it.type),
-        }))}
+        scopeOptions={scopeOptionsFromBom(order.components.items)}
       />
     </main>
   )

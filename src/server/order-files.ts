@@ -21,6 +21,13 @@ import {
   validateOrderFileMeta,
   type OrderFileCategory,
 } from '@/lib/order-files'
+import {
+  mapCarryScope,
+  missingComponentLabels,
+  scopeOptionsFromBom,
+  type BomComponentLike,
+  type OrderFileScopeOption,
+} from '@/lib/order-file-scope'
 
 export class OrderFileError extends Error {
   status: number
@@ -40,8 +47,10 @@ export type OrderFileRow = {
   version: number
   isCurrent: boolean
   category: OrderFileCategory
+  productGroup: string | null
   productName: string | null
   componentId: string | null
+  componentType: string | null
   componentLabel: string | null
   fileName: string
   mimeType: string
@@ -67,8 +76,10 @@ type DbRow = {
   version: number
   is_current: boolean
   category: string
+  product_group: string | null
   product_name: string | null
   component_id: string | null
+  component_type: string | null
   component_label: string | null
   file_name: string
   mime_type: string
@@ -86,7 +97,7 @@ type DbRow = {
 const SELECT_FILE = `
   SELECT f.id, f.order_id, o.code AS order_code, o.title AS order_title,
          c.name AS customer_name, f.version_group_id, f.version, f.is_current,
-         f.category, f.product_name, f.component_id, f.component_label,
+         f.category, f.product_group, f.product_name, f.component_id, f.component_type, f.component_label,
          f.file_name, f.mime_type, f.size_bytes::text AS size_bytes, f.sha256,
          f.source_order_id, so.code AS source_order_code, f.source_file_id,
          f.note, u.username AS uploaded_by_name,
@@ -109,8 +120,10 @@ function toRow(r: DbRow): OrderFileRow {
     version: r.version,
     isCurrent: r.is_current,
     category: isOrderFileCategory(r.category) ? r.category : 'other',
+    productGroup: r.product_group,
     productName: r.product_name,
     componentId: r.component_id,
+    componentType: r.component_type,
     componentLabel: r.component_label,
     fileName: r.file_name,
     mimeType: r.mime_type,
@@ -282,11 +295,25 @@ export async function uploadOrderFiles(input: {
   })
 
   return withTransaction(async (client) => {
-    const order = await client.query<{ id: string }>(
-      'SELECT id FROM erp.orders WHERE id = $1 FOR UPDATE',
+    const order = await client.query<{ id: string; components: { items?: BomComponentLike[] } }>(
+      'SELECT id, components FROM erp.orders WHERE id = $1 FOR UPDATE',
       [input.orderId],
     )
     if (!order.rows[0]) throw new OrderFileError('订单不存在', 404)
+    // 归属以订单 BOM 为准复核：部件必须属于本订单，游戏/标签服务端派生，不信任客户端
+    const scopeOptions = scopeOptionsFromBom(order.rows[0].components?.items ?? [])
+    let scope: OrderFileScopeOption | null = null
+    if (input.componentId) {
+      scope = scopeOptions.find((o) => o.componentId === input.componentId) ?? null
+      if (!scope) throw new OrderFileError('所选部件不属于该订单，请刷新后重新选择', 422)
+    } else if (input.productName) {
+      const named = scopeOptions.filter((o) => o.productName === input.productName)
+      if (named.length === 0) throw new OrderFileError('所选游戏不属于该订单，请刷新后重新选择', 422)
+    }
+    const productGroup = scope?.productGroup ?? null
+    const productName = scope?.productName ?? input.productName ?? null
+    const componentType = scope?.componentType ?? null
+    const componentLabel = scope?.label ?? null
 
     const results: UploadResult[] = []
     for (const f of prepared) {
@@ -309,7 +336,7 @@ export async function uploadOrderFiles(input: {
           input.orderId,
           input.category,
           normalizeFileNameKey(f.fileName),
-          input.productName ?? null,
+          productName,
           input.componentId ?? null,
         ],
       )
@@ -336,19 +363,21 @@ export async function uploadOrderFiles(input: {
       }
       const ins = await client.query<{ id: string }>(
         `INSERT INTO erp.order_files
-           (order_id, version_group_id, version, is_current, category, product_name,
-            component_id, component_label, file_name, mime_type, size_bytes, sha256,
+           (order_id, version_group_id, version, is_current, category, product_group, product_name,
+            component_id, component_type, component_label, file_name, mime_type, size_bytes, sha256,
             content, note, uploaded_by)
-         VALUES ($1,$2,$3,true,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+         VALUES ($1,$2,$3,true,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
          RETURNING id`,
         [
           input.orderId,
           groupId,
           plan.version,
           input.category,
-          input.productName ?? null,
+          productGroup,
+          productName,
           input.componentId ?? null,
-          input.componentLabel ?? null,
+          componentType,
+          componentLabel,
           f.fileName,
           f.mimeType,
           f.buffer.byteLength,
@@ -495,6 +524,97 @@ export async function rollbackOrderFile(fileId: string, actorId: string): Promis
   })
 }
 
+
+// ─── 指派 / 重新归属（整条版本链一起移动）──────────────────────────────────
+
+/**
+ * 把文件（整条版本链）指派到游戏部件，或 componentId=null 移回未归属/整单。
+ * 目标已有同类别同名版本链时合并：版本按创建时间重排，当前版取较新一组的当前版，
+ * 不丢任何版本。部件必须属于该订单（服务端按 BOM 复核）。
+ */
+export async function assignOrderFiles(input: {
+  orderId: string
+  fileIds: string[]
+  componentId: string | null
+  actorId: string
+}): Promise<{ assigned: number; merged: number }> {
+  const ids = [...new Set(input.fileIds)].slice(0, 100)
+  if (ids.length === 0) throw new OrderFileError('没有选择文件')
+  return withTransaction(async (client) => {
+    const order = await client.query<{ components: { items?: BomComponentLike[] } }>(
+      'SELECT components FROM erp.orders WHERE id = $1 FOR UPDATE',
+      [input.orderId],
+    )
+    if (!order.rows[0]) throw new OrderFileError('订单不存在', 404)
+    const options = scopeOptionsFromBom(order.rows[0].components?.items ?? [])
+    const scope = input.componentId
+      ? options.find((o) => o.componentId === input.componentId) ?? null
+      : null
+    if (input.componentId && !scope) {
+      throw new OrderFileError('所选部件不属于该订单，请刷新后重新选择', 422)
+    }
+    const heads = await client.query<{ version_group_id: string; file_name: string; category: string }>(
+      `SELECT DISTINCT version_group_id, file_name, category FROM erp.order_files
+       WHERE id = ANY($1::uuid[]) AND order_id = $2 AND deleted_at IS NULL`,
+      [ids, input.orderId],
+    )
+    if (heads.rows.length === 0) throw new OrderFileError('文件不存在或不属于该订单', 404)
+    let merged = 0
+    for (const head of heads.rows) {
+      // 目标范围已有同类别同名链 → 合并版本
+      const clash = await client.query<{ version_group_id: string }>(
+        `SELECT DISTINCT version_group_id FROM erp.order_files
+         WHERE order_id = $1 AND category = $2 AND deleted_at IS NULL
+           AND lower(regexp_replace(file_name, '\\s+', ' ', 'g')) = $3
+           AND COALESCE(component_id, '') = COALESCE($4, '')
+           AND version_group_id <> $5`,
+        [input.orderId, head.category, normalizeFileNameKey(head.file_name), input.componentId, head.version_group_id],
+      )
+      const targetGroup = clash.rows[0]?.version_group_id ?? head.version_group_id
+      if (clash.rows[0]) {
+        merged++
+        const versions = await client.query<{ id: string; is_current: boolean; created_at: string }>(
+          `SELECT id, is_current, created_at::text AS created_at FROM erp.order_files
+           WHERE version_group_id IN ($1, $2) AND deleted_at IS NULL
+           ORDER BY created_at, version`,
+          [head.version_group_id, targetGroup],
+        )
+        const currentId =
+          versions.rows.filter((v) => v.is_current).sort((a, b) => b.created_at.localeCompare(a.created_at))[0]?.id ??
+          versions.rows[versions.rows.length - 1]?.id
+        // 先挪到临时负版本号避开唯一索引，再按序重排
+        for (const [i, v] of versions.rows.entries()) {
+          await client.query('UPDATE erp.order_files SET version = $2, is_current = false WHERE id = $1', [v.id, -(i + 1)])
+        }
+        for (const [i, v] of versions.rows.entries()) {
+          await client.query(
+            'UPDATE erp.order_files SET version_group_id = $2, version = $3, is_current = $4 WHERE id = $1',
+            [v.id, targetGroup, i + 1, v.id === currentId],
+          )
+        }
+      }
+      await client.query(
+        `UPDATE erp.order_files
+         SET product_group = $2, product_name = $3, component_id = $4,
+             component_type = $5, component_label = $6
+         WHERE version_group_id = $1`,
+        [targetGroup, scope?.productGroup ?? null, scope?.productName ?? null,
+         scope?.componentId ?? null, scope?.componentType ?? null, scope?.label ?? null],
+      )
+      const anyFile = await client.query<{ id: string }>(
+        'SELECT id FROM erp.order_files WHERE version_group_id = $1 ORDER BY version DESC LIMIT 1',
+        [targetGroup],
+      )
+      if (anyFile.rows[0]) {
+        await audit(client, anyFile.rows[0].id, input.orderId, 'assign', input.actorId,
+          scope ? `指派「${head.file_name}」到 ${scope.productName ?? '游戏'}·${scope.label}`
+                : `把「${head.file_name}」移回未归属/整单`)
+      }
+    }
+    return { assigned: heads.rows.length, merged }
+  })
+}
+
 // ─── 返单带出引用 ───────────────────────────────────────────────────────────
 
 export type CarryCandidate = {
@@ -503,6 +623,8 @@ export type CarryCandidate = {
   fileName: string
   version: number
   productName: string | null
+  componentId: string | null
+  componentLabel: string | null
   sizeBytes: number
   sourceOrderCode: string
 }
@@ -517,6 +639,8 @@ export async function listCarryCandidates(sourceOrderId: string): Promise<CarryC
       fileName: r.fileName,
       version: r.version,
       productName: r.productName,
+      componentId: r.componentId,
+      componentLabel: r.componentLabel,
       sizeBytes: r.sizeBytes,
       sourceOrderCode: r.orderCode,
     }))
@@ -545,15 +669,17 @@ export async function attachCarryReferencesInTx(
     order_id: string
     version: number
     category: string
+    product_group: string | null
     product_name: string | null
     component_id: string | null
+    component_type: string | null
     component_label: string | null
     file_name: string
     mime_type: string
     size_bytes: string
     sha256: string
   }>(
-    `SELECT id, order_id, version, category, product_name, component_id, component_label,
+    `SELECT id, order_id, version, category, product_group, product_name, component_id, component_type, component_label,
             file_name, mime_type, size_bytes::text AS size_bytes, sha256
      FROM erp.order_files
      WHERE id = ANY($1::uuid[]) AND deleted_at IS NULL AND is_current`,
@@ -565,30 +691,44 @@ export async function attachCarryReferencesInTx(
   if (input.sourceOrderId && src.rows.some((r) => r.order_id !== input.sourceOrderId)) {
     throw new OrderFileError('带入文件不属于来源订单', 422)
   }
+  // 按游戏+部件对应到新订单 BOM（新订单部件 id 已重新生成，不能照抄来源 id）
+  const bomOf = async (orderId: string) => {
+    const r = await client.query<{ components: { items?: BomComponentLike[] } }>(
+      'SELECT components FROM erp.orders WHERE id = $1', [orderId])
+    return scopeOptionsFromBom(r.rows[0]?.components?.items ?? [])
+  }
+  const targetOptions = await bomOf(input.newOrderId)
+  const sourceOptionsCache = new Map<string, OrderFileScopeOption[]>()
   let attached = 0
   for (const r of src.rows) {
+    if (!sourceOptionsCache.has(r.order_id)) sourceOptionsCache.set(r.order_id, await bomOf(r.order_id))
+    const mapped = mapCarryScope(
+      { productName: r.product_name, componentId: r.component_id, componentType: r.component_type, componentLabel: r.component_label },
+      sourceOptionsCache.get(r.order_id)!, targetOptions)
     const ins = await client.query<{ id: string }>(
       `INSERT INTO erp.order_files
-         (order_id, version_group_id, version, is_current, category, product_name,
-          component_id, component_label, file_name, mime_type, size_bytes, sha256,
+         (order_id, version_group_id, version, is_current, category, product_group, product_name,
+          component_id, component_type, component_label, file_name, mime_type, size_bytes, sha256,
           content, source_order_id, source_file_id, note, uploaded_by)
-       VALUES ($1,$2,$3,true,$4,$5,$6,$7,$8,$9,$10,$11,NULL,$12,$13,$14,$15)
+       VALUES ($1,$2,$3,true,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NULL,$14,$15,$16,$17)
        RETURNING id`,
       [
         input.newOrderId,
         randomUUID(),
         r.version,
         r.category,
-        r.product_name,
-        r.component_id,
-        r.component_label,
+        mapped?.productGroup ?? null,
+        mapped?.productName ?? r.product_name,
+        mapped?.componentId ?? null,
+        mapped?.componentType ?? r.component_type,
+        mapped?.label ?? r.component_label,
         r.file_name,
         r.mime_type,
         Number(r.size_bytes),
         r.sha256,
         r.order_id,
         r.id,
-        '返单带入引用（未复制文件字节）',
+        mapped || !r.component_id ? '返单带入引用（未复制文件字节）' : '返单带入引用（新订单无对应部件，进未归属待指派）',
         input.actorId,
       ],
     )
@@ -607,6 +747,27 @@ export async function attachCarryReferencesInTx(
 
 // ─── 缺文件提醒 ─────────────────────────────────────────────────────────────
 
+export async function missingComponentLabelsForOrder(
+  orderId: string,
+  status: string,
+): Promise<string[]> {
+  if (!orderNeedsFiles(status)) return []
+  const settings = await getOrderFileSettings()
+  if (settings.requiredCategories.length === 0) return []
+  try {
+    const [files, order] = await Promise.all([
+      listOrderFiles(orderId, { currentOnly: true }),
+      query<{ components: { items?: BomComponentLike[] } }>(
+        'SELECT components FROM erp.orders WHERE id = $1', [orderId]),
+    ])
+    return missingComponentLabels(
+      scopeOptionsFromBom(order.rows[0]?.components?.items ?? []),
+      files, settings.requiredCategories, ORDER_FILE_CATEGORY_LABELS)
+  } catch {
+    return []
+  }
+}
+
 export type MissingFileOrder = {
   orderId: string
   orderCode: string
@@ -614,6 +775,7 @@ export type MissingFileOrder = {
   customerName: string
   status: string
   missing: OrderFileCategory[]
+  missingLabels: string[]
 }
 
 export async function listMissingFileOrders(limit = 50): Promise<MissingFileOrder[]> {
@@ -625,31 +787,28 @@ export async function listMissingFileOrders(limit = 50): Promise<MissingFileOrde
     title: string
     customer_name: string
     status: string
-    present: string[] | null
+    components: { items?: BomComponentLike[] }
   }>(
-    `SELECT o.id, o.code, o.title, c.name AS customer_name, o.status::text AS status,
-            COALESCE(array_agg(DISTINCT f.category) FILTER (WHERE f.id IS NOT NULL), '{}') AS present
+    `SELECT o.id, o.code, o.title, c.name AS customer_name, o.status::text AS status, o.components
      FROM erp.orders o
      JOIN erp.customers c ON c.id = o.customer_id
-     LEFT JOIN erp.order_files f
-       ON f.order_id = o.id AND f.is_current AND f.deleted_at IS NULL
      WHERE o.status NOT IN ('draft', 'cancelled', 'closed', 'order_archived')
-     GROUP BY o.id, o.code, o.title, c.name, o.status, o.created_at
      ORDER BY o.created_at DESC
      LIMIT 500`,
   )
   const out: MissingFileOrder[] = []
   for (const row of r.rows) {
     if (!orderNeedsFiles(row.status)) continue
-    const missing = missingRequiredCategories(row.present ?? [], settings.requiredCategories)
-    if (missing.length > 0) {
+    const labels = await missingComponentLabelsForOrder(row.id, row.status)
+    if (labels.length > 0) {
       out.push({
         orderId: row.id,
         orderCode: row.code,
         title: row.title,
         customerName: row.customer_name,
         status: row.status,
-        missing,
+        missing: settings.requiredCategories.filter((c) => c !== 'contract'),
+        missingLabels: labels,
       })
       if (out.length >= limit) break
     }

@@ -359,6 +359,7 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
       const form = new FormData()
       form.set('mode', 'preview')
       if (hasImage) form.set('aiPrivacyAck', '1')
+      if (text.trim()) form.set('contextText', text.trim())
       for (const f of files) form.append('files', f)
       if (overrides) form.set('overrides', JSON.stringify(overrides))
       const j = await postImport(form)
@@ -492,7 +493,7 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
         <div className="min-w-0 flex-1">
           <h2 className="text-base font-semibold leading-tight">AI 智能助手</h2>
           <p className="text-xs text-muted-foreground">
-            一句话建单草稿、查订单、问交期{isAdmin ? '、应收退税' : ''}；也可上传发票/合同/Excel 导入，先预览确认后才写入
+            一句话建单草稿、查订单、问交期{isAdmin ? '、应收退税' : ''}；也可上传发票/合同/Excel 导入；文稿先在输入框写订单号+游戏+部件再上传，先预览确认后才写入
           </p>
         </div>
         <Button
@@ -1047,6 +1048,33 @@ function ImportPreviewCard({
             }
           >
             确认导入待确认队列
+          </Button>
+        </div>
+      ) : null}
+
+      {preview.route === 'order_file' && preview.orderFile ? (
+        <div className="space-y-2 text-sm">
+          <p className="rounded-md bg-background px-3 py-2">
+            归属：{preview.orderFile.orderCode} · {preview.orderFile.scopeLabel} · {preview.orderFile.categoryLabel}
+          </p>
+          <Button
+            type="button"
+            size="sm"
+            disabled={busy}
+            onClick={() =>
+              onConfirm(
+                {
+                  sha256: preview.sha256,
+                  action: 'order_file',
+                  orderId: preview.orderFile!.orderId,
+                  componentId: preview.orderFile!.componentId,
+                  category: preview.orderFile!.category,
+                },
+                `将把文稿写入 ${preview.orderFile!.orderCode} · ${preview.orderFile!.scopeLabel}。`,
+              )
+            }
+          >
+            确认写入订单文稿
           </Button>
         </div>
       ) : null}

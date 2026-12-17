@@ -44,13 +44,16 @@ const InvoiceParsedSchema = z.object({
 
 const ConfirmItemSchema = z.object({
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
-  action: z.enum(['invoice', 'table']),
+  action: z.enum(['invoice', 'table', 'order_file']),
   entity: z.enum(['customer', 'supplier', 'payment', 'order']).optional(),
   mapping: z.record(z.string(), z.number().int().min(0).max(49)).optional(),
   skipRowNos: z.array(z.number().int().min(2).max(1001)).max(1000).optional(),
   buyerTitleAck: z.boolean().optional(),
   aiPrivacyAck: z.boolean().optional(),
   invoiceParsed: InvoiceParsedSchema.optional(),
+  orderId: z.string().uuid().optional(),
+  componentId: z.string().max(200).nullable().optional(),
+  category: z.enum(['die', 'artwork', 'sample_photo', 'customer_confirm', 'contract', 'other']).optional(),
 })
 
 async function readFiles(req: NextRequest): Promise<{
@@ -59,6 +62,7 @@ async function readFiles(req: NextRequest): Promise<{
   items: z.infer<typeof ConfirmItemSchema>[]
   overrides: Array<{ entity?: 'customer' | 'supplier' | 'payment' | 'order' } | undefined>
   aiPrivacyAck: boolean
+  contextText: string
 }> {
   const form = await req.formData()
   const mode = String(form.get('mode') ?? 'preview')
@@ -89,7 +93,7 @@ async function readFiles(req: NextRequest): Promise<{
     if (!parsed.success) throw new Error('确认参数不合法，请重新预览')
     items = parsed.data
   }
-  return { files, mode, items, overrides, aiPrivacyAck: form.get('aiPrivacyAck') === '1' }
+  return { files, mode, items, overrides, aiPrivacyAck: form.get('aiPrivacyAck') === '1', contextText: String(form.get('contextText') ?? '').slice(0, 500) }
 }
 
 /**
@@ -103,7 +107,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: 'UNAUTHORIZED' }, { status: 401 })
   }
   try {
-    const { files, mode, items, overrides, aiPrivacyAck } = await readFiles(req)
+    const { files, mode, items, overrides, aiPrivacyAck, contextText } = await readFiles(req)
     if (files.length === 0) {
       return NextResponse.json({ ok: false, error: '没有选择文件' }, { status: 400 })
     }
@@ -114,7 +118,7 @@ export async function POST(req: NextRequest) {
       const results = await confirmAssistantImport(files, items)
       return NextResponse.json({ ok: true, results })
     }
-    const previews = await previewAssistantImport(files, overrides, { aiPrivacyAck })
+    const previews = await previewAssistantImport(files, overrides, { aiPrivacyAck, contextText })
     return NextResponse.json({ ok: true, previews })
   } catch (e) {
     if (e instanceof Error && /文件|上限|参数|表格|映射|权限|管理员|图片|视觉模型|隐私/.test(e.message)) {

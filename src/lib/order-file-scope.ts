@@ -1,0 +1,233 @@
+import type { OrderFileCategory } from './order-files'
+import { componentLabelFromValues, sortComponentsByAccessoryOrder } from './sort-components'
+
+/** 订单 BOM 部件的文稿归属选项（游戏=产品组，部件=BOM component）。 */
+export type OrderFileScopeOption = {
+  productGroup: string | null
+  productName: string | null
+  componentId: string
+  componentType: string
+  label: string
+}
+
+export type BomComponentLike = {
+  id: string
+  type: string
+  alias?: string | null
+  values?: Record<string, unknown> | null
+  productGroup?: string | null
+  productName?: string | null
+}
+
+const TYPE_LABELS: Record<string, string> = {
+  box: '盒子',
+  card: '卡牌',
+  manual: '说明书',
+  custom: '其他配件',
+}
+
+export function componentTypeLabel(type: string, label?: string | null): string {
+  if (type === 'custom' && label && /说明书|规则书|manual|rule/i.test(label)) return '说明书'
+  return TYPE_LABELS[type] ?? label ?? type
+}
+
+export function scopeOptionsFromBom(items: readonly BomComponentLike[]): OrderFileScopeOption[] {
+  return sortComponentsByAccessoryOrder(items, (c) => ({
+    type: c.type,
+    label: componentLabelFromValues(c.alias, c.values),
+  })).map((it) => {
+    const alias = componentLabelFromValues(it.alias, it.values)
+    const typeLabel = componentTypeLabel(it.type, alias)
+    return {
+      productGroup: it.productGroup?.trim() || null,
+      productName: it.productName?.trim() || null,
+      componentId: it.id,
+      componentType: it.type,
+      label: alias && alias !== typeLabel ? `${typeLabel}（${alias}）` : typeLabel,
+    }
+  })
+}
+
+export type ScopedFileLike = {
+  versionGroupId: string
+  category: OrderFileCategory
+  productGroup?: string | null
+  productName: string | null
+  componentId: string | null
+  componentType?: string | null
+  componentLabel: string | null
+  isCurrent: boolean
+  deletedAt: string | null
+}
+
+export type ComponentNode<T extends ScopedFileLike> = {
+  option: OrderFileScopeOption
+  files: T[]
+  missing: OrderFileCategory[]
+}
+export type ProductNode<T extends ScopedFileLike> = {
+  key: string
+  productName: string
+  components: ComponentNode<T>[]
+}
+
+/**
+ * 按 订单→游戏→部件 建树。部件已删除/改名：componentId 不在 BOM 的文件
+ * 落入 orphan（保留快照标签，不丢文件）；无 componentId 的旧文件进 unassigned，
+ * 其中合同等整单类别由界面归到整单组展示。
+ */
+export function buildOrderFileTree<T extends ScopedFileLike>(
+  options: readonly OrderFileScopeOption[],
+  files: readonly T[],
+  requiredCategories: readonly OrderFileCategory[],
+): { products: ProductNode<T>[]; unassigned: T[]; orphan: T[] } {
+  const byComponent = new Map<string, T[]>()
+  const unassigned: T[] = []
+  const orphan: T[] = []
+  const known = new Set(options.map((o) => o.componentId))
+  for (const f of files) {
+    if (!f.componentId) unassigned.push(f)
+    else if (!known.has(f.componentId)) orphan.push(f)
+    else {
+      const arr = byComponent.get(f.componentId) ?? []
+      arr.push(f)
+      byComponent.set(f.componentId, arr)
+    }
+  }
+  const productMap = new Map<string, ProductNode<T>>()
+  for (const option of options) {
+    const key = option.productGroup ?? `name:${option.productName ?? '未命名游戏'}`
+    let product = productMap.get(key)
+    if (!product) {
+      product = { key, productName: option.productName ?? '未命名游戏', components: [] }
+      productMap.set(key, product)
+    }
+    const compFiles = byComponent.get(option.componentId) ?? []
+    product.components.push({
+      option,
+      files: compFiles,
+      missing: missingForComponent(compFiles, requiredCategories),
+    })
+  }
+  return { products: [...productMap.values()], unassigned, orphan }
+}
+
+/**
+ * 每部件必备类别：沿用全局必备设置，但合同是整单文件不按部件要求；
+ * 默认图稿+刀模即每部件都要有图稿与刀模。
+ */
+export function missingForComponent(
+  files: readonly ScopedFileLike[],
+  requiredCategories: readonly OrderFileCategory[],
+): OrderFileCategory[] {
+  const present = new Set(
+    files.filter((f) => f.isCurrent && !f.deletedAt).map((f) => f.category),
+  )
+  return requiredCategories.filter((c) => c !== 'contract' && !present.has(c))
+}
+
+export function missingComponentLabels<T extends ScopedFileLike>(
+  options: readonly OrderFileScopeOption[],
+  files: readonly T[],
+  requiredCategories: readonly OrderFileCategory[],
+  categoryLabels: Record<OrderFileCategory, string>,
+): string[] {
+  const { products } = buildOrderFileTree(options, files, requiredCategories)
+  const out: string[] = []
+  for (const p of products)
+    for (const c of p.components)
+      for (const cat of c.missing)
+        out.push(`${p.productName}·${c.option.label}缺${categoryLabels[cat]}`)
+  return out
+}
+
+export function orderFilePath(file: {
+  productName: string | null
+  componentLabel: string | null
+  componentId: string | null
+}): string {
+  if (!file.componentId) return file.productName ? `${file.productName} / 未归属` : '整单 / 未归属'
+  return `${file.productName ?? '未命名游戏'} / ${file.componentLabel ?? '部件'}`
+}
+
+const COMPONENT_KEYWORDS: Array<{ re: RegExp; types: string[]; labelRe?: RegExp }> = [
+  { re: /盒子|盒|box/i, types: ['box'] },
+  { re: /卡牌|卡片|牌|cards?/i, types: ['card'] },
+  { re: /说明书|规则书|手册|manual|rule\s*book/i, types: ['manual', 'custom'], labelRe: /说明书|规则|manual/i },
+]
+
+/**
+ * 助手上传时从一句话识别游戏+部件：游戏名必须在句中出现（多游戏时），
+ * 部件关键词唯一命中才归属；说不清返回 null 进未归属，绝不乱归。
+ */
+export function resolveScopeFromText(
+  text: string,
+  options: readonly OrderFileScopeOption[],
+): OrderFileScopeOption | null {
+  const t = text.trim()
+  if (!t || options.length === 0) return null
+  const productNames = [...new Set(options.map((o) => o.productName).filter(Boolean))] as string[]
+  const named = productNames.filter((n) => t.toLowerCase().includes(n.toLowerCase()))
+  let pool = options
+  if (productNames.length > 1) {
+    if (named.length !== 1) return null
+    pool = options.filter((o) => o.productName === named[0])
+  } else if (named.length === 1) {
+    pool = options.filter((o) => o.productName === named[0])
+  }
+  // 部件别名/标签直接命中优先
+  const labelHits = pool.filter(
+    (o) => o.label.length >= 2 && t.includes(o.label.replace(/（.*）$/, '')),
+  )
+  const kw = COMPONENT_KEYWORDS.filter((k) => k.re.test(t))
+  if (kw.length !== 1) return labelHits.length === 1 ? labelHits[0] : null
+  const hits = pool.filter(
+    (o) =>
+      kw[0].types.includes(o.componentType) &&
+      (!kw[0].labelRe || o.componentType !== 'custom' || kw[0].labelRe.test(o.label)),
+  )
+  return hits.length === 1 ? hits[0] : null
+}
+
+export function categoryFromText(text: string): OrderFileCategory {
+  if (/刀模|die/i.test(text)) return 'die'
+  if (/打样|样机|sample/i.test(text)) return 'sample_photo'
+  if (/客户确认|确认稿|proof/i.test(text)) return 'customer_confirm'
+  if (/合同|contract/i.test(text)) return 'contract'
+  return 'artwork'
+}
+
+/**
+ * 返单带出映射：来源文件按 游戏名+部件类型+标签+同类序号 对应到新订单部件；
+ * 对应不上返回 null（进未归属并保留快照），不串到别的游戏。
+ */
+export function mapCarryScope(
+  source: {
+    productName: string | null
+    componentId: string | null
+    componentType?: string | null
+    componentLabel: string | null
+  },
+  sourceOptions: readonly OrderFileScopeOption[],
+  targetOptions: readonly OrderFileScopeOption[],
+): OrderFileScopeOption | null {
+  if (!source.componentId) return null
+  const src = sourceOptions.find((o) => o.componentId === source.componentId)
+  const productName = src?.productName ?? source.productName
+  const type = src?.componentType ?? source.componentType ?? null
+  const label = src?.label ?? source.componentLabel
+  if (!type) return null
+  const sameProduct = targetOptions.filter(
+    (o) => (o.productName ?? '') === (productName ?? '') && o.componentType === type,
+  )
+  const pool = sameProduct.length > 0 ? sameProduct : []
+  if (pool.length === 0) return null
+  const exact = pool.filter((o) => o.label === label)
+  if (exact.length === 1) return exact[0]
+  // 同类型多个时按来源同类序号对应
+  const srcSiblings = sourceOptions.filter(
+    (o) => (o.productName ?? '') === (productName ?? '') && o.componentType === type,
+  )
+  const idx = srcSiblings.findIndex((o) => o.componentId === source.componentId)
+  return idx >= 0 && pool[idx] ? pool[idx] : pool.length === 1 ? pool[0] : null
+}
