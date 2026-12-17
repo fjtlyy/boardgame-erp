@@ -114,7 +114,7 @@ export class InvoiceValidationError extends Error {
 }
 
 function assertPdf(buffer: Uint8Array) {
-  if (buffer.byteLength === 0) throw new Error('文件为空')
+  if (buffer.byteLength === 0) throw new Error('文件为空（0 字节），请重新选择文件上传')
   if (buffer.byteLength > MAX_PDF_BYTES) throw new Error('PDF 超过 10MB 上限')
   const head = Buffer.from(buffer.subarray(0, 5)).toString('latin1')
   if (head !== '%PDF-') throw new Error('只支持 PDF 文件')
@@ -129,7 +129,7 @@ function assertInvoiceAttachment(
   fileName: string,
   mimeType?: string | null,
 ): { mimeType: string; isImage: boolean } {
-  if (buffer.byteLength === 0) throw new Error('文件为空')
+  if (buffer.byteLength === 0) throw new Error('文件为空（0 字节），请重新选择文件上传')
   if (buffer.byteLength > MAX_PDF_BYTES) throw new Error('发票附件超过 10MB 上限')
   const head = Buffer.from(buffer.subarray(0, 5)).toString('latin1')
   if (head === '%PDF-') return { mimeType: 'application/pdf', isImage: false }

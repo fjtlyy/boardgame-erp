@@ -30,7 +30,9 @@ type TextItem = { str: string; x: number; y: number; width: number }
 export async function extractPdfTextLines(buffer: Uint8Array): Promise<string> {
   let pdf
   try {
-    pdf = await getDocumentProxy(buffer)
+    // pdf.js 会 transfer（detach）传入的 ArrayBuffer，提取后原 buffer 长度变 0；
+    // 调用方还要用原 buffer 做发票二次解析/哈希/落库，必须传副本。
+    pdf = await getDocumentProxy(buffer.slice())
   } catch {
     throw new InvalidPdfError('PDF 文件损坏或无法解析，请换电子发票原件')
   }
