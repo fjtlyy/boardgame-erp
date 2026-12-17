@@ -792,6 +792,7 @@ export function IncomingInvoicesClient({
                         <TableRow key={idx}>
                           <TableCell>
                             <Input
+                              className="min-w-48"
                               value={line.itemName}
                               onChange={(e) => {
                                 const lines = [...f.lines]
@@ -804,7 +805,7 @@ export function IncomingInvoicesClient({
                             (field) => (
                               <TableCell key={field}>
                                 <Input
-                                  className="w-24"
+                                  className={field === 'unitPrice' ? 'w-32' : 'w-24'}
                                   value={line[field]}
                                   onChange={(e) => {
                                     const lines = [...f.lines]
