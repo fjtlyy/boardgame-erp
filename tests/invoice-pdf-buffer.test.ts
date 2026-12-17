@@ -58,3 +58,25 @@ describe('发票 PDF 上传 buffer 不被提取 detach', () => {
     }
   })
 })
+
+describe('发票 PDF 坐标重建列间距', () => {
+  it('数量与单价列间距约 3pt 时不粘连成一个数字', async () => {
+    // 两个文本项：1856 在 x=100，单价紧随其后（间距约 3pt），仿真实数电发票版式
+    const content =
+      'BT /F1 12 Tf 40 700 Td (Synthetic) Tj ET BT /F1 12 Tf 100 700 Td (1856) Tj ET BT /F1 12 Tf 130 700 Td (5.8407079646018) Tj ET'
+    const pdf = [
+      '%PDF-1.4',
+      '1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj',
+      '2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj',
+      '3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj',
+      `4 0 obj<</Length ${content.length}>>stream\n${content}\nendstream endobj`,
+      '5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj',
+      'trailer<</Root 1 0 R>>',
+      '%%EOF',
+    ].join('\n')
+    const text = await extractPdfTextLines(new Uint8Array(Buffer.from(pdf, 'latin1')))
+    expect(text).toContain('1856')
+    expect(text).toContain('5.8407079646018')
+    expect(text).not.toContain('18565.8407079646018')
+  })
+})

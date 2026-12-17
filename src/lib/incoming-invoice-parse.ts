@@ -61,6 +61,20 @@ export function centsToYuan(cents: number): string {
 }
 
 const MONEY_RE = /-?[\d,]+\.\d{2}/g
+
+/**
+ * 文本层规范化：全角转半角、数字内空格合并。
+ * 真实数电发票文本项常出现全角数字/标点，以及「10840. 35」「5. 8407…」
+ * 这类小数点旁带空格的数字，不合并会让金额/单价 token 断裂。
+ * 只合并小数点/千分位逗号旁的空格，不动「1856 5.84」这类列间空格。
+ */
+function normalizeLine(line: string): string {
+  let out = line.replace(/[\uFF01-\uFF5E\u3000]/g, (ch) =>
+    ch === '\u3000' ? ' ' : String.fromCharCode(ch.charCodeAt(0) - 0xfee0),
+  )
+  out = out.replace(/(\d)\s+([.,]\d)/g, '$1$2').replace(/(\d[.,])\s+(\d)/g, '$1$2')
+  return out
+}
 const UNITS = '支个台套件箱张本批项次月年公斤克吨米平方米升包盒瓶罐卷册份人天小时副打双对组块片条根捆桶袋筒'
 
 function parseHeader(lines: string[], out: ParsedIncomingInvoice) {
@@ -144,6 +158,139 @@ function parseTotals(lines: string[], out: ParsedIncomingInvoice) {
   if (out.totalCents === null) out.warnings.push('未识别到价税合计')
 }
 
+
+type NumToken = { text: string; start: number; end: number; value: number; decimals: number }
+
+function numTokens(segment: string): NumToken[] {
+  return [...segment.matchAll(/-?\d[\d,]*(?:\.\d+)?/g)].map((m) => ({
+    text: m[0],
+    start: m.index,
+    end: m.index + m[0].length,
+    value: Number(m[0].replace(/,/g, '')),
+    decimals: m[0].includes('.') ? m[0].split('.')[1].length : 0,
+  }))
+}
+
+type AnchorFields = {
+  quantity: number | null
+  unitPrice: number | null
+  amountCents: number
+  rest: string
+}
+
+/**
+ * 以金额为锚点向前提取数量/单价。
+ *
+ * 真实文本层里数量与单价两列间距过小会被坐标重建粘连成一个数字
+ * （如数量 1856 与单价 5.8407… 粘成 18565.8407…），列顺序也可能交错、
+ * 品名/单位/数量/单价拆到多行。固定顺序正则都会漏字段。
+ * 这里枚举金额前的数字 token（含粘连数字的拆分候选），
+ * 用「数量×单价≈金额」选正确组合，剩余文本即品名/单位/规格。
+ */
+function extractAnchorFields(segment: string): AnchorFields | null {
+  const tokens = numTokens(segment)
+  const amountToken = [...tokens].reverse().find((t) => t.decimals === 2)
+  if (!amountToken) return null
+  const amountCents = moneyToCents(amountToken.text)
+  const before = tokens.filter((t) => t.end <= amountToken.start)
+
+  type Candidate = { quantity: number; unitPrice: number; spans: [number, number][]; score: number }
+  const candidates: Candidate[] = []
+  const consider = (quantity: number, unitPrice: number, spans: [number, number][], bonus: number) => {
+    if (!Number.isFinite(quantity) || !Number.isFinite(unitPrice) || quantity === 0) return
+    const diff = Math.abs(Math.round(quantity * unitPrice * 100) - amountCents)
+    candidates.push({ quantity, unitPrice, spans, score: diff - bonus })
+  }
+  // 两个独立 token：顺序可交错，单价须带小数（整数单价走粘连/位置兜底）
+  for (const q of before) {
+    for (const p of before) {
+      if (q === p || p.decimals < 2) continue
+      const bonus = (Number.isInteger(q.value) ? 0.4 : 0) + (q.start < p.start ? 0.2 : 0)
+      consider(q.value, p.value, [[q.start, q.end], [p.start, p.end]], bonus)
+    }
+  }
+  // 粘连 token：数量整数部分与单价粘在一起，逐位拆分用金额校验选对的
+  for (const t of before) {
+    const m = /^(-?\d+)(\.(\d+))?$/.exec(t.text.replace(/,/g, ''))
+    if (!m) continue
+    const intPart = m[1]
+    const frac = m[3] ?? ''
+    for (let k = 1; k < intPart.replace('-', '').length; k++) {
+      const sign = intPart.startsWith('-') ? -1 : 1
+      const digits = intPart.replace('-', '')
+      const quantity = sign * Number(digits.slice(0, k))
+      const priceInt = digits.slice(k)
+      const unitPrice = Number(frac ? `${priceInt}.${frac}` : priceInt)
+      if (frac.length < 2 && priceInt.length > 2) continue
+      consider(quantity, unitPrice, [[t.start, t.end]], 0.1)
+    }
+  }
+  candidates.sort((a, b) => a.score - b.score)
+  const best = candidates[0]
+  // 数量×单价与金额对得上（2 分容差）才采信；对不上时位置兜底：
+  // 金额前最后一个带小数 token 作单价、其前一个 token 作数量，仍由校验环节警告
+  let chosen: Candidate | null = best && best.score <= 2 ? best : null
+  if (!chosen && before.length >= 2) {
+    const priceTok = [...before].reverse().find((t) => t.decimals >= 2)
+    const qtyTok = priceTok
+      ? [...before].reverse().find((t) => t.end <= priceTok.start)
+      : undefined
+    if (priceTok && qtyTok) {
+      chosen = {
+        quantity: qtyTok.value,
+        unitPrice: priceTok.value,
+        spans: [[qtyTok.start, qtyTok.end], [priceTok.start, priceTok.end]],
+        score: Number.POSITIVE_INFINITY,
+      }
+    }
+  }
+
+  const spans: [number, number][] = [...(chosen?.spans ?? []), [amountToken.start, amountToken.end]]
+  let rest = segment
+  for (const [a, b] of spans.sort((x, y) => y[0] - x[0])) {
+    rest = rest.slice(0, a) + ' ' + rest.slice(b)
+  }
+  return {
+    quantity: chosen?.quantity ?? null,
+    unitPrice: chosen?.unitPrice ?? null,
+    amountCents,
+    rest: rest.replace(/[;|]/g, ' ').replace(/\s+/g, ' ').trim(),
+  }
+}
+
+/** 从剩余文本提取单位（独立 token / 前缀 / 后缀）与规格，返回干净品名。 */
+function splitNameUnitSpec(
+  rest: string,
+  hasQuantity: boolean,
+): { itemName: string; unit: string | null; spec: string | null } {
+  let text = rest.trim()
+  let unit: string | null = null
+  const parts = text.split(' ').filter(Boolean)
+  const unitIdx = parts.findIndex((part) => part.length === 1 && UNITS.includes(part))
+  if (unitIdx >= 0 && (hasQuantity || unitIdx === parts.length - 1)) {
+    unit = parts[unitIdx]
+    parts.splice(unitIdx, 1)
+    text = parts.join(' ')
+  } else if (hasQuantity) {
+    const suffix = new RegExp(`([${UNITS}])$`).exec(text)
+    if (suffix && text.length > 1) {
+      unit = suffix[1]
+      text = text.slice(0, -1).trim()
+    }
+  }
+  let spec: string | null = null
+  const specMatch = /\s([A-Za-z0-9][A-Za-z0-9\-/]{3,})$/.exec(text)
+  if (specMatch && hasQuantity) {
+    spec = specMatch[1]
+    text = text.slice(0, specMatch.index).trim()
+  }
+  // 品名拆行/拆列产生的空格去掉（中文与星号分类之间），英文词间空格保留
+  const itemName = text
+    .replace(/(?<=[\u4e00-\u9fff*])\s+|\s+(?=[\u4e00-\u9fff*])/g, '')
+    .replace(/^[;|\s]+|[;|\s]+$/g, '')
+  return { itemName, unit, spec }
+}
+
 /**
  * 明细区解析。版式特点（数电发票）：
  * - 品名可跨多行，数据行（单位 数量 单价 金额 税率 税额）夹在品名行中间，
@@ -187,8 +334,28 @@ function parseLines(lines: string[], out: ParsedIncomingInvoice) {
       : null
     const isDataRow = Boolean(rateToken && moneyTokens.length >= 1 && (taxAfter || exemptMatch))
     if (!isDataRow || !rateToken) {
-      if (line.startsWith('*')) pendingName = [line]
-      else flushContinuation(line)
+      if (line.startsWith('*')) {
+        pendingName = [line]
+      } else if (
+        pendingName.length === 0 &&
+        out.lines.length > 0 &&
+        out.lines[out.lines.length - 1].quantity === null &&
+        /^[\d\s.;|]+$/.test(line)
+      ) {
+        // 数量/单价落在金额行之后一行：用上一行金额作锚点回填
+        const prev = out.lines[out.lines.length - 1]
+        const fields = extractAnchorFields(`${line} ${centsToYuan(prev.amountCents)}`)
+        if (fields?.quantity !== null && fields?.quantity !== undefined) {
+          prev.quantity = fields.quantity
+          prev.unitPrice = fields.unitPrice
+          const { unit } = splitNameUnitSpec(fields.rest, true)
+          if (unit && !prev.unit) prev.unit = unit
+        } else {
+          flushContinuation(line)
+        }
+      } else {
+        flushContinuation(line)
+      }
       continue
     }
 
@@ -196,53 +363,28 @@ function parseLines(lines: string[], out: ParsedIncomingInvoice) {
     const taxRate = rateMatch ? Number(rateMatch[1]) / 100 : 0
     const taxCents = taxAfter ? moneyToCents(taxAfter[1]) : 0
     const before = line.slice(0, rateToken.index).trim()
-    const numbers = moneyTokens.map((m) => m[0])
 
-    let quantity: number | null = null
-    let unitPrice: number | null = null
-    let amountCents: number
-    let unit: string | null = null
-    let nameHead = ''
-
-    // 常规行：… 数量 单价 金额 税率 税额（红字发票数量为负）
-    const fullRow = /(-?\d+(?:\.\d+)?)\s+(-?[\d,]+\.\d{2,})\s+(-?[\d,]+\.\d{2})\s*$/.exec(before)
-    if (fullRow) {
-      quantity = Number(fullRow[1])
-      unitPrice = Number(fullRow[2].replace(/,/g, ''))
-      amountCents = moneyToCents(fullRow[3])
-      nameHead = before.slice(0, fullRow.index).trim()
-    } else {
-      amountCents = moneyToCents(numbers[numbers.length - 1])
-      nameHead = before.slice(0, before.lastIndexOf(numbers[numbers.length - 1])).trim()
-    }
-
-    let spec: string | null = null
-    const unitMatch = new RegExp(`([${UNITS}])$`).exec(nameHead)
-    if (unitMatch && quantity !== null) {
-      unit = unitMatch[1]
-      nameHead = nameHead.slice(0, -1).trim()
-    }
-
-    const nameParts = [...pendingName]
-    if (nameHead) nameParts.push(nameHead)
+    // 品名/单位/数量/单价可能拆在前面几行，与数据行合并后统一锚点提取；
+    // 数据行已含完整品名时不重复拼接
+    const pendingJoined = pendingName.join(' ')
+    const segment =
+      pendingJoined && !before.includes(pendingName[0].replace(/\s/g, ''))
+        ? `${pendingJoined} ${before}`
+        : before
     pendingName = []
-
-    let itemName = nameParts.join('')
-    const specMatch = /\s([A-Za-z0-9][A-Za-z0-9\-/]{3,})$/.exec(itemName)
-    if (specMatch && quantity !== null) {
-      spec = specMatch[1]
-      itemName = itemName.slice(0, specMatch.index).trim()
-    }
+    const fields = extractAnchorFields(segment)
+    if (!fields) continue
+    const { itemName, unit, spec } = splitNameUnitSpec(fields.rest, fields.quantity !== null)
 
     out.lines.push({
       itemName: itemName || '（未识别品名）',
       spec,
       unit,
-      quantity,
-      unitPrice,
+      quantity: fields.quantity,
+      unitPrice: fields.unitPrice,
       taxRate,
       taxExempt,
-      amountCents,
+      amountCents: fields.amountCents,
       taxCents,
     })
   }
@@ -287,7 +429,7 @@ function validate(out: ParsedIncomingInvoice) {
 export function parseIncomingInvoiceText(text: string): ParsedIncomingInvoice {
   const lines = text
     .split(/\r?\n/)
-    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .map((l) => normalizeLine(l).replace(/\s+/g, ' ').trim())
     .filter(Boolean)
   const out: ParsedIncomingInvoice = {
     invoiceKind: 'unknown',

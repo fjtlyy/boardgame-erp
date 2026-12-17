@@ -66,10 +66,18 @@ export async function extractPdfTextLines(buffer: Uint8Array): Promise<string> {
       row.items.sort((a, b) => a.x - b.x)
       let line = ''
       let prevEnd: number | null = null
+      let prevStr = ''
       for (const item of row.items) {
-        if (prevEnd !== null && item.x - prevEnd > 4) line += '  '
+        if (prevEnd !== null) {
+          const gap = item.x - prevEnd
+          // 数量/单价等数字列间距可小至约 3pt，阈值过大会把两列粘成一个数字
+          // （如 1856 与 5.8407… 粘成 18565.8407…）；数字边界小间距也分隔
+          const digitBoundary = /\d$/.test(prevStr) && /^\d/.test(item.str)
+          if (gap > 1.5 || (digitBoundary && gap > 0.3)) line += '  '
+        }
         line += item.str
         prevEnd = item.x + item.width
+        prevStr = item.str
       }
       if (line.trim()) allLines.push(line.trim())
     }
