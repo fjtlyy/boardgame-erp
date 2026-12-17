@@ -1,0 +1,31 @@
+'use client'
+
+import dynamic from 'next/dynamic'
+
+import type { BoxDieline } from '@/lib/box-dieline'
+
+const BoxScene = dynamic(() => import('./box-scene').then((module) => module.BoxScene), {
+  ssr: false,
+  loading: () => (
+    <div className="flex h-full items-center justify-center bg-[#eef4ff] text-sm text-muted-foreground">
+      正在加载 Three.js 三维视图…
+    </div>
+  ),
+})
+
+export function BoxView(props: {
+  dieline: BoxDieline
+  fold: number
+  lid: number
+  showDimensions: boolean
+  showEdges: boolean
+  autoRotate: boolean
+  artworkUrl: string | null
+  onCanvasReady: (canvas: HTMLCanvasElement | null) => void
+}) {
+  return (
+    <div className="h-[560px] overflow-hidden rounded-xl border bg-[#eef4ff]">
+      <BoxScene {...props} />
+    </div>
+  )
+}
