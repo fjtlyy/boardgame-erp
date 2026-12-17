@@ -61,7 +61,7 @@ export function centsToYuan(cents: number): string {
 }
 
 const MONEY_RE = /-?[\d,]+\.\d{2}/g
-const UNITS = '支个台套件箱张本批项次月年公斤克吨米平方米升包盒瓶罐卷册份人天小时'
+const UNITS = '支个台套件箱张本批项次月年公斤克吨米平方米升包盒瓶罐卷册份人天小时副打双对组块片条根捆桶袋筒'
 
 function parseHeader(lines: string[], out: ParsedIncomingInvoice) {
   const text = lines.join('\n')
@@ -131,9 +131,13 @@ function parseTotals(lines: string[], out: ParsedIncomingInvoice) {
       }
     }
     if (/价税合计/.test(line)) {
-      const small = /小写\)?\s*[¥￥]?\s*(-?[\d,]+\.\d{2})/.exec(line)
+      const small = /小写\s*[）)]?\s*[¥￥]?\s*(-?[\d,]+\.\d{2})/.exec(line)
       if (small) out.totalCents = moneyToCents(small[1])
     }
+  }
+  if (out.totalCents === null && out.amountCents !== null && out.taxCents !== null) {
+    out.totalCents = out.amountCents + out.taxCents
+    out.warnings.push('价税合计未识别到原文，已按金额+税额推导，请核对')
   }
   if (out.amountCents === null) out.warnings.push('未识别到合计金额')
   if (out.taxCents === null) out.warnings.push('未识别到合计税额')
@@ -201,7 +205,7 @@ function parseLines(lines: string[], out: ParsedIncomingInvoice) {
     let nameHead = ''
 
     // 常规行：… 数量 单价 金额 税率 税额（红字发票数量为负）
-    const fullRow = /(-?\d+(?:\.\d+)?)\s+(-?[\d,]+\.\d{2,4})\s+(-?[\d,]+\.\d{2})\s*$/.exec(before)
+    const fullRow = /(-?\d+(?:\.\d+)?)\s+(-?[\d,]+\.\d{2,})\s+(-?[\d,]+\.\d{2})\s*$/.exec(before)
     if (fullRow) {
       quantity = Number(fullRow[1])
       unitPrice = Number(fullRow[2].replace(/,/g, ''))
@@ -253,6 +257,15 @@ function validate(out: ParsedIncomingInvoice) {
       out.warnings.push(
         `勾稽不平：金额 ${centsToYuan(amountCents)} + 税额 ${centsToYuan(taxCents)} ≠ 价税合计 ${centsToYuan(totalCents)}`,
       )
+    }
+  }
+  for (const l of out.lines) {
+    if (l.quantity !== null && l.unitPrice !== null) {
+      const expected = Math.round(l.quantity * l.unitPrice * 100)
+      // 超长单价按原文精度计算，允许 2 分舍入容差
+      if (Math.abs(expected - l.amountCents) > 2) {
+        out.warnings.push(`明细「${l.itemName}」数量×单价与金额不一致，请核对`)
+      }
     }
   }
   if (out.lines.length > 0) {

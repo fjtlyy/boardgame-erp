@@ -102,3 +102,32 @@ describe('suggestInvoiceType（类型建议）', () => {
     expect(suggestInvoiceType(false)).toBe('expense')
   })
 })
+
+describe('专票明细同行版式（合成）', () => {
+  const TEXT = `
+发票号码: 11112222333344445555
+电子发票（增值税专用发票）
+开票日期: 2026年10月31日
+买 名 称:示例买方有限公司 售 名 称:示例印务有限公司
+统一社会信用代码/纳税人识别号:91330000AAAAAAAAAA 统一社会信用代码/纳税人识别号:91330000BBBBBBBBBB
+项目名称 规格型号 单位 数 量 单 价 金 额 税率/征收率 税 额
+*纸制品*卡片游戏套装 副 1856 5.8407079646018 10840.35 13% 1409.25
+*纸制品*卡片游戏套装 副 1536 5.8407079646018 8971.33 13% 1166.27
+合 计 ¥19811.68 ¥2575.52
+价税合计（大写）贰万贰仟叁佰捌拾柒圆贰角整 （小写）¥22387.20
+`
+  it('品名单位数量超长单价全字段与价税合计小写', () => {
+    const r = parseIncomingInvoiceText(TEXT)
+    expect(r.lines).toHaveLength(2)
+    expect(r.lines[0]).toMatchObject({ itemName: '*纸制品*卡片游戏套装', spec: null, unit: '副', quantity: 1856, amountCents: 1084035, taxCents: 140925 })
+    expect(r.lines[0].unitPrice).toBeCloseTo(5.8407079646018, 12)
+    expect(r.lines[1]).toMatchObject({ unit: '副', quantity: 1536, amountCents: 897133, taxCents: 116627 })
+    expect(r.totalCents).toBe(2238720)
+    expect(r.warnings).toEqual([])
+  })
+  it('价税合计原文缺失时按金额加税额推导并标注', () => {
+    const r = parseIncomingInvoiceText(TEXT.replace(/价税合计.*\n/, ''))
+    expect(r.totalCents).toBe(2238720)
+    expect(r.warnings.some((w) => w.includes('推导'))).toBe(true)
+  })
+})
