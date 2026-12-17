@@ -55,7 +55,7 @@ function useArtworkTexture(url: string | null) {
     if (!url) return
     let cancelled = false
     const loader = new THREE.TextureLoader()
-    loader.load(url, (texture) => {
+    loader.load(url, (texture: THREE.Texture) => {
       if (cancelled) {
         texture.dispose()
         return
