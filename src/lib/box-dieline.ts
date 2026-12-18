@@ -12,7 +12,7 @@
 export type BoxType = 'tuck_end' | 'lock_bottom' | 'mailer'
 
 export const BOX_TYPE_LABELS: Record<BoxType, string> = {
-  tuck_end: '双插盒（反插/纸卡盒）',
+  tuck_end: '双插盒（顺插/反插纸卡盒）',
   lock_bottom: '扣底盒',
   mailer: '飞机盒',
 }
@@ -45,6 +45,8 @@ export type DimensionAnnotation = {
   orientation: 'horizontal' | 'vertical'
 }
 
+export type TuckStyle = 'reverse' | 'straight'
+
 export type BoxDielineInput = {
   boxType: BoxType
   lengthMm: number
@@ -53,10 +55,12 @@ export type BoxDielineInput = {
   thicknessMm?: number
   glueFlapMm?: number
   tongueMm?: number
+  tuckStyle?: TuckStyle
 }
 
 export type BoxDieline = {
   boxType: BoxType
+  tuckStyle: TuckStyle
   lengthMm: number
   widthMm: number
   heightMm: number
@@ -112,6 +116,8 @@ function validate(input: BoxDielineInput) {
 }
 
 function tuckLikeDieline(input: BoxDielineInput, lockBottom: boolean): BoxDieline {
+  const tuckStyle: TuckStyle = input.tuckStyle === 'straight' ? 'straight' : 'reverse'
+  const straightTuck = !lockBottom && tuckStyle === 'straight'
   const L = input.lengthMm
   const W = input.widthMm
   const H = input.heightMm
@@ -165,7 +171,7 @@ function tuckLikeDieline(input: BoxDielineInput, lockBottom: boolean): BoxDielin
     {
       code: 'bottom',
       name: lockBottom ? '扣底' : '下盖',
-      x: x2,
+      x: straightTuck ? x4 : x2,
       y: bodyBottom,
       widthMm: L,
       heightMm: lockBottom ? bottomDepth : W,
@@ -177,7 +183,7 @@ function tuckLikeDieline(input: BoxDielineInput, lockBottom: boolean): BoxDielin
           {
             code: 'bottom_tongue',
             name: '下插舌',
-            x: x2 + tongueInset,
+            x: (straightTuck ? x4 : x2) + tongueInset,
             y: bodyBottom + W,
             widthMm: L - tongueInset * 2,
             heightMm: tongue,
@@ -237,6 +243,36 @@ function tuckLikeDieline(input: BoxDielineInput, lockBottom: boolean): BoxDielin
     p(x1, bodyBottom),
     p(x0, bodyBottom - glueTaper),
   ]
+  const straightTuckOutline = [
+    p(x0, bodyTop + glueTaper),
+    p(x1, bodyTop),
+    p(x1 + dustInset, dustTop),
+    p(x2 - dustInset, dustTop),
+    p(x2, bodyTop),
+    ...notchPoints((x2 + x3) / 2, bodyTop, 1),
+    p(x3, bodyTop),
+    p(x3 + dustInset, dustTop),
+    p(x4 - dustInset, dustTop),
+    p(x4, bodyTop),
+    p(x4, tongue),
+    p(x4 + tongueInset, 0),
+    p(x5 - tongueInset, 0),
+    p(x5, tongue),
+    p(x5, bodyBottom + W),
+    p(x5 - tongueInset, envelopeHeight),
+    p(x4 + tongueInset, envelopeHeight),
+    p(x4, bodyBottom + W),
+    p(x4, bodyBottom),
+    p(x4 - dustInset, dustBottom),
+    p(x3 + dustInset, dustBottom),
+    p(x3, bodyBottom),
+    ...notchPoints((x2 + x3) / 2, bodyBottom, -1, true),
+    p(x2, bodyBottom),
+    p(x2 - dustInset, dustBottom),
+    p(x1 + dustInset, dustBottom),
+    p(x1, bodyBottom),
+    p(x0, bodyBottom - glueTaper),
+  ]
   const cutOutline = lockBottom ? [
     p(x0, bodyTop),
     p(x1, bodyTop),
@@ -269,7 +305,7 @@ function tuckLikeDieline(input: BoxDielineInput, lockBottom: boolean): BoxDielin
     p(x1 + Math.min(10, W * 0.12), dustBottom),
     p(x1, bodyBottom),
     p(x0, bodyBottom),
-  ] : reverseTuckOutline
+  ] : straightTuck ? straightTuckOutline : reverseTuckOutline
 
   const creases = [
     seg(x1, bodyTop, x1, bodyBottom),
@@ -282,7 +318,9 @@ function tuckLikeDieline(input: BoxDielineInput, lockBottom: boolean): BoxDielin
       ? [seg(x2, tongue, x3, tongue), seg(x4, tongue, x5, tongue)]
       : [
           seg(x4, tongue, x5, tongue),
-          seg(x2, bodyBottom + W, x3, bodyBottom + W),
+          straightTuck
+            ? seg(x4, bodyBottom + W, x5, bodyBottom + W)
+            : seg(x2, bodyBottom + W, x3, bodyBottom + W),
         ]),
   ]
 
@@ -320,6 +358,7 @@ function tuckLikeDieline(input: BoxDielineInput, lockBottom: boolean): BoxDielin
 
   return {
     boxType: input.boxType,
+    tuckStyle,
     lengthMm: L,
     widthMm: W,
     heightMm: H,
@@ -442,6 +481,7 @@ function mailerDieline(input: BoxDielineInput): BoxDieline {
 
   return {
     boxType: input.boxType,
+    tuckStyle: 'reverse',
     lengthMm: L,
     widthMm: W,
     heightMm: H,

@@ -105,6 +105,7 @@ export function buildDielineDocument(
           thicknessMm: n('thicknessMm'),
           glueFlapMm: n('glueFlapMm'),
           tongueMm: n('tongueMm'),
+          tuckStyle: s('tuckStyle', 'reverse') === 'straight' ? 'straight' : 'reverse',
         }),
       )
     case 'rigid':

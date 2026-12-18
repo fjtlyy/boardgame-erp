@@ -34,6 +34,7 @@ import {
   buildCardDieline,
   buildRigidBoxDieline,
   type BoxType,
+  type TuckStyle,
 } from '@/lib/box-dieline'
 import {
   applyMaterialToParams,
@@ -997,6 +998,7 @@ export function BoxTool() {
             thicknessMm,
             glueFlapMm: numParam('glueFlapMm', 15),
             tongueMm: numParam('tongueMm', 16),
+            tuckStyle: strParam('tuckStyle', 'reverse') as TuckStyle,
           })
         return {
           card: null,
@@ -2442,7 +2444,7 @@ export function BoxTool() {
               <Input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="搜索盒型/配件（如：反插、纸卡盒、RTE、书型盒、0201）…"
+                placeholder="搜索盒型/配件（如：顺插、反插、纸卡盒、STE、RTE）…"
                 className="pl-8"
               />
             </div>
@@ -3234,12 +3236,29 @@ export function BoxTool() {
                         setThicknessMm(0.4)
                         setParam('glueFlapMm', 14)
                         setParam('tongueMm', 17.6)
+                        setParam('tuckStyle', 'reverse')
                       }}
                     >
                       66×91×22.5 反插卡牌盒
                     </Button>
                     <span className="text-muted-foreground">
                       成品 66（正面宽）×91（高）×22.5（盒深），展开 191×171.2mm
+                    </span>
+                  </div>
+                ) : null}
+                {template === 'tuck_end' ? (
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-muted-foreground">开口方式：</span>
+                    <Button type="button" size="sm" variant={strParam('tuckStyle', 'reverse') === 'straight' ? 'default' : 'outline'} onClick={() => setParam('tuckStyle', 'straight')}>
+                      顺插（开口同侧）
+                    </Button>
+                    <Button type="button" size="sm" variant={strParam('tuckStyle', 'reverse') !== 'straight' ? 'default' : 'outline'} onClick={() => setParam('tuckStyle', 'reverse')}>
+                      反插（开口异侧）
+                    </Button>
+                    <span className="text-muted-foreground">
+                      {strParam('tuckStyle', 'reverse') === 'straight'
+                        ? '上下盖都连背面，拇指扣都在正面'
+                        : '上盖连背面、下盖连正面'}
                     </span>
                   </div>
                 ) : null}

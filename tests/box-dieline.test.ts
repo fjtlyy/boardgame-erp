@@ -163,4 +163,26 @@ it('reverse tuck card box 66x91x22.5 matches the reference flat size', () => {
   expect(bottomLid?.x).toBe(front?.x)
   expect(box.panels.some((panel) => panel.code === 'bottom_tongue')).toBe(true)
 })
+
+  it('straight tuck keeps both lids on the back panel', () => {
+    const box = buildBoxDieline({
+      boxType: 'tuck_end',
+      tuckStyle: 'straight',
+      lengthMm: 66,
+      widthMm: 22.5,
+      heightMm: 91,
+      thicknessMm: 0.4,
+      glueFlapMm: 14,
+      tongueMm: 17.6,
+    })
+    expect(box.tuckStyle).toBe('straight')
+    expect(box.envelopeWidthMm).toBe(191)
+    expect(box.envelopeHeightMm).toBe(171.2)
+    const back = box.panels.find((panel) => panel.code === 'back')
+    expect(box.panels.find((panel) => panel.code === 'top_lid')?.x).toBe(back?.x)
+    expect(box.panels.find((panel) => panel.code === 'bottom')?.x).toBe(back?.x)
+    expect(box.panels.find((panel) => panel.code === 'bottom_tongue')?.x).toBe(
+      (back?.x ?? 0) + 4.62,
+    )
+  })
 })

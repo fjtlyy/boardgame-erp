@@ -15,7 +15,7 @@ import {
 } from './types'
 
 const BOX_TITLES: Record<BoxDieline['boxType'], { zh: string; en: string }> = {
-  tuck_end: { zh: '双插盒（反插/纸卡盒）', en: 'Reverse Tuck End (RTE) Card Tuck Box' },
+  tuck_end: { zh: '双插盒（顺插/反插纸卡盒）', en: 'Straight / Reverse Tuck End Card Tuck Box' },
   lock_bottom: { zh: '扣底盒', en: 'Snap Lock Bottom Box' },
   mailer: { zh: '飞机盒', en: 'FEFCO 0427 Mailer' },
 }
@@ -25,7 +25,12 @@ function shifted(points: Point2D[], dx: number, dy: number): Point2D[] {
 }
 
 export function boxDielineToDocument(dieline: BoxDieline): DielineDocument {
-  const title = BOX_TITLES[dieline.boxType]
+  const title =
+    dieline.boxType === 'tuck_end'
+      ? dieline.tuckStyle === 'straight'
+        ? { zh: '双插盒（顺插纸卡盒）', en: 'Straight Tuck End (STE) Card Tuck Box' }
+        : { zh: '双插盒（反插纸卡盒）', en: 'Reverse Tuck End (RTE) Card Tuck Box' }
+      : BOX_TITLES[dieline.boxType]
   const sheet: DielineSheet = {
     partCode: dieline.boxType.toUpperCase(),
     partName: title.zh,
@@ -59,7 +64,7 @@ export function boxDielineToDocument(dieline: BoxDieline): DielineDocument {
     templateId: dieline.boxType,
     titleZh: title.zh,
     titleEn: title.en,
-    fileBase: `${dieline.boxType}-${dieline.lengthMm}x${dieline.widthMm}x${dieline.heightMm}-dieline`,
+    fileBase: `${dieline.boxType}${dieline.boxType === 'tuck_end' ? `-${dieline.tuckStyle}` : ''}-${dieline.lengthMm}x${dieline.widthMm}x${dieline.heightMm}-dieline`,
     finishedSizeLabel: `${dieline.lengthMm}×${dieline.widthMm}×${dieline.heightMm} mm`,
     flatSizeLabel: `${dieline.envelopeWidthMm}×${dieline.envelopeHeightMm} mm`,
     netAreaM2: dieline.netAreaM2,
@@ -68,6 +73,9 @@ export function boxDielineToDocument(dieline: BoxDieline): DielineDocument {
     meta: [
       { label: '成品尺寸', value: `${dieline.lengthMm} × ${dieline.widthMm} × ${dieline.heightMm} mm` },
       { label: '展开尺寸', value: `${dieline.envelopeWidthMm} × ${dieline.envelopeHeightMm} mm` },
+      ...(dieline.boxType === 'tuck_end'
+        ? [{ label: '开口方式', value: dieline.tuckStyle === 'straight' ? '顺插（同侧）' : '反插（异侧）' }]
+        : []),
       { label: '纸厚', value: `${dieline.thicknessMm} mm` },
       { label: '净面积', value: `${dieline.netAreaM2} m²` },
     ],
