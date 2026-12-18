@@ -68,6 +68,10 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   output: "standalone",
   poweredByHeader: false,
+  experimental: {
+    // 订单文件单文件上限 50MB（含 multipart 开销与批量多文件），放宽 Next.js 16 Middleware 默认 10MB 请求体缓冲上限
+    proxyClientMaxBodySize: "100mb",
+  },
   env: buildVersionEnv(),
   async headers() {
     return [

@@ -34,7 +34,19 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   if (!user) return NextResponse.json({ ok: false, error: 'UNAUTHORIZED' }, { status: 401 })
   try {
     const { id } = await params
-    const form = await req.formData()
+    let form: FormData
+    try {
+      form = await req.formData()
+    } catch {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            '上传请求体过大或连接中断（单文件上限 50MB、单次请求上限 100MB）；若使用 Nginx 反向代理请同时检查 client_max_body_size',
+        },
+        { status: 413 },
+      )
+    }
     const category = form.get('category')
     if (!isOrderFileCategory(category)) {
       return NextResponse.json({ ok: false, error: '文件类别不合法' }, { status: 400 })

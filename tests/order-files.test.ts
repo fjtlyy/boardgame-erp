@@ -184,4 +184,9 @@ describe('迁移与权限静态核查', () => {
     expect(server).toContain('containsLikePattern')
     expect(server).toContain("ESCAPE '\\\\'")
   })
+
+  it('Next.js Middleware 请求体上限已放宽以容纳 50MB 订单文件上传', () => {
+    const nextConfig = readFileSync(join(root, 'next.config.ts'), 'utf8')
+    expect(nextConfig).toContain('proxyClientMaxBodySize')
+  })
 })
