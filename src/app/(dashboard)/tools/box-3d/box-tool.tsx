@@ -44,6 +44,19 @@ import {
 } from '@/lib/dieline/materials'
 import { dielineDocToPdf, dielinePdfPreflight } from '@/lib/dieline/pdf-v2'
 import {
+  DIELINE_PROJECTS_STORAGE_KEY,
+  duplicateDielineProject,
+  exportDielineProjectJson,
+  importDielineProjectJson,
+  MAX_DIELINE_PROJECTS,
+  MAX_PROJECT_COMPONENTS,
+  moveProjectComponent,
+  parseDielineProjects,
+  projectComponentSummary,
+  type DielineProject,
+  type DielineProjectComponent,
+} from '@/lib/dieline/projects'
+import {
   DEFAULT_TEMPLATE_PARAMS,
   defaultParamsByTemplate,
   exportPresetJson,
@@ -702,6 +715,15 @@ export function BoxTool() {
   const [customMaterialCategory, setCustomMaterialCategory] = useState('自定义')
   const [customMaterialGsm, setCustomMaterialGsm] = useState(300)
   const [customMaterialThickness, setCustomMaterialThickness] = useState(0.4)
+  const [projects, setProjects] = useState<DielineProject[]>([])
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null)
+  const [projectName, setProjectName] = useState('')
+  const [projectNotes, setProjectNotes] = useState('')
+  const [componentName, setComponentName] = useState('')
+  const [componentGameName, setComponentGameName] = useState('')
+  const [componentQuantity, setComponentQuantity] = useState(1)
+  const [componentNotes, setComponentNotes] = useState('')
+  const [projectMsg, setProjectMsg] = useState<string | null>(null)
   const [presets, setPresets] = useState<DielineUserPreset[]>([])
   const [presetName, setPresetName] = useState('')
   const [presetMsg, setPresetMsg] = useState<string | null>(null)
@@ -709,16 +731,26 @@ export function BoxTool() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const animationRef = useRef<number | null>(null)
   const presetImportRef = useRef<HTMLInputElement>(null)
+  const projectImportRef = useRef<HTMLInputElement>(null)
   const hydratedRef = useRef(false)
 
   useEffect(() => {
     try {
       const loadedPresets = parseUserPresets(localStorage.getItem(USER_PRESETS_STORAGE_KEY))
+      const loadedProjects = parseDielineProjects(
+        localStorage.getItem(DIELINE_PROJECTS_STORAGE_KEY),
+      )
       const saved =
         parseSavedToolState(localStorage.getItem(TOOL_STATE_STORAGE_KEY)) ??
         parseSavedToolState(localStorage.getItem(LEGACY_TOOL_STATE_STORAGE_KEY))
       startTransition(() => {
         setPresets(loadedPresets)
+        setProjects(loadedProjects)
+        if (loadedProjects[0]) {
+          setActiveProjectId(loadedProjects[0].id)
+          setProjectName(loadedProjects[0].name)
+          setProjectNotes(loadedProjects[0].notes)
+        }
         if (saved) {
           setTemplate(saved.templateId)
           setParamsByTemplate(saved.paramsByTemplate)
@@ -1363,6 +1395,187 @@ export function BoxTool() {
     setMaterialMsg(`已删除自定义材料「${material.name}」`)
   }
 
+  const activeProject = projects.find((project) => project.id === activeProjectId) ?? null
+  const activeProjectSummary = activeProject ? projectComponentSummary(activeProject) : null
+
+  function persistProjects(next: DielineProject[]) {
+    setProjects(next)
+    try {
+      localStorage.setItem(DIELINE_PROJECTS_STORAGE_KEY, JSON.stringify(next))
+    } catch {
+      setProjectMsg('项目已保存在当前会话（浏览器本地存储受限）')
+    }
+  }
+
+  function createProject(initialComponents: DielineProjectComponent[] = []): DielineProject | null {
+    if (projects.length >= MAX_DIELINE_PROJECTS) {
+      setProjectMsg(`项目已达上限 ${MAX_DIELINE_PROJECTS} 个，请先删除旧项目`)
+      return null
+    }
+    const now = new Date().toISOString()
+    const project: DielineProject = {
+      schemaVersion: 1,
+      id: `project-${Date.now()}`,
+      name: projectName.trim() || '未命名桌游项目',
+      notes: projectNotes.trim(),
+      components: initialComponents,
+      createdAt: now,
+      updatedAt: now,
+    }
+    persistProjects([project, ...projects])
+    setActiveProjectId(project.id)
+    setProjectName(project.name)
+    setProjectNotes(project.notes)
+    setProjectMsg(`已创建项目「${project.name}」`)
+    return project
+  }
+
+  function saveProjectDetails() {
+    if (!activeProject) {
+      createProject()
+      return
+    }
+    const updated: DielineProject = {
+      ...activeProject,
+      name: projectName.trim() || activeProject.name,
+      notes: projectNotes.trim(),
+      updatedAt: new Date().toISOString(),
+    }
+    persistProjects(projects.map((project) => (project.id === updated.id ? updated : project)))
+    setProjectName(updated.name)
+    setProjectNotes(updated.notes)
+    setProjectMsg(`已保存项目「${updated.name}」`)
+  }
+
+  function loadProject(project: DielineProject) {
+    setActiveProjectId(project.id)
+    setProjectName(project.name)
+    setProjectNotes(project.notes)
+    setProjectMsg(`已打开项目「${project.name}」，共 ${project.components.length} 个部件`)
+  }
+
+  function deleteProject(project: DielineProject) {
+    if (!window.confirm(`确定删除项目「${project.name}」及其 ${project.components.length} 个部件吗？`)) return
+    const next = projects.filter((item) => item.id !== project.id)
+    persistProjects(next)
+    if (activeProjectId === project.id) {
+      setActiveProjectId(next[0]?.id ?? null)
+      setProjectName(next[0]?.name ?? '')
+      setProjectNotes(next[0]?.notes ?? '')
+    }
+    setProjectMsg(`已删除项目「${project.name}」`)
+  }
+
+  function duplicateProject(project: DielineProject) {
+    if (projects.length >= MAX_DIELINE_PROJECTS) {
+      setProjectMsg(`项目已达上限 ${MAX_DIELINE_PROJECTS} 个，请先删除旧项目`)
+      return
+    }
+    const copy = duplicateDielineProject(
+      project,
+      `project-${Date.now()}`,
+      new Date().toISOString(),
+    )
+    persistProjects([copy, ...projects])
+    loadProject(copy)
+  }
+
+  function currentComponentSnapshot(id: string): DielineProjectComponent {
+    return {
+      id,
+      name: componentName.trim() || currentCatalog.nameZh,
+      gameName: componentGameName.trim(),
+      templateId: template,
+      params: { ...params },
+      materialId: materialByTemplate[template],
+      quantity: Math.max(1, Math.floor(componentQuantity) || 1),
+      notes: componentNotes.trim(),
+      updatedAt: new Date().toISOString(),
+    }
+  }
+
+  function addCurrentComponent() {
+    const component = currentComponentSnapshot(`component-${Date.now()}`)
+    if (!activeProject) {
+      const project = createProject([component])
+      if (project) setProjectMsg(`已创建项目并加入部件「${component.name}」`)
+      return
+    }
+    if (activeProject.components.length >= MAX_PROJECT_COMPONENTS) {
+      setProjectMsg(`单个项目部件已达上限 ${MAX_PROJECT_COMPONENTS} 个`)
+      return
+    }
+    const updated: DielineProject = {
+      ...activeProject,
+      components: [...activeProject.components, component],
+      updatedAt: new Date().toISOString(),
+    }
+    persistProjects(projects.map((project) => (project.id === updated.id ? updated : project)))
+    setProjectMsg(`已把「${component.name}」加入项目「${updated.name}」`)
+  }
+
+  function loadProjectComponent(component: DielineProjectComponent) {
+    setTemplate(component.templateId)
+    setSheetIndex(0)
+    setParamsByTemplate((prev) => ({
+      ...prev,
+      [component.templateId]: { ...component.params },
+    }))
+    if (component.materialId) {
+      setMaterialByTemplate((prev) => ({
+        ...prev,
+        [component.templateId]: component.materialId,
+      }))
+    }
+    setComponentName(component.name)
+    setComponentGameName(component.gameName)
+    setComponentQuantity(component.quantity)
+    setComponentNotes(component.notes)
+    setProjectMsg(`已载入部件「${component.name}」到编辑器`)
+  }
+
+  function updateProjectComponent(component: DielineProjectComponent) {
+    if (!activeProject) return
+    const snapshot = {
+      ...currentComponentSnapshot(component.id),
+      name: componentName.trim() || component.name,
+      gameName: componentGameName.trim(),
+      quantity: Math.max(1, Math.floor(componentQuantity) || 1),
+      notes: componentNotes.trim(),
+    }
+    const updated: DielineProject = {
+      ...activeProject,
+      components: activeProject.components.map((item) =>
+        item.id === component.id ? snapshot : item,
+      ),
+      updatedAt: new Date().toISOString(),
+    }
+    persistProjects(projects.map((project) => (project.id === updated.id ? updated : project)))
+    setProjectMsg(`已用当前编辑器参数更新部件「${snapshot.name}」`)
+  }
+
+  function removeProjectComponent(component: DielineProjectComponent) {
+    if (!activeProject) return
+    if (!window.confirm(`确定从项目中移除部件「${component.name}」吗？`)) return
+    const updated: DielineProject = {
+      ...activeProject,
+      components: activeProject.components.filter((item) => item.id !== component.id),
+      updatedAt: new Date().toISOString(),
+    }
+    persistProjects(projects.map((project) => (project.id === updated.id ? updated : project)))
+    setProjectMsg(`已移除部件「${component.name}」`)
+  }
+
+  function moveComponent(component: DielineProjectComponent, direction: -1 | 1) {
+    if (!activeProject) return
+    const updated: DielineProject = {
+      ...activeProject,
+      components: moveProjectComponent(activeProject.components, component.id, direction),
+      updatedAt: new Date().toISOString(),
+    }
+    persistProjects(projects.map((project) => (project.id === updated.id ? updated : project)))
+  }
+
   function saveUserPreset() {
     if (presets.length >= MAX_USER_PRESETS) {
       setPresetMsg(`预设已达上限 ${MAX_USER_PRESETS} 个，请先删除旧预设`)
@@ -1594,6 +1807,216 @@ export function BoxTool() {
               <BookmarkPlus className="size-3.5" /> 保存自定义材料
             </Button>
             {materialMsg ? <p className="text-xs text-muted-foreground">{materialMsg}</p> : null}
+          </CardContent>
+        </Card>
+
+
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="flex items-center justify-between text-base">
+              <span>项目级保存</span>
+              <span className="text-xs font-normal text-muted-foreground">
+                {projects.length} 个项目 · 浏览器本地保存
+              </span>
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="grid gap-2 sm:grid-cols-[1fr_auto_auto]">
+              <Input
+                value={projectName}
+                onChange={(event) => setProjectName(event.target.value)}
+                placeholder="项目名称（如：游戏 A 全套部件）"
+              />
+              <Button type="button" size="sm" onClick={saveProjectDetails}>
+                {activeProject ? '保存项目' : '新建项目'}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setActiveProjectId(null)
+                  setProjectName('')
+                  setProjectNotes('')
+                  setProjectMsg('已切换到新项目草稿')
+                }}
+              >
+                新草稿
+              </Button>
+            </div>
+            <Input
+              value={projectNotes}
+              onChange={(event) => setProjectNotes(event.target.value)}
+              placeholder="项目备注（客户/版本/工艺说明）"
+            />
+            {projects.length > 0 ? (
+              <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
+                {projects.map((project) => (
+                  <Button
+                    key={project.id}
+                    type="button"
+                    size="sm"
+                    variant={project.id === activeProjectId ? 'default' : 'outline'}
+                    onClick={() => loadProject(project)}
+                  >
+                    {project.name}（{project.components.length}）
+                  </Button>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs leading-5 text-muted-foreground">
+                一个项目可保存盒、卡牌、棋板、说明书等多个部件；每个部件独立保存模板、参数、材料和数量。
+              </p>
+            )}
+            {activeProject && activeProjectSummary ? (
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <span>
+                  当前项目：{activeProjectSummary.componentCount} 个部件 · 总数量{' '}
+                  {activeProjectSummary.totalQuantity} · {activeProjectSummary.templateCount} 种模板 ·{' '}
+                  {activeProjectSummary.gameCount} 个游戏
+                </span>
+                <Button type="button" size="sm" variant="outline" onClick={() => duplicateProject(activeProject)}>
+                  复制项目
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    downloadBlob(
+                      new Blob([exportDielineProjectJson(activeProject)], {
+                        type: 'application/json',
+                      }),
+                      `${activeProject.id}.json`,
+                    )
+                  }
+                >
+                  <Download className="size-3.5" /> 导出 JSON
+                </Button>
+                <Button type="button" size="sm" variant="outline" onClick={() => deleteProject(activeProject)}>
+                  <Trash2 className="size-3.5" /> 删除项目
+                </Button>
+              </div>
+            ) : null}
+            <input
+              ref={projectImportRef}
+              type="file"
+              accept="application/json,.json"
+              className="hidden"
+              onChange={async (event) => {
+                const file = event.target.files?.[0]
+                event.target.value = ''
+                if (!file) return
+                const result = importDielineProjectJson(await file.text())
+                if (!result.ok) {
+                  setProjectMsg(result.error)
+                  return
+                }
+                if (projects.length >= MAX_DIELINE_PROJECTS) {
+                  setProjectMsg(`项目已达上限 ${MAX_DIELINE_PROJECTS} 个，请先删除旧项目`)
+                  return
+                }
+                const imported = projects.some((project) => project.id === result.project.id)
+                  ? { ...result.project, id: `project-${Date.now()}` }
+                  : result.project
+                persistProjects([imported, ...projects])
+                loadProject(imported)
+              }}
+            />
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => projectImportRef.current?.click()}
+            >
+              <Upload className="size-3.5" /> 导入项目 JSON
+            </Button>
+
+            <div className="border-t pt-3">
+              <p className="mb-2 text-xs font-medium text-muted-foreground">
+                把当前模板作为部件加入项目
+              </p>
+              <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+                <Input
+                  value={componentName}
+                  onChange={(event) => setComponentName(event.target.value)}
+                  placeholder={`部件名（默认 ${currentCatalog.nameZh}）`}
+                />
+                <Input
+                  value={componentGameName}
+                  onChange={(event) => setComponentGameName(event.target.value)}
+                  placeholder="游戏名（区分 A/B）"
+                />
+                <NumberField
+                  label="数量"
+                  value={componentQuantity}
+                  onChange={setComponentQuantity}
+                  min={1}
+                  max={100000}
+                />
+                <Input
+                  value={componentNotes}
+                  onChange={(event) => setComponentNotes(event.target.value)}
+                  placeholder="部件备注"
+                />
+              </div>
+              <Button type="button" size="sm" className="mt-2" onClick={addCurrentComponent}>
+                <BookmarkPlus className="size-3.5" /> 加入当前部件
+              </Button>
+            </div>
+
+            {activeProject && activeProject.components.length > 0 ? (
+              <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
+                {activeProject.components.map((component, index) => {
+                  const catalog = DIELINE_CATALOG.find((item) => item.id === component.templateId)
+                  const material = allMaterials.find((item) => item.id === component.materialId)
+                  return (
+                    <div key={component.id} className="rounded-lg border p-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-medium">
+                            {index + 1}. {component.name}
+                            {component.gameName ? ` · ${component.gameName}` : ''}
+                          </p>
+                          <p className="truncate text-[11px] text-muted-foreground">
+                            {catalog?.nameZh ?? component.templateId} · 数量 {component.quantity}
+                            {material ? ` · ${material.name}` : ''}
+                            {component.notes ? ` · ${component.notes}` : ''}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          <Button type="button" size="sm" variant="outline" onClick={() => loadProjectComponent(component)}>
+                            载入
+                          </Button>
+                          <Button type="button" size="sm" variant="outline" onClick={() => updateProjectComponent(component)}>
+                            用当前参数更新
+                          </Button>
+                          <Button type="button" size="sm" variant="outline" disabled={index === 0} onClick={() => moveComponent(component, -1)}>
+                            上移
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={index === activeProject.components.length - 1}
+                            onClick={() => moveComponent(component, 1)}
+                          >
+                            下移
+                          </Button>
+                          <Button type="button" size="sm" variant="outline" onClick={() => removeProjectComponent(component)}>
+                            移除
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            ) : null}
+            {projectMsg ? <p className="text-xs text-muted-foreground">{projectMsg}</p> : null}
+            <p className="text-[11px] leading-5 text-muted-foreground">
+              当前为浏览器本地项目保存，尚未写入 ERP 数据库，也未自动关联订单/游戏部件文件；可用 JSON 导出备份或迁移。
+            </p>
           </CardContent>
         </Card>
 
