@@ -181,7 +181,7 @@ export function GlobalAssistant({ isAdmin }: { isAdmin: boolean }) {
                   <li key={g.module}>
                     <span className="font-medium text-foreground">{g.module}</span>：已接通{' '}
                     {g.connected.map((a) => a.label).join('、') || '无'}
-                    {g.pending.length ? `；待接通 ${g.pending.map((a) => a.label).join('、')}` : ''}
+                    {g.pending.length ? `；不经 AI 执行 ${g.pending.map((a) => `${a.label}（${a.pendingReason ?? '需在页面操作'}）`).join('、')}` : ''}
                   </li>
                 ))}
               </ul>

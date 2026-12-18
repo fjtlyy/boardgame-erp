@@ -110,6 +110,295 @@ const SaveDielinePayloadSchema = z.object({
   originalText: z.string().min(1).max(2000),
 })
 
+
+const SubContractItemPayloadSchema = z.object({
+  componentId: z.string().min(1).max(120),
+  label: z.string().min(1).max(200),
+  allocatedQuantity: z.number().int().positive(),
+  unitPriceIncTax: z.number().nonnegative().nullable(),
+  notes: z.string().max(500).nullable(),
+})
+
+const SubContractPayloadSchema = z.object({
+  orderId: z.string().uuid(),
+  orderCode: z.string().min(1).max(64),
+  subContractId: z.string().uuid().nullable(),
+  subContractCode: z.string().max(64).nullable(),
+  supplierId: z.string().uuid(),
+  supplierName: z.string().min(1).max(200),
+  amount: z.number().nonnegative().nullable(),
+  currency: z.string().trim().length(3),
+  expectedDelivery: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+  notes: z.string().max(2000).nullable(),
+  items: z.array(SubContractItemPayloadSchema).min(1).max(50),
+  originalText: z.string().min(1).max(2000),
+  expectedBefore: z.object({
+    supplierId: z.string().uuid(),
+    status: z.string().max(60),
+    expectedDelivery: z.string().nullable(),
+    items: z.array(z.object({
+      componentId: z.string().max(120),
+      allocatedQuantity: z.number().int().positive(),
+    })).max(50),
+  }).nullable(),
+})
+
+const ShipmentUpdatePayloadSchema = z.object({
+  orderId: z.string().uuid(),
+  orderCode: z.string().min(1).max(64),
+  shipmentId: z.string().uuid(),
+  shipmentCode: z.string().min(1).max(80),
+  batchNo: z.number().int().positive(),
+  changes: z.object({
+    shipDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    carrier: z.string().trim().max(100).nullable().optional(),
+    trackingNo: z.string().trim().max(100).nullable().optional(),
+    notes: z.string().trim().max(2000).nullable().optional(),
+    items: z.array(ShipmentItemPayloadSchema).min(1).max(50).optional(),
+  }),
+  originalText: z.string().min(1).max(2000),
+  expectedBefore: z.object({
+    shipDate: z.string().nullable(),
+    carrier: z.string().max(100).nullable(),
+    trackingNo: z.string().max(100).nullable(),
+    status: z.string().max(60),
+    items: z.array(z.object({
+      componentId: z.string().max(120),
+      quantity: z.number().int().positive(),
+    })).max(50),
+  }),
+})
+
+const DeleteShipmentPayloadSchema = z.object({
+  orderId: z.string().uuid(),
+  orderCode: z.string().min(1).max(64),
+  shipmentId: z.string().uuid(),
+  shipmentCode: z.string().min(1).max(80),
+  batchNo: z.number().int().positive(),
+  originalText: z.string().min(1).max(2000),
+  expectedBefore: z.object({
+    status: z.string().max(60),
+    itemCount: z.number().int().nonnegative(),
+    totalQuantity: z.number().int().nonnegative(),
+  }),
+})
+
+const InvoicePayloadSchema = z.object({
+  invoiceId: z.string().uuid(),
+  invoiceNumber: z.string().min(1).max(80),
+  sellerName: z.string().min(1).max(200),
+  originalText: z.string().min(1).max(2000),
+  expectedBefore: z.object({
+    status: z.string().max(60),
+    supplierId: z.string().uuid().nullable(),
+    orderId: z.string().uuid().nullable(),
+    expenseCategory: z.string().max(60).nullable(),
+    totalCents: z.number().int(),
+  }),
+  changes: z.object({
+    expenseCategory: z.string().trim().max(60).nullable().optional(),
+    supplierId: z.string().uuid().nullable().optional(),
+    supplierName: z.string().max(200).nullable().optional(),
+    orderId: z.string().uuid().nullable().optional(),
+    orderCode: z.string().max(64).nullable().optional(),
+  }).optional(),
+})
+
+const CopyOrderPayloadSchema = z.object({
+  sourceOrderId: z.string().uuid(),
+  sourceOrderCode: z.string().min(1).max(64),
+  sourceTitle: z.string().min(1).max(200),
+  customerName: z.string().min(1).max(200),
+  originalText: z.string().min(1).max(2000),
+})
+
+const TaxRebatePayloadSchema = z.object({
+  recordId: z.string().uuid(),
+  orderId: z.string().uuid().nullable(),
+  orderCode: z.string().max(64).nullable(),
+  status: z.enum(['declared', 'reviewed', 'received']),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  receivedAmountCents: z.number().int().nullable(),
+  originalText: z.string().min(1).max(2000),
+  expectedBefore: z.object({
+    status: z.string().max(60),
+    receivedAmountCents: z.number().int().nullable(),
+  }),
+})
+
+const ConvertQuotePayloadSchema = z.object({
+  quoteId: z.string().uuid(),
+  quoteCode: z.string().min(1).max(64),
+  gameName: z.string().min(1).max(200),
+  originalText: z.string().min(1).max(2000),
+  expectedBefore: z.object({
+    status: z.string().max(60),
+    convertedOrderId: z.string().uuid().nullable(),
+  }),
+})
+
+
+// ─── 第三批：客户供应商 / 字典 / 文件单证 / 订纸确认卡 ───────────────────────
+
+const PartyFieldsSchema = z.object({
+  code: z.string().trim().min(1).max(64).optional(),
+  name: z.string().trim().min(1).max(200).optional(),
+  contactPerson: z.string().trim().max(100).optional(),
+  phone: z.string().trim().max(50).optional(),
+  email: z.string().trim().email().max(200).optional(),
+  country: z.string().trim().max(100).optional(),
+  address: z.string().trim().max(500).optional(),
+  notes: z.string().trim().max(2000).optional(),
+  taxRegistrationNo: z.string().trim().max(100).optional(),
+  category: z
+    .enum(['printing', 'plastic', 'wood', 'metal', 'paper', 'assembly', 'logistics', 'other'])
+    .optional(),
+  rating: z.number().int().min(1).max(5).optional(),
+  /** 账期天数（付款条款）：管理员维护，含此字段的确认卡 adminOnly=true */
+  termsDays: z.number().int().min(0).max(365).optional(),
+})
+
+const PartyPayloadSchema = z.object({
+  partyKind: z.enum(['customer', 'supplier']),
+  /** 新建为 null */
+  partyId: z.string().uuid().nullable(),
+  partyName: z.string().min(1).max(200),
+  fields: PartyFieldsSchema,
+  originalText: z.string().min(1).max(2000),
+  /** 修改时旧值快照（执行复核防覆盖）；新建为 null */
+  expectedBefore: z
+    .object({
+      name: z.string().max(200),
+      code: z.string().max(64),
+      contactPerson: z.string().max(100).nullable(),
+      phone: z.string().max(50).nullable(),
+      email: z.string().max(200).nullable(),
+      taxRegistrationNo: z.string().max(100).nullable(),
+      active: z.boolean(),
+    })
+    .nullable(),
+})
+
+const ArchivePartyPayloadSchema = z.object({
+  partyKind: z.enum(['customer', 'supplier']),
+  partyId: z.string().uuid(),
+  partyName: z.string().min(1).max(200),
+  /** 目标状态：false=归档，true=恢复 */
+  active: z.boolean(),
+  /** 归档前检查警告（未完订单/未结款等），确认卡重点展示 */
+  warnings: z.array(z.string().max(300)).max(10),
+  originalText: z.string().min(1).max(2000),
+  expectedBefore: z.object({ active: z.boolean() }),
+})
+
+const DictionaryPayloadSchema = z.object({
+  mode: z.enum(['create', 'rename', 'disable', 'restore']),
+  groupKey: z.string().min(1).max(80),
+  groupLabel: z.string().min(1).max(80),
+  value: z.string().trim().min(1).max(200),
+  newValue: z.string().trim().min(1).max(200).nullable(),
+  originalText: z.string().min(1).max(2000),
+  expectedBefore: z.object({
+    exists: z.boolean(),
+    active: z.boolean(),
+    usageCount: z.number().int().nonnegative(),
+  }),
+})
+
+const OrderFileUpdatePayloadSchema = z.object({
+  mode: z.enum(['rename', 'recategorize', 'assign']),
+  orderId: z.string().uuid(),
+  orderCode: z.string().min(1).max(64),
+  fileId: z.string().uuid(),
+  fileName: z.string().min(1).max(300),
+  newFileName: z.string().trim().min(1).max(300).nullable(),
+  category: z
+    .enum(['die', 'artwork', 'sample_photo', 'customer_confirm', 'contract', 'other'])
+    .nullable(),
+  /** assign 目标部件；null = 移回未归属/整单 */
+  componentId: z.string().min(1).max(200).nullable(),
+  componentLabel: z.string().max(300).nullable(),
+  originalText: z.string().min(1).max(2000),
+  expectedBefore: z.object({
+    fileName: z.string().max(300),
+    category: z.string().max(40),
+    componentId: z.string().max(200).nullable(),
+    version: z.number().int().positive(),
+    isCurrent: z.boolean(),
+  }),
+})
+
+const OrderFileDeletePayloadSchema = z.object({
+  mode: z.enum(['delete', 'restore', 'rollback']),
+  orderId: z.string().uuid(),
+  orderCode: z.string().min(1).max(64),
+  fileId: z.string().uuid(),
+  fileName: z.string().min(1).max(300),
+  version: z.number().int().positive(),
+  originalText: z.string().min(1).max(2000),
+  expectedBefore: z.object({
+    deleted: z.boolean(),
+    isCurrent: z.boolean(),
+    version: z.number().int().positive(),
+  }),
+})
+
+const GenerateCustomsPayloadSchema = z.object({
+  orderId: z.string().uuid(),
+  orderCode: z.string().min(1).max(64),
+  shipmentId: z.string().uuid(),
+  shipmentCode: z.string().min(1).max(80),
+  batchNo: z.number().int().positive(),
+  /** true=按当前发货明细重新生成并覆盖已有草稿（人工修正会丢失，确认卡警告） */
+  regenerate: z.boolean(),
+  originalText: z.string().min(1).max(2000),
+  expectedBefore: z.object({ exists: z.boolean() }),
+})
+
+const PaperOrderFieldsSchema = z.object({
+  plateName: z.string().trim().min(1).max(254),
+  paperName: z.string().trim().min(1).max(254),
+  paperWeightGsm: z.number().int().positive().max(5000).nullable(),
+  customerId: z.string().uuid(),
+  customerName: z.string().min(1).max(200),
+  deliveryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+  paperTotal: z.number().int().nonnegative().nullable(),
+  printQuantity: z.string().trim().max(254).nullable(),
+  sheetSize: z.string().trim().max(254).nullable(),
+  surfaceTreatment: z.string().trim().max(254).nullable(),
+  colorCount: z.number().int().nonnegative().max(20).nullable(),
+  frontPlates: z.number().int().nonnegative().nullable(),
+  backPlates: z.number().int().nonnegative().nullable(),
+})
+
+const CreatePaperOrderPayloadSchema = PaperOrderFieldsSchema.extend({
+  originalText: z.string().min(1).max(2000),
+})
+
+const UpdatePaperOrderPayloadSchema = z.object({
+  paperOrderId: z.string().uuid(),
+  code: z.string().min(1).max(64),
+  changes: z.object({
+    plateName: z.string().trim().min(1).max(254).optional(),
+    paperName: z.string().trim().min(1).max(254).optional(),
+    paperWeightGsm: z.number().int().positive().max(5000).nullable().optional(),
+    deliveryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    paperTotal: z.number().int().nonnegative().nullable().optional(),
+    printQuantity: z.string().trim().max(254).nullable().optional(),
+    sheetSize: z.string().trim().max(254).nullable().optional(),
+    surfaceTreatment: z.string().trim().max(254).nullable().optional(),
+    colorCount: z.number().int().nonnegative().max(20).nullable().optional(),
+  }),
+  originalText: z.string().min(1).max(2000),
+  expectedBefore: z.object({
+    plateName: z.string().max(254).nullable(),
+    paperName: z.string().max(254).nullable(),
+    paperWeightGsm: z.number().int().nullable(),
+    deliveryDate: z.string().nullable(),
+    paperTotal: z.number().int().nullable(),
+  }),
+})
+
 const DiffItemSchema = z.object({
   label: z.string().max(80),
   before: z.string().max(200).nullable().optional(),
@@ -161,6 +450,168 @@ export const AiActionProposalSchema = z.discriminatedUnion('type', [
     adminOnly: z.literal(false),
     missing: z.array(z.string().max(200)).max(10),
     payload: SaveDielinePayloadSchema.nullable(),
+  }),
+  z.object({
+    type: z.literal('create_subcontract'),
+    title: z.string().min(1).max(100),
+    summary: z.string().min(1).max(500),
+    diff: z.array(DiffItemSchema).max(12),
+    adminOnly: z.literal(false),
+    missing: z.array(z.string().max(200)).max(10),
+    payload: SubContractPayloadSchema.nullable(),
+  }),
+  z.object({
+    type: z.literal('update_subcontract'),
+    title: z.string().min(1).max(100),
+    summary: z.string().min(1).max(500),
+    diff: z.array(DiffItemSchema).max(12),
+    adminOnly: z.literal(false),
+    missing: z.array(z.string().max(200)).max(10),
+    payload: SubContractPayloadSchema.nullable(),
+  }),
+  z.object({
+    type: z.literal('update_shipment'),
+    title: z.string().min(1).max(100),
+    summary: z.string().min(1).max(500),
+    diff: z.array(DiffItemSchema).max(12),
+    adminOnly: z.literal(false),
+    missing: z.array(z.string().max(200)).max(10),
+    payload: ShipmentUpdatePayloadSchema.nullable(),
+  }),
+  z.object({
+    type: z.literal('delete_shipment'),
+    title: z.string().min(1).max(100),
+    summary: z.string().min(1).max(500),
+    diff: z.array(DiffItemSchema).max(12),
+    adminOnly: z.literal(true),
+    missing: z.array(z.string().max(200)).max(10),
+    payload: DeleteShipmentPayloadSchema.nullable(),
+  }),
+  z.object({
+    type: z.literal('confirm_invoice'),
+    title: z.string().min(1).max(100),
+    summary: z.string().min(1).max(500),
+    diff: z.array(DiffItemSchema).max(12),
+    adminOnly: z.literal(true),
+    missing: z.array(z.string().max(200)).max(10),
+    payload: InvoicePayloadSchema.nullable(),
+  }),
+  z.object({
+    type: z.literal('update_invoice'),
+    title: z.string().min(1).max(100),
+    summary: z.string().min(1).max(500),
+    diff: z.array(DiffItemSchema).max(12),
+    adminOnly: z.literal(true),
+    missing: z.array(z.string().max(200)).max(10),
+    payload: InvoicePayloadSchema.nullable(),
+  }),
+  z.object({
+    type: z.literal('copy_order'),
+    title: z.string().min(1).max(100),
+    summary: z.string().min(1).max(500),
+    diff: z.array(DiffItemSchema).max(12),
+    adminOnly: z.literal(false),
+    missing: z.array(z.string().max(200)).max(10),
+    payload: CopyOrderPayloadSchema.nullable(),
+  }),
+  z.object({
+    type: z.literal('update_tax_rebate'),
+    title: z.string().min(1).max(100),
+    summary: z.string().min(1).max(500),
+    diff: z.array(DiffItemSchema).max(12),
+    adminOnly: z.literal(true),
+    missing: z.array(z.string().max(200)).max(10),
+    payload: TaxRebatePayloadSchema.nullable(),
+  }),
+  z.object({
+    type: z.literal('convert_quote'),
+    title: z.string().min(1).max(100),
+    summary: z.string().min(1).max(500),
+    diff: z.array(DiffItemSchema).max(12),
+    adminOnly: z.literal(true),
+    missing: z.array(z.string().max(200)).max(10),
+    payload: ConvertQuotePayloadSchema.nullable(),
+  }),
+  z.object({
+    type: z.literal('create_party'),
+    title: z.string().min(1).max(100),
+    summary: z.string().min(1).max(500),
+    diff: z.array(DiffItemSchema).max(12),
+    adminOnly: z.boolean(),
+    missing: z.array(z.string().max(200)).max(10),
+    payload: PartyPayloadSchema.nullable(),
+  }),
+  z.object({
+    type: z.literal('update_party'),
+    title: z.string().min(1).max(100),
+    summary: z.string().min(1).max(500),
+    diff: z.array(DiffItemSchema).max(12),
+    adminOnly: z.boolean(),
+    missing: z.array(z.string().max(200)).max(10),
+    payload: PartyPayloadSchema.nullable(),
+  }),
+  z.object({
+    type: z.literal('archive_party'),
+    title: z.string().min(1).max(100),
+    summary: z.string().min(1).max(500),
+    diff: z.array(DiffItemSchema).max(12),
+    adminOnly: z.literal(true),
+    missing: z.array(z.string().max(200)).max(10),
+    payload: ArchivePartyPayloadSchema.nullable(),
+  }),
+  z.object({
+    type: z.literal('update_dictionary'),
+    title: z.string().min(1).max(100),
+    summary: z.string().min(1).max(500),
+    diff: z.array(DiffItemSchema).max(12),
+    adminOnly: z.literal(true),
+    missing: z.array(z.string().max(200)).max(10),
+    payload: DictionaryPayloadSchema.nullable(),
+  }),
+  z.object({
+    type: z.literal('update_order_file'),
+    title: z.string().min(1).max(100),
+    summary: z.string().min(1).max(500),
+    diff: z.array(DiffItemSchema).max(12),
+    adminOnly: z.literal(false),
+    missing: z.array(z.string().max(200)).max(10),
+    payload: OrderFileUpdatePayloadSchema.nullable(),
+  }),
+  z.object({
+    type: z.literal('delete_order_file'),
+    title: z.string().min(1).max(100),
+    summary: z.string().min(1).max(500),
+    diff: z.array(DiffItemSchema).max(12),
+    adminOnly: z.literal(true),
+    missing: z.array(z.string().max(200)).max(10),
+    payload: OrderFileDeletePayloadSchema.nullable(),
+  }),
+  z.object({
+    type: z.literal('generate_customs'),
+    title: z.string().min(1).max(100),
+    summary: z.string().min(1).max(500),
+    diff: z.array(DiffItemSchema).max(12),
+    adminOnly: z.literal(true),
+    missing: z.array(z.string().max(200)).max(10),
+    payload: GenerateCustomsPayloadSchema.nullable(),
+  }),
+  z.object({
+    type: z.literal('create_paper_order'),
+    title: z.string().min(1).max(100),
+    summary: z.string().min(1).max(500),
+    diff: z.array(DiffItemSchema).max(12),
+    adminOnly: z.literal(false),
+    missing: z.array(z.string().max(200)).max(10),
+    payload: CreatePaperOrderPayloadSchema.nullable(),
+  }),
+  z.object({
+    type: z.literal('update_paper_order'),
+    title: z.string().min(1).max(100),
+    summary: z.string().min(1).max(500),
+    diff: z.array(DiffItemSchema).max(12),
+    adminOnly: z.literal(false),
+    missing: z.array(z.string().max(200)).max(10),
+    payload: UpdatePaperOrderPayloadSchema.nullable(),
   }),
 ])
 

@@ -158,3 +158,193 @@ export async function getUnshippedAllocations(orderId: string): Promise<
     unshippedQuantity: row.unshipped_quantity,
   }))
 }
+
+// ─── 发货批次修改 / 删除（AI 全覆盖第二批；页面暂无入口，服务端规则与新建一致） ──
+
+const UpdateShipmentSchema = z.object({
+  shipmentId: z.string().uuid(),
+  orderId: z.string().uuid(),
+  carrier: z.string().trim().max(100).nullable().optional(),
+  trackingNo: z.string().trim().max(100).nullable().optional(),
+  shipDate: optionalDateString,
+  estimatedArrival: optionalDateString,
+  notes: z.string().trim().max(2000).nullable().optional(),
+  items: z.array(ShipmentItemSchema).min(1).optional(),
+})
+
+export type UpdateShipmentInput = z.input<typeof UpdateShipmentSchema>
+export type UpdateShipmentResult =
+  | { ok: true }
+  | { ok: false; errors: Array<{ path: string[]; message: string }> }
+
+type TxClient = {
+  query: <T = Record<string, unknown>>(
+    sql: string,
+    params?: unknown[],
+  ) => Promise<{ rows: T[]; rowCount?: number | null }>
+}
+
+/** 已关联出口单证/供应商发票/退税记录的批次：数量与删除被单证口径锁定 */
+async function shipmentLinkLocks(
+  client: TxClient,
+  shipmentId: string,
+): Promise<string[]> {
+  const locks: string[] = []
+  const checks: Array<[string, string]> = [
+    ['erp.customs_declarations', '报关/出口单证'],
+    ['erp.invoices', '销项发票'],
+    ['erp.incoming_invoices', '进项发票'],
+    ['erp.tax_rebate_records', '退税记录'],
+  ]
+  for (const [table, label] of checks) {
+    try {
+      const r = await client.query<{ cnt: number }>(
+        `SELECT COUNT(*)::int AS cnt FROM ${table} WHERE shipment_id = $1`,
+        [shipmentId],
+      )
+      if ((r.rows[0]?.cnt ?? 0) > 0) locks.push(label)
+    } catch (e) {
+      if ((e as { code?: string })?.code !== '42P01') throw e
+    }
+  }
+  return locks
+}
+
+async function recalcOrderShipmentStatus(client: TxClient, orderId: string): Promise<void> {
+  const r = await client.query<{ status: string; shipped: number; total: number; batches: number }>(
+    `SELECT o.status::text AS status,
+            COALESCE((SELECT SUM(si.quantity) FROM erp.shipment_items si WHERE si.order_id = o.id), 0)::int AS shipped,
+            o.total_quantity AS total,
+            (SELECT COUNT(*) FROM erp.shipments s WHERE s.order_id = o.id)::int AS batches
+     FROM erp.orders o WHERE o.id = $1`,
+    [orderId],
+  )
+  const row = r.rows[0]
+  if (!row) return
+  if (!['partially_shipped', 'fully_shipped_awaiting_payment', 'stocked_awaiting_shipment'].includes(row.status)) {
+    return
+  }
+  const next =
+    row.batches === 0 || row.shipped === 0
+      ? 'stocked_awaiting_shipment'
+      : row.shipped >= row.total
+        ? 'fully_shipped_awaiting_payment'
+        : 'partially_shipped'
+  if (next !== row.status) {
+    await client.query(`UPDATE erp.orders SET status = $2::erp.order_status WHERE id = $1`, [
+      orderId,
+      next,
+    ])
+  }
+}
+
+/**
+ * 修改发货批次：物流信息（日期/承运/运单/备注）随时可改；
+ * 明细数量仅在未关联出口单证/供应商发票/退税记录时可改，
+ * 改后触发器复核累计不超 BOM，订单发货状态按总量重算。
+ */
+export async function updateShipment(input: UpdateShipmentInput): Promise<UpdateShipmentResult> {
+  await requireUser()
+  const parsed = UpdateShipmentSchema.safeParse(input)
+  if (!parsed.success) {
+    return {
+      ok: false,
+      errors: parsed.error.issues.map((i) => ({ path: i.path.map(String), message: i.message })),
+    }
+  }
+  const data = parsed.data
+  if (data.items) {
+    const seen = new Set<string>()
+    for (const it of data.items) {
+      if (seen.has(it.componentId)) {
+        return { ok: false, errors: [{ path: ['items'], message: `配件重复装箱: ${it.componentId}` }] }
+      }
+      seen.add(it.componentId)
+    }
+  }
+  try {
+    await withTransaction(async (client) => {
+      const peek = await client.query<{ order_id: string; status: string }>(
+        `SELECT order_id, status::text AS status FROM erp.shipments WHERE id = $1`,
+        [data.shipmentId],
+      )
+      if (!peek.rows.length) throw new Error('发货批次不存在')
+      if (peek.rows[0].order_id !== data.orderId) throw new Error('订单与发货批次不匹配')
+      if (peek.rows[0].status === 'cancelled') throw new Error('已取消的发货批次不能修改')
+      await client.query(`SELECT id FROM erp.orders WHERE id = $1 FOR UPDATE`, [data.orderId])
+      await client.query(`SELECT id FROM erp.shipments WHERE id = $1 FOR UPDATE`, [data.shipmentId])
+
+      if (data.items) {
+        const locks = await shipmentLinkLocks(client as TxClient, data.shipmentId)
+        if (locks.length > 0) {
+          throw new Error(
+            `该批次已关联${locks.join('、')}，数量被单证口径锁定不能改；只能改物流信息，或先处理关联单证`,
+          )
+        }
+        await client.query(`DELETE FROM erp.shipment_items WHERE shipment_id = $1`, [data.shipmentId])
+        for (const it of data.items) {
+          await client.query(
+            `INSERT INTO erp.shipment_items (shipment_id, order_id, component_id, quantity, notes)
+             VALUES ($1, $2, $3, $4, $5)`,
+            [data.shipmentId, data.orderId, it.componentId, it.quantity, it.notes ?? null],
+          )
+        }
+      }
+      await client.query(
+        `UPDATE erp.shipments SET
+           carrier = COALESCE($2, carrier),
+           tracking_no = COALESCE($3, tracking_no),
+           ship_date = COALESCE($4, ship_date),
+           estimated_arrival = COALESCE($5, estimated_arrival),
+           notes = COALESCE($6, notes)
+         WHERE id = $1`,
+        [
+          data.shipmentId,
+          data.carrier ?? null,
+          data.trackingNo ?? null,
+          data.shipDate ?? null,
+          data.estimatedArrival ?? null,
+          data.notes ?? null,
+        ],
+      )
+      if (data.items) await recalcOrderShipmentStatus(client as TxClient, data.orderId)
+    })
+    return { ok: true }
+  } catch (e) {
+    return { ok: false, errors: [redactActionError('updateShipment', e)] }
+  }
+}
+
+/**
+ * 删除发货批次（管理员）：已关联出口单证/供应商发票/退税记录的拒绝，
+ * 避免单证口径悬空；删除后订单发货状态按剩余批次重算。
+ */
+export async function deleteShipment(input: {
+  shipmentId: string
+  orderId: string
+}): Promise<UpdateShipmentResult> {
+  const { requireAdmin } = await import('./auth')
+  await requireAdmin()
+  try {
+    await withTransaction(async (client) => {
+      const peek = await client.query<{ order_id: string }>(
+        `SELECT order_id FROM erp.shipments WHERE id = $1`,
+        [input.shipmentId],
+      )
+      if (!peek.rows.length) throw new Error('发货批次不存在')
+      if (peek.rows[0].order_id !== input.orderId) throw new Error('订单与发货批次不匹配')
+      await client.query(`SELECT id FROM erp.orders WHERE id = $1 FOR UPDATE`, [input.orderId])
+      await client.query(`SELECT id FROM erp.shipments WHERE id = $1 FOR UPDATE`, [input.shipmentId])
+      const locks = await shipmentLinkLocks(client as TxClient, input.shipmentId)
+      if (locks.length > 0) {
+        throw new Error(`该批次已关联${locks.join('、')}，不能直接删除；请先处理关联单证/发票`)
+      }
+      await client.query(`DELETE FROM erp.shipment_items WHERE shipment_id = $1`, [input.shipmentId])
+      await client.query(`DELETE FROM erp.shipments WHERE id = $1`, [input.shipmentId])
+      await recalcOrderShipmentStatus(client as TxClient, input.orderId)
+    })
+    return { ok: true }
+  } catch (e) {
+    return { ok: false, errors: [redactActionError('deleteShipment', e)] }
+  }
+}

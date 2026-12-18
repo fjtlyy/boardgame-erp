@@ -39,13 +39,13 @@ describe('页面上下文解析', () => {
 })
 
 describe('动作注册表与权限分级', () => {
-  it('覆盖清单已接通/待接通诚实标注', () => {
+  it('覆盖清单已接通/不经 AI 执行诚实标注', () => {
     const groups = aiCoverage()
     const order = groups.find((g) => g.module === '订单')!
     expect(order.connected.map((a) => a.id)).toContain('order.update')
-    expect(order.pending.map((a) => a.id)).toContain('order.copy')
+    expect(order.connected.map((a) => a.id)).toContain('order.copy')
     const invoice = groups.find((g) => g.module === '发票')!
-    expect(invoice.pending.map((a) => a.id)).toContain('invoice.confirm')
+    expect(invoice.connected.map((a) => a.id)).toContain('invoice.confirm')
     expect(AI_ACTION_REGISTRY.every((a) => a.examples.length > 0)).toBe(true)
   })
 
@@ -54,10 +54,15 @@ describe('动作注册表与权限分级', () => {
     expect(aiActionPermissionDenial(payment, false)).toContain('仅管理员')
     expect(aiActionPermissionDenial(payment, true)).toBeNull()
     for (const a of AI_ACTION_REGISTRY) {
+      if (!a.connected) {
+        // 不经 AI 执行的动作必须写明原因
+        expect(a.pendingReason).toBeTruthy()
+        continue
+      }
       if (a.kind === 'update' || a.kind === 'create' || a.kind === 'delete') {
         expect(a.confirmTier).not.toBe('direct')
       }
-      if (a.permission === 'admin' && a.kind !== 'query') {
+      if (a.permission === 'admin' && a.kind !== 'query' && a.kind !== 'export') {
         expect(a.confirmTier).toBe('admin_confirm')
       }
     }

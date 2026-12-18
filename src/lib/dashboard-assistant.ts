@@ -35,6 +35,19 @@ export type AssistantIntent =
   | 'record_payment'
   | 'update_order'
   | 'generate_dieline'
+  | 'subcontract'
+  | 'shipment_batch'
+  | 'invoice_action'
+  | 'copy_order'
+  | 'tax_rebate_update'
+  | 'quote_convert'
+  | 'party'
+  | 'dictionary'
+  | 'order_file'
+  | 'customs'
+  | 'paper_order_action'
+  | 'report_export'
+  | 'misc_query'
   | 'coverage'
   | 'navigate'
   | 'unknown'
@@ -135,6 +148,10 @@ const NAV_TARGETS: Array<{ keywords: string[]; href: string; label: string }> = 
   { keywords: ['订纸'], href: '/paper-orders', label: '订纸工单' },
   { keywords: ['装箱', '装托'], href: '/tools/pack', label: '装箱装托' },
   { keywords: ['成本计算'], href: '/tools/card-cost', label: '成本计算器' },
+  { keywords: ['刀线工具', '刀线'], href: '/tools/box-3d', label: '刀线工具' },
+  { keywords: ['对账单'], href: '/finance/statement', label: '对账单' },
+  { keywords: ['订纸规则', '前缀规则'], href: '/paper-orders/rules', label: '订纸客户前缀规则' },
+  { keywords: ['控制台', '首页'], href: '/', label: '控制台' },
   { keywords: ['新建订单'], href: '/orders/new', label: '新建订单' },
   { keywords: ['订单列表', '全部订单', '订单'], href: '/orders', label: '订单' },
 ]

@@ -10,14 +10,52 @@ import { isValidIdempotencyKey } from '@/lib/mobile-chat'
 import { ORDER_STATUS_LABELS } from '@/lib/order-status-workflow'
 import { logServerError } from '@/lib/server-errors'
 
-import { ArApValidationError, savePayment } from './ar-ap'
+import { ArApValidationError, savePayment, updatePaymentTerms } from './ar-ap'
+import {
+  archiveCustomer,
+  createCustomer,
+  getCustomer,
+  restoreCustomer,
+  updateCustomer,
+} from './customers'
+import {
+  archiveSupplier,
+  createSupplier,
+  getSupplier,
+  restoreSupplier,
+  updateSupplier,
+} from './suppliers'
+import { mutateDictionary } from './dictionary'
+import {
+  buildCustomsDraft,
+  getCustomsDeclaration,
+  saveCustomsDeclaration,
+} from './customs-declarations'
+import { createPaperOrder, getPaperOrder, updatePaperOrder } from './paper-orders'
 import { requireAdmin, requireUser } from './auth'
 import { exportDielineProjectPack } from '@/lib/dieline/project-export'
 import type { DielineProject } from '@/lib/dieline/projects'
 
-import { uploadOrderFiles } from './order-files'
-import { advanceOrderStatus, getOrder, updateOrder, updateOrderMeta } from './orders'
-import { createShipment } from './shipments'
+import {
+  assignOrderFiles,
+  listCarryCandidates,
+  listOrderFiles,
+  renameOrRecategorizeOrderFile,
+  restoreOrderFile,
+  rollbackOrderFile,
+  softDeleteOrderFile,
+  uploadOrderFiles,
+} from './order-files'
+import { advanceOrderStatus, createOrder, getOrder, updateOrder, updateOrderMeta } from './orders'
+import { createShipment, deleteShipment, updateShipment } from './shipments'
+import { createSubContract, updateSubContractDraft } from './subcontracts'
+import {
+  confirmIncomingInvoice,
+  getIncomingInvoiceDetail,
+  updateIncomingInvoice,
+} from './incoming-invoices'
+import { loadTaxRebates, updateRebateRecord } from './tax-rebate'
+import { convertQuoteToOrder } from './quote-profit'
 
 export type MobileActionResult =
   | { ok: true; receipt: AiActionReceipt; alreadyExisted: boolean }
@@ -48,7 +86,7 @@ type ClaimOutcome =
  */
 export async function claimAiActionLog(input: {
   idempotencyKey: string
-  actionType: 'create_order' | 'advance_order_status' | 'create_shipment' | 'record_payment' | 'update_order' | 'save_dieline_to_order' | 'update_order' | 'save_dieline_to_order'
+  actionType: 'create_order' | 'advance_order_status' | 'create_shipment' | 'record_payment' | 'update_order' | 'save_dieline_to_order' | 'create_subcontract' | 'update_subcontract' | 'update_shipment' | 'delete_shipment' | 'confirm_invoice' | 'update_invoice' | 'copy_order' | 'update_tax_rebate' | 'convert_quote' | 'create_party' | 'update_party' | 'archive_party' | 'update_dictionary' | 'update_order_file' | 'delete_order_file' | 'generate_customs' | 'create_paper_order' | 'update_paper_order'
   targetType: string | null
   targetId: string | null
   targetLabel: string | null
@@ -168,7 +206,7 @@ export async function finalizeAiActionLog(
 
 export type AiActionLogRow = {
   id: string
-  actionType: 'create_order' | 'advance_order_status' | 'create_shipment' | 'record_payment' | 'update_order' | 'save_dieline_to_order' | 'update_order' | 'save_dieline_to_order'
+  actionType: 'create_order' | 'advance_order_status' | 'create_shipment' | 'record_payment' | 'update_order' | 'save_dieline_to_order' | 'create_subcontract' | 'update_subcontract' | 'update_shipment' | 'delete_shipment' | 'confirm_invoice' | 'update_invoice' | 'copy_order' | 'update_tax_rebate' | 'convert_quote' | 'create_party' | 'update_party' | 'archive_party' | 'update_dictionary' | 'update_order_file' | 'delete_order_file' | 'generate_customs' | 'create_paper_order' | 'update_paper_order'
   targetType: string | null
   targetId: string | null
   targetLabel: string | null
@@ -255,7 +293,21 @@ export async function executeMobileAction(
   }
 
   // 管理员写操作服务端二次强校验（绝不信任客户端）
-  if (action.type === 'record_payment') {
+  if (
+    action.type === 'record_payment' ||
+    action.type === 'delete_shipment' ||
+    action.type === 'confirm_invoice' ||
+    action.type === 'update_invoice' ||
+    action.type === 'update_tax_rebate' ||
+    action.type === 'convert_quote' ||
+    action.type === 'archive_party' ||
+    action.type === 'update_dictionary' ||
+    action.type === 'delete_order_file' ||
+    action.type === 'generate_customs' ||
+    // 含账期（付款条款）变更的客户/供应商确认卡同样仅管理员
+    ((action.type === 'create_party' || action.type === 'update_party') &&
+      action.payload?.fields.termsDays !== undefined)
+  ) {
     await requireAdmin()
   }
 
@@ -267,14 +319,53 @@ export async function executeMobileAction(
     if (!action.payload) {
       return { ok: false, errors: ['缺少执行要素'] }
     }
-    const targetInfo =
-      action.type === 'record_payment'
-        ? {
+    const targetInfo = ((): { type: string; id: string | null; label: string | null } => {
+      switch (action.type) {
+        // payload 在每个 case 内取，保留 discriminated union 收窄
+        case 'record_payment':
+          return {
             type: action.payload.direction === 'in' ? 'customer' : 'supplier',
             id: action.payload.customerId ?? action.payload.supplierId,
             label: action.payload.partyName,
           }
-        : { type: 'order', id: action.payload.orderId, label: action.payload.orderCode }
+        case 'confirm_invoice':
+        case 'update_invoice':
+          return { type: 'incoming_invoice', id: action.payload.invoiceId, label: action.payload.invoiceNumber }
+        case 'copy_order':
+          return { type: 'order', id: action.payload.sourceOrderId, label: action.payload.sourceOrderCode }
+        case 'update_tax_rebate':
+          return { type: 'tax_rebate', id: action.payload.recordId, label: action.payload.orderCode }
+        case 'convert_quote':
+          return { type: 'quote', id: action.payload.quoteId, label: action.payload.quoteCode }
+        case 'create_party':
+        case 'update_party':
+        case 'archive_party':
+          return {
+            type: action.payload.partyKind,
+            id: action.payload.partyId,
+            label: action.payload.partyName,
+          }
+        case 'update_dictionary':
+          return { type: 'dictionary', id: null, label: `${action.payload.groupLabel}·${action.payload.value}` }
+        case 'update_order_file':
+        case 'delete_order_file':
+          return { type: 'order_file', id: action.payload.fileId, label: action.payload.fileName }
+        case 'generate_customs':
+          return { type: 'shipment', id: action.payload.shipmentId, label: action.payload.shipmentCode }
+        case 'create_paper_order':
+          return { type: 'paper_order', id: null, label: action.payload.plateName }
+        case 'update_paper_order':
+          return { type: 'paper_order', id: action.payload.paperOrderId, label: action.payload.code }
+        case 'create_subcontract':
+        case 'update_subcontract':
+          return { type: 'sub_contract', id: action.payload.subContractId ?? action.payload.orderId, label: action.payload.subContractCode ?? action.payload.orderCode }
+        case 'update_shipment':
+        case 'delete_shipment':
+          return { type: 'shipment', id: action.payload.shipmentId, label: action.payload.shipmentCode }
+        default:
+          return { type: 'order', id: action.payload.orderId, label: action.payload.orderCode }
+      }
+    })()
 
     const claim = await claimAiActionLog({
       idempotencyKey,
@@ -285,9 +376,7 @@ export async function executeMobileAction(
       payload: action.payload,
       userId: user.id,
       originalText:
-        action.type === 'update_order' || action.type === 'save_dieline_to_order'
-          ? action.payload.originalText
-          : null,
+        'originalText' in action.payload ? action.payload.originalText : null,
       diff: action.diff,
     })
 
@@ -518,7 +607,651 @@ export async function executeMobileAction(
         return { ok: true, receipt, alreadyExisted: false }
       }
 
+
+      // ─── 第二批：拆单 / 发货批次 / 发票 / 复制订单 / 退税 / 报价 ──────────
+      const fail = async (msgs: string[]) => {
+        await finalizeAiActionLog(idempotencyKey, claim.auditTracked, {
+          ok: false,
+          error: msgs.join('；'),
+        })
+        return { ok: false as const, errors: msgs }
+      }
+      const succeed = async (receipt: AiActionReceipt, targetId?: string | null) => {
+        await finalizeAiActionLog(idempotencyKey, claim.auditTracked, {
+          ok: true,
+          receipt,
+          targetId: targetId ?? null,
+        })
+        return { ok: true as const, receipt, alreadyExisted: false }
+      }
+
+      if (action.type === 'create_subcontract' || action.type === 'update_subcontract') {
+        const p = action.payload
+        const items = p.items.map((it) => ({
+          componentId: it.componentId,
+          allocatedQuantity: it.allocatedQuantity,
+          unitPriceIncTax: it.unitPriceIncTax,
+          notes: it.notes,
+        }))
+        if (action.type === 'update_subcontract') {
+          if (!p.subContractId || !p.expectedBefore) return fail(['缺少拆单标识，请重新生成确认卡'])
+          const order = await getOrder(p.orderId)
+          const sub = order?.subContracts.find((sc) => sc.id === p.subContractId)
+          if (!order || !sub) return fail(['拆单不存在或已被删除'])
+          const beforeItems = [...p.expectedBefore.items].sort((a, b) =>
+            a.componentId.localeCompare(b.componentId),
+          )
+          const curItems = sub.items
+            .map((it) => ({ componentId: it.componentId, allocatedQuantity: it.allocatedQuantity }))
+            .sort((a, b) => a.componentId.localeCompare(b.componentId))
+          if (
+            sub.supplierId !== p.expectedBefore.supplierId ||
+            sub.status !== p.expectedBefore.status ||
+            sub.expectedDelivery !== p.expectedBefore.expectedDelivery ||
+            JSON.stringify(curItems) !== JSON.stringify(beforeItems)
+          ) {
+            return fail(['拆单在确认卡生成后已被修改，请重新下指令核对最新值'])
+          }
+          const res = await updateSubContractDraft({
+            subContractId: p.subContractId,
+            orderId: p.orderId,
+            supplierId: p.supplierId,
+            amount: p.amount,
+            currency: p.currency,
+            expectedDelivery: p.expectedDelivery,
+            notes: p.notes,
+            items,
+          })
+          if (!res.ok) return fail(res.errors.map((e) => e.message))
+          return succeed(
+            {
+              summary: `拆单 ${p.subContractCode ?? ''} 已按确认卡调整`,
+              href: `/orders/${p.orderId}`,
+              code: p.subContractCode,
+            },
+            p.subContractId,
+          )
+        }
+        const res = await createSubContract({
+          orderId: p.orderId,
+          supplierId: p.supplierId,
+          amount: p.amount,
+          currency: p.currency,
+          expectedDelivery: p.expectedDelivery,
+          notes: p.notes,
+          items,
+        })
+        if (!res.ok) return fail(res.errors.map((e) => e.message))
+        return succeed(
+          {
+            summary: `已新建拆单草稿 ${res.subContractCode}（${p.supplierName}）`,
+            href: `/orders/${p.orderId}`,
+            code: res.subContractCode,
+          },
+          res.subContractId,
+        )
+      }
+
+      if (action.type === 'update_shipment' || action.type === 'delete_shipment') {
+        if (!action.payload) return fail(['缺少执行要素'])
+        const order = await getOrder(action.payload.orderId)
+        const ship = order?.shipments.find((sh) => sh.id === action.payload!.shipmentId)
+        if (!order || !ship) return fail(['发货批次不存在或已被删除'])
+        if (action.type === 'delete_shipment') {
+          const p = action.payload
+          const totalQty = ship.items.reduce((sum, it) => sum + it.quantity, 0)
+          if (
+            ship.status !== p.expectedBefore.status ||
+            ship.items.length !== p.expectedBefore.itemCount ||
+            totalQty !== p.expectedBefore.totalQuantity
+          ) {
+            return fail(['发货批次在确认卡生成后已被修改，请重新下指令核对最新值'])
+          }
+          const res = await deleteShipment({ shipmentId: p.shipmentId, orderId: p.orderId })
+          if (!res.ok) return fail(res.errors.map((e) => e.message))
+          return succeed(
+            {
+              summary: `已删除第 ${p.batchNo} 批发货 ${p.shipmentCode}，订单发货状态已重算`,
+              href: `/orders/${p.orderId}`,
+              code: p.shipmentCode,
+            },
+            p.orderId,
+          )
+        }
+        const p = action.payload
+        const curItems = ship.items
+          .map((it) => ({ componentId: it.componentId, quantity: it.quantity }))
+          .sort((a, b) => a.componentId.localeCompare(b.componentId))
+        const beforeItems = [...p.expectedBefore.items].sort((a, b) =>
+          a.componentId.localeCompare(b.componentId),
+        )
+        if (
+          ship.shipDate !== p.expectedBefore.shipDate ||
+          ship.carrier !== p.expectedBefore.carrier ||
+          ship.trackingNo !== p.expectedBefore.trackingNo ||
+          ship.status !== p.expectedBefore.status ||
+          JSON.stringify(curItems) !== JSON.stringify(beforeItems)
+        ) {
+          return fail(['发货批次在确认卡生成后已被修改，请重新下指令核对最新值'])
+        }
+        const res = await updateShipment({
+          shipmentId: p.shipmentId,
+          orderId: p.orderId,
+          shipDate: p.changes.shipDate,
+          carrier: p.changes.carrier,
+          trackingNo: p.changes.trackingNo,
+          notes: p.changes.notes,
+          items: p.changes.items?.map((it) => ({
+            componentId: it.componentId,
+            quantity: it.quantity,
+          })),
+        })
+        if (!res.ok) return fail(res.errors.map((e) => e.message))
+        return succeed(
+          {
+            summary: `第 ${p.batchNo} 批发货 ${p.shipmentCode} 已按确认卡修改`,
+            href: `/orders/${p.orderId}`,
+            code: p.shipmentCode,
+          },
+          p.shipmentId,
+        )
+      }
+
+      if (action.type === 'confirm_invoice' || action.type === 'update_invoice') {
+        const p = action.payload
+        const detail = await getIncomingInvoiceDetail(p.invoiceId)
+        if (!detail || detail.deleted) return fail(['发票不存在或已被删除'])
+        if (
+          detail.status !== p.expectedBefore.status ||
+          (detail.supplierId ?? null) !== p.expectedBefore.supplierId ||
+          (detail.orderId ?? null) !== p.expectedBefore.orderId ||
+          (detail.expenseCategory ?? null) !== p.expectedBefore.expenseCategory ||
+          detail.totalCents !== p.expectedBefore.totalCents
+        ) {
+          return fail(['发票在确认卡生成后已被修改，请重新下指令核对最新值'])
+        }
+        if (action.type === 'confirm_invoice') {
+          const ok = await confirmIncomingInvoice(p.invoiceId, user.id)
+          if (!ok) return fail(['发票状态已变化或供应商未匹配，不能确认'])
+          return succeed(
+            {
+              summary: `发票 ${p.invoiceNumber}（${p.sellerName}）已确认入账`,
+              href: '/incoming-invoices',
+              code: p.invoiceNumber,
+            },
+            p.invoiceId,
+          )
+        }
+        const ch = p.changes ?? {}
+        const nextType =
+          ch.expenseCategory !== undefined && detail.invoiceType === 'expense'
+            ? 'expense'
+            : detail.invoiceType
+        const res = await updateIncomingInvoice(
+          p.invoiceId,
+          {
+            ...detail,
+            invoiceType: nextType,
+            expenseCategory:
+              ch.expenseCategory !== undefined ? ch.expenseCategory : detail.expenseCategory,
+            supplierId: ch.supplierId !== undefined ? ch.supplierId : detail.supplierId,
+            orderId: ch.orderId !== undefined ? ch.orderId : detail.orderId,
+          },
+          user.id,
+        )
+        if (!res) return fail(['发票不存在或已被删除'])
+        return succeed(
+          {
+            summary: `发票 ${p.invoiceNumber} 匹配已更新（状态 ${res.status}）`,
+            href: '/incoming-invoices',
+            code: p.invoiceNumber,
+          },
+          p.invoiceId,
+        )
+      }
+
+      if (action.type === 'copy_order') {
+        const p = action.payload
+        const source = await getOrder(p.sourceOrderId)
+        if (!source) return fail(['来源订单不存在或已被删除'])
+        const groupMap = new Map<string, string>()
+        const components = source.components.items.map((it) => {
+          const values = { ...it.values }
+          delete values.sku
+          let group = it.productGroup ?? null
+          if (group) {
+            if (!groupMap.has(group)) groupMap.set(group, crypto.randomUUID())
+            group = groupMap.get(group)!
+          }
+          return {
+            type: it.type,
+            alias: it.alias ?? null,
+            values,
+            productGroup: group,
+            productName: it.productName ?? null,
+            productSets: it.productSets ?? null,
+          }
+        })
+        const carry = await listCarryCandidates(source.id)
+        const res = await createOrder({
+          customerId: source.customerId,
+          title: source.title,
+          poNumber: null,
+          currency: source.currency,
+          totalAmount: null,
+          expectedShipDate: null,
+          notes: `复制自订单 ${source.code}`,
+          components,
+          carryFromOrderId: source.id,
+          carryFileIds: carry.slice(0, 100).map((c) => c.id),
+        })
+        if (!res.ok) return fail(res.errors.map((e) => e.message))
+        return succeed(
+          {
+            summary: `已复制 ${source.code} 为新草稿订单 ${res.orderCode}（PO/交期/金额已清空待填）`,
+            href: `/orders/${res.orderId}`,
+            code: res.orderCode,
+          },
+          res.orderId,
+        )
+      }
+
+      if (action.type === 'update_tax_rebate') {
+        const p = action.payload
+        const data = await loadTaxRebates({})
+        const rec = data.records.find((r) => r.id === p.recordId)
+        if (!rec) return fail(['退税记录不存在或已被删除'])
+        if (
+          rec.status !== p.expectedBefore.status ||
+          rec.receivedAmountCents !== p.expectedBefore.receivedAmountCents
+        ) {
+          return fail(['退税记录在确认卡生成后已被修改，请重新下指令核对最新值'])
+        }
+        await updateRebateRecord(
+          p.recordId,
+          {
+            customsNo: rec.customsNo,
+            exportDate: rec.exportDate,
+            contractNo: rec.contractNo,
+            hsCode: rec.hsCode,
+            exportAmountCents: rec.exportAmountCents,
+            currency: rec.currency,
+            rateToCny: rec.rateToCny,
+            rebateRate: rec.rebateRate,
+            status: p.status,
+            declaredOn: p.status === 'declared' ? p.date : rec.declaredOn,
+            reviewedOn: p.status === 'reviewed' ? p.date : rec.reviewedOn,
+            receivedOn: p.status === 'received' ? p.date : rec.receivedOn,
+            receivedAmountCents:
+              p.receivedAmountCents !== null ? p.receivedAmountCents : rec.receivedAmountCents,
+            agentFeeCents: rec.agentFeeCents,
+            note: rec.note,
+            invoiceLinks: rec.links.map((l) => ({
+              invoiceId: l.invoiceId,
+              allocatedTaxCents: l.allocatedTaxCents,
+            })),
+          },
+          user.id,
+        )
+        return succeed(
+          {
+            summary: `退税记录 ${p.orderCode ?? ''} 已登记为${{ declared: '已申报', reviewed: '审核中', received: '已到账' }[p.status]}`,
+            href: '/tax-rebates',
+            code: p.orderCode,
+          },
+          p.recordId,
+        )
+      }
+
+      if (action.type === 'convert_quote') {
+        const p = action.payload
+        const res = await convertQuoteToOrder(p.quoteId, user.id)
+        return succeed(
+          {
+            summary: `报价 ${p.quoteCode} 已转成草稿订单 ${res.orderCode}`,
+            href: `/orders/${res.orderId}`,
+            code: res.orderCode,
+          },
+          res.orderId,
+        )
+      }
+
+      // ─── 第三批：客户供应商 / 字典 / 文件单证 / 订纸 ─────────────────────
+      if (action.type === 'create_party' || action.type === 'update_party') {
+        const p = action.payload
+        const f = p.fields
+        const label = p.partyKind === 'customer' ? '客户' : '供应商'
+        if (action.type === 'update_party') {
+          if (!p.partyId || !p.expectedBefore) return fail(['缺少往来单位标识，请重新生成确认卡'])
+          const current =
+            p.partyKind === 'customer' ? await getCustomer(p.partyId) : await getSupplier(p.partyId)
+          if (!current) return fail([`${label}不存在或已被删除`])
+          const curTax =
+            p.partyKind === 'supplier'
+              ? (current as { taxRegistrationNo: string | null }).taxRegistrationNo
+              : null
+          if (
+            current.name !== p.expectedBefore.name ||
+            current.code !== p.expectedBefore.code ||
+            current.contactPerson !== p.expectedBefore.contactPerson ||
+            current.phone !== p.expectedBefore.phone ||
+            current.email !== p.expectedBefore.email ||
+            curTax !== p.expectedBefore.taxRegistrationNo ||
+            current.active !== p.expectedBefore.active
+          ) {
+            return fail([`${label}在确认卡生成后已被修改，请重新下指令核对最新值`])
+          }
+        }
+        let partyId = p.partyId
+        if (p.partyKind === 'customer') {
+          const billingAddress = f.address ? { line1: f.address } : undefined
+          const res =
+            action.type === 'create_party'
+              ? await createCustomer({
+                  code: f.code ?? '',
+                  name: f.name ?? p.partyName,
+                  contactPerson: f.contactPerson ?? null,
+                  phone: f.phone ?? null,
+                  email: f.email ?? null,
+                  country: f.country ?? null,
+                  billingAddress,
+                  notes: f.notes ?? null,
+                })
+              : await updateCustomer({
+                  id: p.partyId!,
+                  code: f.code,
+                  name: f.name,
+                  contactPerson: f.contactPerson,
+                  phone: f.phone,
+                  email: f.email,
+                  country: f.country,
+                  billingAddress,
+                  notes: f.notes,
+                })
+          if (!res.ok) return fail(res.errors.map((e) => e.message))
+          partyId = res.customer.id
+        } else {
+          const res =
+            action.type === 'create_party'
+              ? await createSupplier({
+                  code: f.code ?? '',
+                  name: f.name ?? p.partyName,
+                  category: f.category ?? 'other',
+                  taxRegistrationNo: f.taxRegistrationNo ?? null,
+                  contactPerson: f.contactPerson ?? null,
+                  phone: f.phone ?? null,
+                  email: f.email ?? null,
+                  country: f.country ?? null,
+                  rating: f.rating ?? null,
+                  notes: f.notes ?? null,
+                })
+              : await updateSupplier({
+                  id: p.partyId!,
+                  code: f.code,
+                  name: f.name,
+                  category: f.category,
+                  taxRegistrationNo: f.taxRegistrationNo,
+                  contactPerson: f.contactPerson,
+                  phone: f.phone,
+                  email: f.email,
+                  country: f.country,
+                  rating: f.rating,
+                  notes: f.notes,
+                })
+          if (!res.ok) return fail(res.errors.map((e) => e.message))
+          partyId = res.supplier.id
+        }
+        if (f.termsDays !== undefined && partyId) {
+          // 账期维护仅管理员（已在上方 requireAdmin 复核）
+          await updatePaymentTerms({
+            partyType: p.partyKind,
+            partyId,
+            termsDays: f.termsDays,
+          })
+        }
+        return succeed(
+          {
+            summary: `${action.type === 'create_party' ? '已新建' : '已修改'}${label}「${p.partyName}」`,
+            href: p.partyKind === 'customer' ? '/customers' : '/suppliers',
+            code: f.code ?? null,
+          },
+          partyId,
+        )
+      }
+
+      if (action.type === 'archive_party') {
+        const p = action.payload
+        const label = p.partyKind === 'customer' ? '客户' : '供应商'
+        const current =
+          p.partyKind === 'customer' ? await getCustomer(p.partyId) : await getSupplier(p.partyId)
+        if (!current) return fail([`${label}不存在或已被删除`])
+        if (current.active !== p.expectedBefore.active) {
+          return fail([`${label}状态在确认卡生成后已变化，请重新下指令核对`])
+        }
+        const res =
+          p.partyKind === 'customer'
+            ? p.active
+              ? await restoreCustomer(p.partyId)
+              : await archiveCustomer(p.partyId)
+            : p.active
+              ? await restoreSupplier(p.partyId)
+              : await archiveSupplier(p.partyId)
+        if (!res.ok) return fail(res.errors.map((e) => e.message))
+        return succeed(
+          {
+            summary: `已${p.active ? '恢复启用' : '归档'}${label}「${p.partyName}」`,
+            href: p.partyKind === 'customer' ? '/customers' : '/suppliers',
+            code: current.code,
+          },
+          p.partyId,
+        )
+      }
+
+      if (action.type === 'update_dictionary') {
+        const p = action.payload
+        const res = await mutateDictionary({
+          mode: p.mode,
+          groupKey: p.groupKey,
+          value: p.value,
+          newValue: p.newValue,
+          expectedBefore: p.expectedBefore,
+        })
+        if (!res.ok) return fail([res.error])
+        const modeLabel = { create: '已新增', rename: '已改名', disable: '已停用', restore: '已恢复' }[p.mode]
+        return succeed(
+          {
+            summary: `字典「${p.groupLabel}」${modeLabel}「${res.entry.value}」`,
+            href: null,
+            code: null,
+          },
+          null,
+        )
+      }
+
+      if (action.type === 'update_order_file') {
+        const p = action.payload
+        if (p.mode === 'assign') {
+          const files = await listOrderFiles(p.orderId, { includeDeleted: true })
+          const current = files.find((f) => f.id === p.fileId)
+          if (!current || current.deletedAt) return fail(['文件不存在或已删除'])
+          if (
+            current.fileName !== p.expectedBefore.fileName ||
+            current.category !== p.expectedBefore.category ||
+            current.componentId !== p.expectedBefore.componentId
+          ) {
+            return fail(['文件在确认卡生成后已被修改，请重新下指令核对最新值'])
+          }
+          const res = await assignOrderFiles({
+            orderId: p.orderId,
+            fileIds: [p.fileId],
+            componentId: p.componentId,
+            actorId: user.id,
+          })
+          return succeed(
+            {
+              summary: `文件「${p.fileName}」已指派到${p.componentLabel ?? '未归属/整单'}${res.merged ? '（与同名版本链合并）' : ''}`,
+              href: `/orders/${p.orderId}`,
+              code: p.orderCode,
+            },
+            p.fileId,
+          )
+        }
+        const res = await renameOrRecategorizeOrderFile({
+          fileId: p.fileId,
+          newFileName: p.mode === 'rename' ? p.newFileName : null,
+          category: p.mode === 'recategorize' ? p.category : null,
+          actorId: user.id,
+          expectedBefore: {
+            fileName: p.expectedBefore.fileName,
+            category: p.expectedBefore.category,
+            componentId: p.expectedBefore.componentId,
+          },
+        })
+        return succeed(
+          {
+            summary:
+              p.mode === 'rename'
+                ? `文件已重命名为「${res.fileName}」（整条版本链 ${res.versions} 个版本）`
+                : `文件「${res.fileName}」类别已更新（整条版本链 ${res.versions} 个版本）`,
+            href: `/orders/${p.orderId}`,
+            code: p.orderCode,
+          },
+          p.fileId,
+        )
+      }
+
+      if (action.type === 'delete_order_file') {
+        const p = action.payload
+        if (p.mode === 'delete') await softDeleteOrderFile(p.fileId, user.id)
+        else if (p.mode === 'restore') await restoreOrderFile(p.fileId, user.id)
+        else await rollbackOrderFile(p.fileId, user.id)
+        const modeLabel = { delete: '已删除', restore: '已恢复', rollback: '已回滚为当前版' }[p.mode]
+        return succeed(
+          {
+            summary: `文件「${p.fileName}」v${p.version} ${modeLabel}`,
+            href: `/orders/${p.orderId}`,
+            code: p.orderCode,
+          },
+          p.fileId,
+        )
+      }
+
+      if (action.type === 'generate_customs') {
+        const p = action.payload
+        const existing = await getCustomsDeclaration(p.shipmentId)
+        if (Boolean(existing) !== p.expectedBefore.exists && !p.regenerate) {
+          return fail(['单证草稿状态在确认卡生成后已变化，请重新下指令核对'])
+        }
+        if (existing && !p.regenerate) {
+          return succeed(
+            {
+              summary: `订单 ${p.orderCode} 第 ${p.batchNo} 批出口六单证已有草稿，已保留不覆盖，可打印/导出`,
+              href: `/shipments/${p.shipmentId}/customs`,
+              code: p.shipmentCode,
+            },
+            p.shipmentId,
+          )
+        }
+        const draft = await buildCustomsDraft(p.shipmentId)
+        if (!draft) return fail(['发货批次不存在'])
+        if (draft.lines.length === 0) return fail(['本批次无发货明细，无法生成出口单证'])
+        await saveCustomsDeclaration(
+          p.shipmentId,
+          { header: draft.header, lines: draft.lines },
+          user.id,
+        )
+        return succeed(
+          {
+            summary: `订单 ${p.orderCode} 第 ${p.batchNo} 批出口六单证已${p.regenerate ? '重新' : ''}生成，可在单证页打印或导出 Excel${draft.warnings.length ? `（${draft.warnings.length} 条提醒待核对）` : ''}`,
+            href: `/shipments/${p.shipmentId}/customs`,
+            code: p.shipmentCode,
+          },
+          p.shipmentId,
+        )
+      }
+
+      if (action.type === 'create_paper_order') {
+        const p = action.payload
+        const res = await createPaperOrder({
+          plateName: p.plateName,
+          paperName: p.paperName,
+          paperWeightGsm: p.paperWeightGsm,
+          customerId: p.customerId,
+          deliveryDate: p.deliveryDate ?? undefined,
+          paperTotal: p.paperTotal,
+          printQuantity: p.printQuantity,
+          sheetSize: p.sheetSize,
+          surfaceTreatment: p.surfaceTreatment,
+          colorCount: p.colorCount,
+          frontPlates: p.frontPlates,
+          backPlates: p.backPlates,
+        })
+        if (!res.ok) return fail(res.errors.map((e) => e.message))
+        return succeed(
+          {
+            summary: `已新建订纸工单 ${res.paperOrder.code}（${p.plateName} · ${p.paperName}${p.paperWeightGsm ? ` ${p.paperWeightGsm}g` : ''}）`,
+            href: '/paper-orders',
+            code: res.paperOrder.code,
+          },
+          res.paperOrder.id,
+        )
+      }
+
+      if (action.type === 'update_paper_order') {
+        const p = action.payload
+        const current = await getPaperOrder(p.paperOrderId)
+        if (!current) return fail(['订纸工单不存在或已被删除'])
+        if (
+          current.plateName !== p.expectedBefore.plateName ||
+          current.paperName !== p.expectedBefore.paperName ||
+          current.paperWeightGsm !== p.expectedBefore.paperWeightGsm ||
+          current.deliveryDate !== p.expectedBefore.deliveryDate ||
+          current.paperTotal !== p.expectedBefore.paperTotal
+        ) {
+          return fail(['订纸工单在确认卡生成后已被修改，请重新下指令核对最新值'])
+        }
+        if (!current.plateName || !current.paperName || !current.customerId) {
+          return fail(['订纸工单缺少版名/纸名/客户，请在订纸工单页补齐后再改'])
+        }
+        const ch = p.changes
+        const res = await updatePaperOrder({
+          id: current.id,
+          plateName: ch.plateName ?? current.plateName,
+          frontPlates: current.frontPlates,
+          backPlates: current.backPlates,
+          paperName: ch.paperName ?? current.paperName,
+          paperWeightGsm:
+            ch.paperWeightGsm !== undefined ? ch.paperWeightGsm : current.paperWeightGsm,
+          sheetSize: ch.sheetSize !== undefined ? ch.sheetSize : current.sheetSize,
+          cutSize: current.cutSize,
+          imposition: current.imposition,
+          printQuantity:
+            ch.printQuantity !== undefined ? ch.printQuantity : current.printQuantity,
+          wasteQuantity: current.wasteQuantity,
+          colorCount: ch.colorCount !== undefined ? ch.colorCount : current.colorCount,
+          deliveryDate:
+            ch.deliveryDate !== undefined ? (ch.deliveryDate ?? undefined) : (current.deliveryDate ?? undefined),
+          surfaceTreatment:
+            ch.surfaceTreatment !== undefined ? ch.surfaceTreatment : current.surfaceTreatment,
+          referenceSample: current.referenceSample,
+          orderDate: current.orderDate ?? undefined,
+          paperTotal: ch.paperTotal !== undefined ? ch.paperTotal : current.paperTotal,
+          thicknessNote: current.thicknessNote,
+          customerId: current.customerId,
+        })
+        if (!res.ok) return fail(res.errors.map((e) => e.message))
+        return succeed(
+          {
+            summary: `订纸工单 ${p.code} 已按确认卡修改`,
+            href: '/paper-orders',
+            code: p.code,
+          },
+          p.paperOrderId,
+        )
+      }
+
       // record_payment（已在上方 requireAdmin）
+      if (action.type !== 'record_payment') return fail(['未知行动类型'])
       const p = action.payload
       if (!p) return { ok: false, errors: ['缺少执行要素'] }
       const allocations =

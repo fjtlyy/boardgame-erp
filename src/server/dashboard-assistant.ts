@@ -44,6 +44,8 @@ import { getUnshippedAllocations } from './shipments'
 import { parseSmartOrderEntry } from './smart-order-entry'
 import { loadTaxRebateAlerts } from './tax-rebate'
 import { matchCardDies } from './card-dies'
+import { buildBatch2Reply } from './ai-control-batch2'
+import { buildBatch3Reply } from './ai-control-batch3'
 import {
   aiCoverage,
   extractGameHint,
@@ -481,11 +483,13 @@ async function runDashboardAssistantInner(input: {
     const lines = aiCoverage().map(
       (g) =>
         `${g.module}：已接通 ${g.connected.map((a) => a.label).join('、') || '无'}` +
-        (g.pending.length ? `；待接通 ${g.pending.map((a) => a.label).join('、')}` : ''),
+        (g.pending.length
+          ? `；不经 AI 执行 ${g.pending.map((a) => `${a.label}（${a.pendingReason ?? '需在页面操作'}）`).join('、')}`
+          : ''),
     )
     return emptyReply({
       intent: 'coverage',
-      message: '自然语言总控覆盖清单（已接通可直接说，待接通会明确告知）：',
+      message: '自然语言总控覆盖清单（已接通可直接说；不经 AI 执行的会说明原因并给页面入口）：',
       summaryLines: lines,
       contextLabels,
     })
@@ -499,6 +503,26 @@ async function runDashboardAssistantInner(input: {
       warnings: [],
     })
   }
+  // 全覆盖总控第三批：客户供应商/字典/文件单证/订纸/报表导出，确定性规则不依赖模型
+  const batch3 = await buildBatch3Reply({
+    text,
+    today,
+    isAdmin,
+    contextOrderId: pageContext?.orderId ?? null,
+    lastOrders: input.context?.lastOrders,
+    contextLabels,
+  })
+  if (batch3) return batch3
+  // 全覆盖总控第二批：拆单/发货批次/发票财务/复制订单，确定性规则不依赖模型
+  const batch2 = await buildBatch2Reply({
+    text,
+    today,
+    isAdmin,
+    contextOrderId: pageContext?.orderId ?? null,
+    lastOrders: input.context?.lastOrders,
+    contextLabels,
+  })
+  if (batch2) return batch2
   if (
     isOrderModificationIntent(text) &&
     !(input.activeDraft && !pageContext?.orderId && !parseOrderReference(text, input.context?.lastOrders ?? []))

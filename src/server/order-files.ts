@@ -525,6 +525,102 @@ export async function rollbackOrderFile(fileId: string, actorId: string): Promis
 }
 
 
+
+// ─── 重命名 / 改类别（整条版本链，AI 总控第三批；登录可用） ─────────────────
+
+/**
+ * 把文件整条版本链一起重命名和/或改类别，版本链规则不破坏：
+ * 同订单同部件范围同类别下已有同名版本链时拒绝（不自动合并，防误并），
+ * 改扩展名时须仍在白名单内。审计记入 order_file_audit。
+ */
+export async function renameOrRecategorizeOrderFile(input: {
+  fileId: string
+  newFileName?: string | null
+  category?: OrderFileCategory | null
+  actorId: string
+  expectedBefore?: { fileName: string; category: string; componentId: string | null }
+}): Promise<{ fileName: string; category: OrderFileCategory; versions: number }> {
+  return withTransaction(async (client) => {
+    const head = await client.query<{
+      id: string
+      order_id: string
+      version_group_id: string
+      file_name: string
+      category: string
+      component_id: string | null
+      deleted_at: string | null
+    }>(
+      `SELECT id, order_id, version_group_id, file_name, category, component_id,
+              deleted_at::text AS deleted_at
+       FROM erp.order_files WHERE id = $1 FOR UPDATE`,
+      [input.fileId],
+    )
+    const file = head.rows[0]
+    if (!file) throw new OrderFileError('文件不存在', 404)
+    if (file.deleted_at) throw new OrderFileError('文件已删除，请先恢复再修改', 409)
+    if (input.expectedBefore) {
+      const eb = input.expectedBefore
+      if (
+        file.file_name !== eb.fileName ||
+        file.category !== eb.category ||
+        (file.component_id ?? null) !== eb.componentId
+      ) {
+        throw new OrderFileError('文件在确认卡生成后已被修改，请重新下指令核对最新值', 409)
+      }
+    }
+    const nextName = input.newFileName ? sanitizeFileName(input.newFileName) : file.file_name
+    if (!nextName) throw new OrderFileError('新文件名为空')
+    const nextCategory: OrderFileCategory =
+      input.category ?? (isOrderFileCategory(file.category) ? file.category : 'other')
+    if (nextName === file.file_name && nextCategory === file.category) {
+      throw new OrderFileError('文件名与类别都没有变化', 409)
+    }
+    // 改名后扩展名仍须在白名单（防改扩展名绕过上传校验）
+    const meta = validateOrderFileMeta({
+      fileName: nextName,
+      mimeType: '',
+      sizeBytes: 1,
+    })
+    if (!meta.ok) throw new OrderFileError(meta.error, 422)
+    // 目标范围已有同类别同名版本链 → 拒绝，不自动合并
+    const clash = await client.query(
+      `SELECT 1 FROM erp.order_files
+       WHERE order_id = $1 AND category = $2 AND deleted_at IS NULL
+         AND lower(regexp_replace(file_name, '\\s+', ' ', 'g')) = $3
+         AND COALESCE(component_id, '') = COALESCE($4, '')
+         AND version_group_id <> $5
+       LIMIT 1`,
+      [
+        file.order_id,
+        nextCategory,
+        normalizeFileNameKey(nextName),
+        file.component_id,
+        file.version_group_id,
+      ],
+    )
+    if (clash.rows[0]) {
+      throw new OrderFileError(
+        `同部件下已有同名文件「${nextName}」（${ORDER_FILE_CATEGORY_LABELS[nextCategory]}），改名/改类别会与它的版本链冲突，已拒绝`,
+        409,
+      )
+    }
+    const upd = await client.query(
+      `UPDATE erp.order_files SET file_name = $2, category = $3
+       WHERE version_group_id = $1 AND deleted_at IS NULL`,
+      [file.version_group_id, nextName, nextCategory],
+    )
+    const changes: string[] = []
+    if (nextName !== file.file_name) changes.push(`重命名「${file.file_name}」→「${nextName}」`)
+    if (nextCategory !== file.category) {
+      changes.push(
+        `类别 ${ORDER_FILE_CATEGORY_LABELS[isOrderFileCategory(file.category) ? file.category : 'other']}→${ORDER_FILE_CATEGORY_LABELS[nextCategory]}`,
+      )
+    }
+    await audit(client, file.id, file.order_id, 'rename', input.actorId, changes.join('；'))
+    return { fileName: nextName, category: nextCategory, versions: upd.rowCount ?? 0 }
+  })
+}
+
 // ─── 指派 / 重新归属（整条版本链一起移动）──────────────────────────────────
 
 /**
