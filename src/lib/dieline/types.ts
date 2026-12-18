@@ -33,6 +33,16 @@ export type V2TemplateId =
   | 'leaflet'
   | 'belly_band'
   | 'hang_tag'
+  | 'auto_bottom'
+  | 'telescopic'
+  | 'fefco_0427'
+  | 'gable'
+  | 'sleeve'
+  | 'tray_sleeve'
+  | 'hex_box'
+  | 'octagon_box'
+  | 'tube_box'
+  | 'triangle_box'
 
 export type CatalogItem = {
   id: V2TemplateId
@@ -216,6 +226,56 @@ export const DIELINE_CATALOG: CatalogItem[] = [
     isLegacy: false,
     factoryNote: '挂孔距边缘建议 ≥ 6 mm 以防撕裂',
   },
+  {
+    id: 'auto_bottom', category: 'packaging', nameZh: '自动扣底盒', nameEn: 'Auto-Lock Bottom Carton',
+    summary: '顶部插舌、底部自动锁扣的白卡折叠盒', defaultSize: '120×80×60 mm', multiPart: false, has3d: true, isLegacy: false,
+    factoryNote: '自动扣底斜压线与底部胶位待工厂确认',
+  },
+  {
+    id: 'telescopic', category: 'packaging', nameZh: '全盖式天地盒', nameEn: 'Full-Cover Telescopic Box',
+    summary: '深盖包覆地盒的灰板礼盒，含包纸与灰板芯', defaultSize: '180×130×70 mm', multiPart: true, has3d: true, isLegacy: false,
+    factoryNote: '全盖深度、套合间隙与 V 槽待工厂确认',
+  },
+  {
+    id: 'fefco_0427', category: 'packaging', nameZh: 'FEFCO 0427 邮寄盒', nameEn: 'FEFCO 0427 Mailer Carton',
+    summary: '一体瓦楞邮寄盒，含侧翼与插舌槽位', defaultSize: '240×170×55 mm', multiPart: false, has3d: true, isLegacy: false,
+    factoryNote: '插舌槽位与瓦楞压线补偿待纸箱厂确认',
+  },
+  {
+    id: 'gable', category: 'packaging', nameZh: '手提盒', nameEn: 'Gable Handle Box',
+    summary: '屋顶折叠与双面手提孔的一体纸盒', defaultSize: '180×120×160 mm', multiPart: false, has3d: true, isLegacy: false,
+    factoryNote: '手提孔承重与锁底结构待工厂确认',
+  },
+  {
+    id: 'sleeve', category: 'packaging', nameZh: '纸套筒', nameEn: 'Paper Sleeve',
+    summary: '四面环绕粘合套筒，可套盒、卡砖或内托', defaultSize: '150×100×60 mm', multiPart: false, has3d: true, isLegacy: false,
+    factoryNote: '套合松紧需按被套物实测',
+  },
+  {
+    id: 'tray_sleeve', category: 'packaging', nameZh: '托盘套筒盒', nameEn: 'Tray & Sleeve Box',
+    summary: '灰板内托与外套筒组合，含内托灰板芯', defaultSize: '180×130×50 mm', multiPart: true, has3d: true, isLegacy: false,
+    factoryNote: '内托 V 槽与套筒间隙待工厂确认',
+  },
+  {
+    id: 'hex_box', category: 'packaging', nameZh: '六角盒', nameEn: 'Hexagonal Box',
+    summary: '六面盒身加独立盒盖与盒底', defaultSize: '边长 60×高 90 mm', multiPart: true, has3d: true, isLegacy: false,
+    factoryNote: '多边形转角压线与盖体间隙待工厂确认',
+  },
+  {
+    id: 'octagon_box', category: 'packaging', nameZh: '八角盒', nameEn: 'Octagonal Box',
+    summary: '八面盒身加独立盒盖与盒底', defaultSize: '边长 45×高 90 mm', multiPart: true, has3d: true, isLegacy: false,
+    factoryNote: '多边形转角压线与盖体间隙待工厂确认',
+  },
+  {
+    id: 'tube_box', category: 'packaging', nameZh: '圆筒纸盒', nameEn: 'Round Tube Box',
+    summary: '卷筒筒身加上下围边圆片盖底', defaultSize: 'Ø90×180 mm', multiPart: true, has3d: true, isLegacy: false,
+    factoryNote: '卷筒搭接与圆片粘合边待工厂确认',
+  },
+  {
+    id: 'triangle_box', category: 'packaging', nameZh: '三角盒', nameEn: 'Triangular Prism Box',
+    summary: '等边三角柱盒身加两件三角端盖', defaultSize: '边长 90×长 220 mm', multiPart: true, has3d: true, isLegacy: false,
+    factoryNote: '端盖粘合翼与转角压线待工厂确认',
+  },
 ]
 
 export type Point2D = { x: number; y: number }
@@ -397,6 +457,24 @@ export type Dieline3dSpec =
       boxWidthMm: number
       boxHeightMm: number
       bandWidthMm: number
+    }
+  | {
+      kind: 'packaging_extra'
+      shape:
+        | 'auto_bottom'
+        | 'telescopic'
+        | 'fefco_0427'
+        | 'gable'
+        | 'sleeve'
+        | 'tray_sleeve'
+        | 'hex'
+        | 'octagon'
+        | 'tube'
+        | 'triangle'
+      lengthMm: number
+      widthMm: number
+      heightMm: number
+      lidDepthMm?: number
     }
   | {
       kind: 'hang_tag'

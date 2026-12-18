@@ -29,6 +29,16 @@ const VALID_TEMPLATES = [
   'leaflet',
   'belly_band',
   'hang_tag',
+  'auto_bottom',
+  'telescopic',
+  'fefco_0427',
+  'gable',
+  'sleeve',
+  'tray_sleeve',
+  'hex_box',
+  'octagon_box',
+  'tube_box',
+  'triangle_box',
 ] as const
 
 export type DielineParamValue = number | string | boolean
@@ -134,11 +144,21 @@ export const DEFAULT_TEMPLATE_PARAMS: DielineParamsByTemplate = {
     bleedMm: 3,
     safeMm: 3,
   },
+  auto_bottom: { lengthMm: 120, widthMm: 80, heightMm: 60, thicknessMm: 0.5, glueFlapMm: 15, tongueMm: 28, bleedMm: 3 },
+  telescopic: { lengthMm: 180, widthMm: 130, heightMm: 70, lidDepthMm: 55, boardThicknessMm: 2, clearanceMm: 0.8, turnInMm: 15, bleedMm: 3 },
+  fefco_0427: { lengthMm: 240, widthMm: 170, heightMm: 55, fluteThicknessMm: 3, tuckMm: 35, bleedMm: 3 },
+  gable: { lengthMm: 180, widthMm: 120, heightMm: 160, handleHeightMm: 55, thicknessMm: 0.6, glueFlapMm: 15, bleedMm: 3 },
+  sleeve: { lengthMm: 150, widthMm: 100, heightMm: 60, thicknessMm: 0.5, glueFlapMm: 15, clearanceMm: 1, bleedMm: 3 },
+  tray_sleeve: { lengthMm: 180, widthMm: 130, heightMm: 50, boardThicknessMm: 2, clearanceMm: 1.5, turnInMm: 15, bleedMm: 3 },
+  hex_box: { sideMm: 60, heightMm: 90, lidHeightMm: 35, thicknessMm: 0.6, glueFlapMm: 12, clearanceMm: 1, bleedMm: 3 },
+  octagon_box: { sideMm: 45, heightMm: 90, lidHeightMm: 35, thicknessMm: 0.6, glueFlapMm: 12, clearanceMm: 1, bleedMm: 3 },
+  tube_box: { diameterMm: 90, heightMm: 180, lidHeightMm: 35, overlapMm: 15, thicknessMm: 0.8, clearanceMm: 1, bleedMm: 3 },
+  triangle_box: { sideMm: 90, lengthMm: 220, thicknessMm: 0.6, glueFlapMm: 12, bleedMm: 3 },
 }
 
 const ENUM_PARAMS: Record<string, readonly string[]> = {
   tabPosition: ['left', 'center', 'right'],
-  foldType: ['flat', 'half_fold', 'quad_fold', 'six_fold', 'bi_fold', 'tri_roll', 'tri_z', 'gate_fold', 'cross_fold', 'saddle_booklet'],
+  foldType: ['flat', 'quad_fold', 'six_fold', 'bi_fold', 'tri_roll', 'tri_z', 'gate_fold', 'cross_fold', 'saddle_booklet'],
   tokenShape: ['circle', 'square', 'hex'],
 }
 
@@ -283,6 +303,29 @@ const LEGACY_PARAM_MAP: Record<string, string> = {
   tagHoleDiameterMm: 'holeDiameterMm',
   tagHoleOffsetMm: 'holeOffsetMm',
   tagFolded: 'folded',
+  v2L: 'lengthMm',
+  v2W: 'widthMm',
+  v2H: 'heightMm',
+  v2Clearance: 'clearanceMm',
+  v2Flap: 'flapWidthMm',
+  v2HasMagnet: 'hasMagnet',
+  v2ThumbNotch: 'thumbNotch',
+  rigidLengthMm: 'lengthMm',
+  rigidWidthMm: 'widthMm',
+  rigidHeightMm: 'heightMm',
+  cardWidthMm: 'widthMm',
+  cardHeightMm: 'heightMm',
+  boardW: 'widthMm',
+  boardH: 'heightMm',
+  punchW: 'sheetWidthMm',
+  punchH: 'sheetHeightMm',
+  divW: 'widthMm',
+  divH: 'bodyHeightMm',
+  leafW: 'pageWidthMm',
+  leafH: 'pageHeightMm',
+  bandW: 'bandWidthMm',
+  tagW: 'widthMm',
+  tagH: 'heightMm',
 }
 
 /** Converts both current per-template presets and v1.2 flat presets to safe params. */

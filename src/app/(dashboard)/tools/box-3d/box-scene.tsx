@@ -708,6 +708,78 @@ function V2ModelScene({
     )
   }
 
+  if (spec.kind === 'packaging_extra') {
+    const { shape, lengthMm: L, widthMm: W, heightMm: H, lidDepthMm = 35 } = spec
+    const lift = openRatio * Math.max(25, H * 0.45)
+    const foldedH = Math.max(8, H * (0.25 + 0.75 * clamp01(fold)))
+    if (shape === 'hex' || shape === 'octagon' || shape === 'tube') {
+      const segments = shape === 'hex' ? 6 : shape === 'octagon' ? 8 : 48
+      return (
+        <group>
+          <mesh position={[0, foldedH / 2, 0]} rotation={[0, shape === 'hex' ? Math.PI / 6 : Math.PI / 8, 0]}>
+            <cylinderGeometry args={[L / 2, L / 2, foldedH, segments]} />
+            <meshStandardMaterial color="#2563eb" roughness={0.65} transparent={xray} opacity={op} />
+            {showEdges ? <Edges color="#1e3a8a" /> : null}
+          </mesh>
+          <mesh position={[0, foldedH + lidDepthMm / 2 + lift, 0]} rotation={[0, shape === 'hex' ? Math.PI / 6 : Math.PI / 8, 0]}>
+            <cylinderGeometry args={[L / 2 + 2, L / 2 + 2, lidDepthMm, segments]} />
+            <meshStandardMaterial color="#0f766e" roughness={0.65} transparent={xray} opacity={op} />
+            {showEdges ? <Edges color="#134e4a" /> : null}
+          </mesh>
+        </group>
+      )
+    }
+    if (shape === 'triangle') {
+      return (
+        <group position={[0, W / 2, 0]} rotation={[0, Math.PI / 2, 0]}>
+          <mesh rotation={[Math.PI / 2, 0, 0]}>
+            <cylinderGeometry args={[L / Math.sqrt(3), L / Math.sqrt(3), H, 3]} />
+            <meshStandardMaterial color="#7c3aed" roughness={0.65} transparent={xray} opacity={op} />
+            {showEdges ? <Edges color="#4c1d95" /> : null}
+          </mesh>
+        </group>
+      )
+    }
+    const bodyH = shape === 'gable' ? H * 0.72 : foldedH
+    const roofH = shape === 'gable' ? H * 0.28 : 0
+    return (
+      <group>
+        <mesh position={[0, bodyH / 2, 0]}>
+          <boxGeometry args={[W, bodyH, L]} />
+          <meshStandardMaterial color={shape === 'fefco_0427' ? '#b45309' : '#2563eb'} roughness={0.7} transparent={xray} opacity={op} />
+          {showEdges ? <Edges color="#1e3a8a" /> : null}
+        </mesh>
+        {shape !== 'sleeve' && shape !== 'gable' ? (
+          <group position={[0, bodyH + lift, 0]}>
+            <Panel width={W + 3} height={L + 3} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} color="#0f766e" opacity={op} showEdges={showEdges} />
+            {shape === 'telescopic' || shape === 'tray_sleeve' ? (
+              <>
+                <Panel width={W + 3} height={lidDepthMm} position={[0, -lidDepthMm / 2, (L + 3) / 2]} color="#115e59" opacity={op} showEdges={showEdges} />
+                <Panel width={W + 3} height={lidDepthMm} position={[0, -lidDepthMm / 2, -(L + 3) / 2]} color="#115e59" opacity={op} showEdges={showEdges} />
+                <Panel width={L + 3} height={lidDepthMm} position={[(W + 3) / 2, -lidDepthMm / 2, 0]} rotation={[0, Math.PI / 2, 0]} color="#134e4a" opacity={op} showEdges={showEdges} />
+                <Panel width={L + 3} height={lidDepthMm} position={[-(W + 3) / 2, -lidDepthMm / 2, 0]} rotation={[0, Math.PI / 2, 0]} color="#134e4a" opacity={op} showEdges={showEdges} />
+              </>
+            ) : null}
+          </group>
+        ) : null}
+        {shape === 'gable' ? (
+          <group position={[0, bodyH, 0]}>
+            <Panel width={W} height={Math.hypot(W / 2, roofH)} position={[-W / 4, roofH / 2, 0]} rotation={[0, Math.PI / 2, Math.atan2(W / 2, roofH)]} color="#0f766e" opacity={op} showEdges={showEdges} />
+            <Panel width={W} height={Math.hypot(W / 2, roofH)} position={[W / 4, roofH / 2, 0]} rotation={[0, Math.PI / 2, -Math.atan2(W / 2, roofH)]} color="#115e59" opacity={op} showEdges={showEdges} />
+            <Panel width={L * 0.62} height={18} position={[0, roofH + 8, 0]} color="#134e4a" opacity={op} showEdges={showEdges} />
+          </group>
+        ) : null}
+        {shape === 'sleeve' || shape === 'tray_sleeve' ? (
+          <mesh position={[0, bodyH / 2, openRatio * L * 0.35]}>
+            <boxGeometry args={[W + 5, Math.min(bodyH, H), L + 5]} />
+            <meshStandardMaterial color="#e11d48" roughness={0.65} transparent opacity={xray ? 0.35 : 0.72} />
+            {showEdges ? <Edges color="#881337" /> : null}
+          </mesh>
+        ) : null}
+      </group>
+    )
+  }
+
   // hang_tag
   const { widthMm: W, heightMm: H, holeDiameterMm: hd, holeOffsetTopMm: ht, folded } = spec
   const foldAngle = folded ? deg(fold * 165) : 0
@@ -794,7 +866,7 @@ export function BoxScene({
 
   return (
     <Canvas
-      key={v2Preview?.kind ?? dieline?.boxType ?? (rigid ? 'rigid' : 'card')}
+      key={v2Preview?.kind === 'packaging_extra' ? v2Preview.shape : v2Preview?.kind ?? dieline?.boxType ?? (rigid ? 'rigid' : 'card')}
       shadows
       dpr={[1, 1.75]}
       camera={{ position: [distance, distance * 0.72, distance * 1.15], fov: 42, near: 0.05, far: 100 }}

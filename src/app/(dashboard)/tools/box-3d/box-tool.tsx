@@ -1,6 +1,6 @@
 'use client'
 
-import { startTransition, useEffect, useMemo, useRef, useState } from 'react'
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BookmarkPlus,
   Box,
@@ -73,6 +73,18 @@ import {
   buildDrawerDieline,
   buildFefco0201Dieline,
 } from '@/lib/dieline/templates-packaging'
+import {
+  buildAutoBottomDieline,
+  buildFefco0427Dieline,
+  buildGableDieline,
+  buildHexBoxDieline,
+  buildOctagonBoxDieline,
+  buildSleeveDieline,
+  buildTelescopicDieline,
+  buildTraySleeveDieline,
+  buildTriangleBoxDieline,
+  buildTubeBoxDieline,
+} from '@/lib/dieline/templates-packaging-extra'
 import {
   buildBellyBandDieline,
   buildHangTagDieline,
@@ -158,6 +170,98 @@ const LAYER_LABELS: Array<{ key: keyof DielineLayerOptions; label: string }> = [
   { key: 'dimensions', label: '尺寸标注' },
 ]
 
+type ExtraField = { key: string; label: string; min: number; max: number; step?: number }
+const EXTRA_PACKAGING_FIELDS: Partial<Record<V2TemplateId, ExtraField[]>> = {
+  auto_bottom: [
+    { key: 'lengthMm', label: '长 L (mm)', min: 40, max: 500 },
+    { key: 'widthMm', label: '宽 W (mm)', min: 30, max: 400 },
+    { key: 'heightMm', label: '高 H (mm)', min: 30, max: 400 },
+    { key: 'thicknessMm', label: '纸厚 (mm)', min: 0.2, max: 1.2, step: 0.05 },
+    { key: 'glueFlapMm', label: '粘口 (mm)', min: 8, max: 30 },
+    { key: 'tongueMm', label: '插舌 (mm)', min: 12, max: 60 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 10, step: 0.5 },
+  ],
+  telescopic: [
+    { key: 'lengthMm', label: '地盒长 L', min: 50, max: 600 },
+    { key: 'widthMm', label: '地盒宽 W', min: 40, max: 500 },
+    { key: 'heightMm', label: '总高 H', min: 25, max: 300 },
+    { key: 'lidDepthMm', label: '全盖深度', min: 15, max: 300 },
+    { key: 'boardThicknessMm', label: '灰板厚', min: 1, max: 3.5, step: 0.5 },
+    { key: 'clearanceMm', label: '套合间隙', min: 0.3, max: 3, step: 0.1 },
+    { key: 'turnInMm', label: '包边 (mm)', min: 8, max: 30 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 10, step: 0.5 },
+  ],
+  fefco_0427: [
+    { key: 'lengthMm', label: '内长 L', min: 80, max: 800 },
+    { key: 'widthMm', label: '内宽 W', min: 60, max: 600 },
+    { key: 'heightMm', label: '内高 H', min: 25, max: 300 },
+    { key: 'fluteThicknessMm', label: '瓦楞厚', min: 1.5, max: 8, step: 0.1 },
+    { key: 'tuckMm', label: '插舌 (mm)', min: 20, max: 80 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 10, step: 0.5 },
+  ],
+  gable: [
+    { key: 'lengthMm', label: '长 L (mm)', min: 60, max: 500 },
+    { key: 'widthMm', label: '宽 W (mm)', min: 40, max: 400 },
+    { key: 'heightMm', label: '盒身高 H', min: 50, max: 500 },
+    { key: 'handleHeightMm', label: '手提高度', min: 30, max: 120 },
+    { key: 'thicknessMm', label: '纸厚 (mm)', min: 0.25, max: 1.5, step: 0.05 },
+    { key: 'glueFlapMm', label: '粘口 (mm)', min: 8, max: 30 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 10, step: 0.5 },
+  ],
+  sleeve: [
+    { key: 'lengthMm', label: '套合长 L', min: 40, max: 600 },
+    { key: 'widthMm', label: '套合宽 W', min: 30, max: 500 },
+    { key: 'heightMm', label: '套筒高 H', min: 20, max: 400 },
+    { key: 'thicknessMm', label: '纸厚 (mm)', min: 0.2, max: 2, step: 0.05 },
+    { key: 'glueFlapMm', label: '粘口 (mm)', min: 8, max: 35 },
+    { key: 'clearanceMm', label: '套合间隙', min: 0, max: 5, step: 0.1 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 10, step: 0.5 },
+  ],
+  tray_sleeve: [
+    { key: 'lengthMm', label: '内托长 L', min: 50, max: 600 },
+    { key: 'widthMm', label: '内托宽 W', min: 40, max: 500 },
+    { key: 'heightMm', label: '内托高 H', min: 20, max: 250 },
+    { key: 'boardThicknessMm', label: '灰板厚', min: 1, max: 3.5, step: 0.5 },
+    { key: 'clearanceMm', label: '套合间隙', min: 0.5, max: 5, step: 0.1 },
+    { key: 'turnInMm', label: '包边 (mm)', min: 8, max: 30 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 10, step: 0.5 },
+  ],
+  hex_box: [
+    { key: 'sideMm', label: '单边长', min: 25, max: 250 },
+    { key: 'heightMm', label: '盒身高 H', min: 30, max: 500 },
+    { key: 'lidHeightMm', label: '盖高', min: 15, max: 200 },
+    { key: 'thicknessMm', label: '纸厚 (mm)', min: 0.25, max: 2, step: 0.05 },
+    { key: 'glueFlapMm', label: '粘口 (mm)', min: 8, max: 30 },
+    { key: 'clearanceMm', label: '套合间隙', min: 0, max: 5, step: 0.1 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 10, step: 0.5 },
+  ],
+  octagon_box: [
+    { key: 'sideMm', label: '单边长', min: 25, max: 250 },
+    { key: 'heightMm', label: '盒身高 H', min: 30, max: 500 },
+    { key: 'lidHeightMm', label: '盖高', min: 15, max: 200 },
+    { key: 'thicknessMm', label: '纸厚 (mm)', min: 0.25, max: 2, step: 0.05 },
+    { key: 'glueFlapMm', label: '粘口 (mm)', min: 8, max: 30 },
+    { key: 'clearanceMm', label: '套合间隙', min: 0, max: 5, step: 0.1 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 10, step: 0.5 },
+  ],
+  tube_box: [
+    { key: 'diameterMm', label: '直径 D', min: 40, max: 400 },
+    { key: 'heightMm', label: '筒身高 H', min: 40, max: 700 },
+    { key: 'lidHeightMm', label: '盖高', min: 15, max: 250 },
+    { key: 'overlapMm', label: '搭接 (mm)', min: 8, max: 40 },
+    { key: 'thicknessMm', label: '材料厚', min: 0.3, max: 3, step: 0.1 },
+    { key: 'clearanceMm', label: '套合间隙', min: 0, max: 5, step: 0.1 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 10, step: 0.5 },
+  ],
+  triangle_box: [
+    { key: 'sideMm', label: '三角边长', min: 40, max: 400 },
+    { key: 'lengthMm', label: '盒长 L', min: 60, max: 800 },
+    { key: 'thicknessMm', label: '纸厚 (mm)', min: 0.25, max: 2, step: 0.05 },
+    { key: 'glueFlapMm', label: '粘口 (mm)', min: 8, max: 30 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 10, step: 0.5 },
+  ],
+}
+
 export function BoxTool() {
   const [category, setCategory] = useState<'all' | DielineCategory>('all')
   const [search, setSearch] = useState('')
@@ -167,8 +271,11 @@ export function BoxTool() {
   const [rigidPart, setRigidPart] = useState<'lid' | 'base'>('lid')
 
   const params = paramsByTemplate[template]
-  const numParam = (key: string, fallback = 0) =>
-    typeof params[key] === 'number' ? (params[key] as number) : fallback
+  const numParam = useCallback(
+    (key: string, fallback = 0) =>
+      typeof params[key] === 'number' ? (params[key] as number) : fallback,
+    [params],
+  )
   const strParam = (key: string, fallback: string) =>
     typeof params[key] === 'string' ? (params[key] as string) : fallback
   const boolParam = (key: string, fallback = false) =>
@@ -347,7 +454,8 @@ export function BoxTool() {
         JSON.stringify({
           schemaVersion: 3,
           templateId: template,
-                layers,
+          paramsByTemplate,
+          layers,
           pdfMode,
           category,
           search,
@@ -464,6 +572,59 @@ export function BoxTool() {
           glueFlapMm,
           slotWidthMm,
           bleedMm: rigidBleedMm,
+        })
+      } else if (template === 'auto_bottom') {
+        v2Doc = buildAutoBottomDieline({
+          lengthMm: numParam('lengthMm'), widthMm: numParam('widthMm'), heightMm: numParam('heightMm'),
+          thicknessMm: numParam('thicknessMm'), glueFlapMm: numParam('glueFlapMm'),
+          tongueMm: numParam('tongueMm'), bleedMm: numParam('bleedMm'),
+        })
+      } else if (template === 'telescopic') {
+        v2Doc = buildTelescopicDieline({
+          lengthMm: numParam('lengthMm'), widthMm: numParam('widthMm'), heightMm: numParam('heightMm'),
+          lidDepthMm: numParam('lidDepthMm'), boardThicknessMm: numParam('boardThicknessMm'),
+          clearanceMm: numParam('clearanceMm'), turnInMm: numParam('turnInMm'), bleedMm: numParam('bleedMm'),
+        })
+      } else if (template === 'fefco_0427') {
+        v2Doc = buildFefco0427Dieline({
+          lengthMm: numParam('lengthMm'), widthMm: numParam('widthMm'), heightMm: numParam('heightMm'),
+          fluteThicknessMm: numParam('fluteThicknessMm'), tuckMm: numParam('tuckMm'), bleedMm: numParam('bleedMm'),
+        })
+      } else if (template === 'gable') {
+        v2Doc = buildGableDieline({
+          lengthMm: numParam('lengthMm'), widthMm: numParam('widthMm'), heightMm: numParam('heightMm'),
+          handleHeightMm: numParam('handleHeightMm'), thicknessMm: numParam('thicknessMm'),
+          glueFlapMm: numParam('glueFlapMm'), bleedMm: numParam('bleedMm'),
+        })
+      } else if (template === 'sleeve') {
+        v2Doc = buildSleeveDieline({
+          lengthMm: numParam('lengthMm'), widthMm: numParam('widthMm'), heightMm: numParam('heightMm'),
+          thicknessMm: numParam('thicknessMm'), glueFlapMm: numParam('glueFlapMm'),
+          clearanceMm: numParam('clearanceMm'), bleedMm: numParam('bleedMm'),
+        })
+      } else if (template === 'tray_sleeve') {
+        v2Doc = buildTraySleeveDieline({
+          lengthMm: numParam('lengthMm'), widthMm: numParam('widthMm'), heightMm: numParam('heightMm'),
+          boardThicknessMm: numParam('boardThicknessMm'), clearanceMm: numParam('clearanceMm'),
+          turnInMm: numParam('turnInMm'), bleedMm: numParam('bleedMm'),
+        })
+      } else if (template === 'hex_box' || template === 'octagon_box') {
+        const build = template === 'hex_box' ? buildHexBoxDieline : buildOctagonBoxDieline
+        v2Doc = build({
+          sideMm: numParam('sideMm'), heightMm: numParam('heightMm'), lidHeightMm: numParam('lidHeightMm'),
+          thicknessMm: numParam('thicknessMm'), glueFlapMm: numParam('glueFlapMm'),
+          clearanceMm: numParam('clearanceMm'), bleedMm: numParam('bleedMm'),
+        })
+      } else if (template === 'tube_box') {
+        v2Doc = buildTubeBoxDieline({
+          diameterMm: numParam('diameterMm'), heightMm: numParam('heightMm'), lidHeightMm: numParam('lidHeightMm'),
+          overlapMm: numParam('overlapMm'), thicknessMm: numParam('thicknessMm'),
+          clearanceMm: numParam('clearanceMm'), bleedMm: numParam('bleedMm'),
+        })
+      } else if (template === 'triangle_box') {
+        v2Doc = buildTriangleBoxDieline({
+          sideMm: numParam('sideMm'), lengthMm: numParam('lengthMm'), thicknessMm: numParam('thicknessMm'),
+          glueFlapMm: numParam('glueFlapMm'), bleedMm: numParam('bleedMm'),
         })
       } else if (template === 'board') {
         v2Doc = buildBoardDieline({
@@ -596,6 +757,7 @@ export function BoxTool() {
     tagHoleD,
     tagHoleTop,
     tagFolded,
+    numParam,
   ])
 
   const { dieline, card, rigid, v2Doc } = result
@@ -955,6 +1117,22 @@ export function BoxTool() {
                 )}
               </div>
             )}
+
+            {EXTRA_PACKAGING_FIELDS[template] ? (
+              <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+                {EXTRA_PACKAGING_FIELDS[template]?.map((field) => (
+                  <NumberField
+                    key={field.key}
+                    label={field.label}
+                    value={numParam(field.key)}
+                    onChange={setNumParam(field.key)}
+                    min={field.min}
+                    max={field.max}
+                    step={field.step}
+                  />
+                ))}
+              </div>
+            ) : null}
 
             {template === 'board' && (
               <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
