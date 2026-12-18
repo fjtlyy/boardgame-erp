@@ -22,6 +22,8 @@ import {
 import { query } from '@/lib/db'
 import { ORDER_FILE_CATEGORY_LABELS } from '@/lib/order-files'
 import { scopeOptionsFromBom } from '@/lib/order-file-scope'
+import { normalizeProductName } from '@/lib/product-identity'
+import { componentSummary } from '@/lib/smart-order-entry'
 import { ORDER_STATUS_LABELS, type OrderStatus } from '@/lib/order-status-workflow'
 
 import { loadArAp } from './ar-ap'
@@ -44,7 +46,7 @@ import {
   resolveCustomerByPlateName,
   type PaperOrder,
 } from './paper-orders'
-import { listProductTemplates } from './products'
+import { listCustomerProducts, listProductTemplates } from './products'
 import { listExchangeRates, listQuotes } from './quote-profit'
 import { SUPPLIER_CATEGORY_LABEL, type Supplier } from './supplier-meta'
 import { listSuppliers } from './suppliers'
@@ -1541,6 +1543,91 @@ async function buildMiscQueryReply(ctx: Ctx): Promise<AssistantReply | null> {
           summaryLines: templates
             .slice(0, 12)
             .map((t) => `${t.name} · ${t.sets ? `${fmt(t.sets)} 套` : '套数未填'} · ${t.componentCount} 个部件 · 用过 ${t.usageCount} 次`),
+        },
+        ctx,
+      )
+    }
+    case 'product_library': {
+      // 商品身份层查询：带客户名查该客户商品；带产品名查规格（跨客户同名列候选追问）
+      const customers = await listCustomers({ activeOnly: true })
+      const customer = customers
+        .filter((c) => c.name && ctx.text.includes(c.name))
+        .sort((a, b) => b.name.length - a.name.length)[0]
+      let products
+      try {
+        products = await listCustomerProducts({
+          customerId: customer?.id ?? null,
+          limit: 200,
+        })
+      } catch {
+        return reply(
+          {
+            intent: 'misc_query',
+            message: '商品库尚未迁移（0046），部署迁移回填后即可按商品查询；当前可先查产品模板。',
+          },
+          ctx,
+        )
+      }
+      const specMatch = ctx.text.match(/(?:查一下|查|看一下)?\s*([^\s，。；;、]{1,40}?)\s*的规格/)
+      const productHint = specMatch?.[1]?.replace(/^(?:这个|该)/, '').trim()
+      if (productHint && !/有哪些|列表/.test(ctx.text)) {
+        const hint = normalizeProductName(productHint)
+        const exact = products.filter((prod) => prod.normalizedName === hint)
+        const hits =
+          exact.length > 0
+            ? exact
+            : products.filter((prod) => prod.normalizedName.includes(hint))
+        if (hits.length === 0) {
+          return reply(
+            {
+              intent: 'misc_query',
+              message: customer
+                ? `商品库里没有${customer.name}的「${productHint}」，该客户现有产品：${products.map((prod) => prod.name).join('、') || '无'}。`
+                : `商品库里没有「${productHint}」，请确认产品名或带上客户名再查。`,
+            },
+            ctx,
+          )
+        }
+        if (hits.length > 1 && exact.length !== 1) {
+          return reply(
+            {
+              intent: 'misc_query',
+              message: `有多个相近产品，我不猜，请指明客户或全名：`,
+              summaryLines: hits.map(
+                (prod) => `${prod.customerName} · ${prod.name}（${prod.components.length} 个部件）`,
+              ),
+            },
+            ctx,
+          )
+        }
+        const prod = hits[0]
+        return reply(
+          {
+            intent: 'misc_query',
+            message: `${prod.customerName} · ${prod.name} 的规格（商品库，来源订单 ${prod.sourceOrderCode ?? '—'}，用过 ${prod.usageCount} 次）：`,
+            summaryLines: prod.components.map((c) =>
+              componentSummary({
+                type: c.accessoryCode,
+                alias: c.alias ?? null,
+                values: c.values ?? {},
+              }),
+            ),
+          },
+          ctx,
+        )
+      }
+      return reply(
+        {
+          intent: 'misc_query',
+          message: customer
+            ? `${customer.name} 在商品库有 ${products.length} 个产品：`
+            : `商品库共有 ${products.length} 个产品（带客户名可只看该客户）：`,
+          summaryLines: products
+            .slice(0, 20)
+            .map(
+              (prod) =>
+                `${customer ? '' : `${prod.customerName} · `}${prod.name} · ${prod.components.length} 个部件 · 用过 ${prod.usageCount} 次 · 来源 ${prod.sourceOrderCode ?? '—'}`,
+            ),
         },
         ctx,
       )

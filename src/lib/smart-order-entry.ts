@@ -1,5 +1,9 @@
 import { z } from 'zod'
 
+import { normalizeProductName } from './product-identity'
+
+export { normalizeProductName } from './product-identity'
+
 /**
  * 智能订单录入核心纯函数：历史检索打分/别名展开、一句话规则解析、
  * 大模型输出防编造校验、发给模型前的脱敏。
@@ -32,8 +36,10 @@ export type HistoryProductCard = {
   matchReasons: string[]
   /** 来源订单超过 6 个月，价格可能已变动 */
   stale: boolean
-  /** 数据来源：历史订单（默认）或商品模板兜底 */
-  source?: 'history' | 'template'
+  /** 数据来源：商品库（erp.products，优先）/ 历史订单 / 商品模板兜底 */
+  source?: 'history' | 'template' | 'product'
+  /** source='product' 时的商品身份 id */
+  productId?: string
 }
 
 export type AliasEntry = {
@@ -230,15 +236,6 @@ export function rankHistoryProducts(
 
 // ─── 游戏名自动加载：填名称 → 最近一次同名商品全部数据 ─────────────────────────
 
-/** 商品名归一：去首尾/合并空白、全角转半角、小写（精确匹配口径） */
-export function normalizeProductName(name: string): string {
-  return name
-    .normalize('NFKC')
-    .trim()
-    .replace(/\s+/g, ' ')
-    .toLowerCase()
-}
-
 export type GameNameMatch = {
   kind: 'exact' | 'fuzzy' | 'none'
   /** 精确命中时自动加载的最近一次数据；模糊/无命中为 null */
@@ -266,10 +263,10 @@ function byCustomerThenRecency(customerId: string | null | undefined) {
     const aSame = customerId && a.customerId === customerId ? 1 : 0
     const bSame = customerId && b.customerId === customerId ? 1 : 0
     if (aSame !== bSame) return bSame - aSame
-    // 历史订单优先于模板兜底（同客户维度内）
-    const aTpl = a.source === 'template' ? 1 : 0
-    const bTpl = b.source === 'template' ? 1 : 0
-    if (aTpl !== bTpl) return aTpl - bTpl
+    // 商品库优先，其次历史订单，模板兜底（同客户维度内）
+    const rank = (c: HistoryCandidate) =>
+      c.source === 'product' ? 0 : c.source === 'template' ? 2 : 1
+    if (rank(a) !== rank(b)) return rank(a) - rank(b)
     return b.orderDate.localeCompare(a.orderDate)
   }
 }
@@ -518,6 +515,8 @@ export type ProductHistorySource = {
   stale: boolean
   /** kind='reference' 时的参照产品名 */
   referenceName?: string | null
+  /** 规格来源层级：商品库 / 历史订单 / 模板 */
+  source?: 'history' | 'template' | 'product'
 }
 
 export function emptySmartCard(): SmartCardFields {
@@ -1832,7 +1831,7 @@ export function resolveProductHistoryContext(
       )
     } else {
       warnings.push(
-        `未找到参照产品「${opts.referenceName}」在该客户的历史订单，请确认参照产品名称或先补规格，未自动套用默认规格冒充`,
+        `未找到参照产品「${opts.referenceName}」在该客户的商品库/历史订单，请确认参照产品名称或先补规格，未自动套用默认规格冒充`,
       )
     }
   }
@@ -2207,11 +2206,16 @@ export function buildProductsDraft(
     if (chosen && needsHistory) {
       components = mergeHistoryComponents(product, chosen, outSources, index)
       usedHistory = true
+      const fromLibrary = chosen.source === 'product'
       const label =
         kind === 'own'
-          ? `自身历史订单 ${chosen.orderCode}（${chosen.productName ?? product.name ?? ''}）`
+          ? fromLibrary
+            ? `商品库 ${chosen.productName ?? product.name ?? ''}（来源订单 ${chosen.orderCode}）`
+            : `自身历史订单 ${chosen.orderCode}（${chosen.productName ?? product.name ?? ''}）`
           : reference && chosen === reference
-            ? `参照产品 ${ctx.referenceName ?? chosen.productName ?? ''} 历史订单 ${chosen.orderCode}`
+            ? fromLibrary
+              ? `参照产品 ${ctx.referenceName ?? chosen.productName ?? ''} 商品库（来源订单 ${chosen.orderCode}）`
+              : `参照产品 ${ctx.referenceName ?? chosen.productName ?? ''} 历史订单 ${chosen.orderCode}`
             : `历史订单 ${chosen.orderCode}`
       outSources[`products[${index}].history`] = label
       if (index === 0) outSources.components = `规格引用${label}`
@@ -2222,6 +2226,7 @@ export function buildProductsDraft(
         orderDate: chosen.orderDate,
         stale: chosen.stale,
         referenceName: kind === 'reference' ? (ctx.referenceName ?? null) : null,
+        source: chosen.source ?? 'history',
       })
       // 自身历史与参照不一致时以自身为准并标出差异供核对
       if (own && reference && componentSignature(own.components) !== componentSignature(reference.components)) {

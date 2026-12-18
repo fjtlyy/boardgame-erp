@@ -23,6 +23,11 @@ import type { ComponentAllocation } from '@/server/orders'
 import type { Supplier } from '@/server/supplier-meta'
 import { createSubContract } from '@/server/subcontracts'
 
+import {
+  groupAllocationsByProduct,
+  maxProductSplitSets,
+} from '@/lib/product-identity'
+
 import type { ComponentRef } from './OrderActions'
 
 function clampToMaxInt(raw: string, max: number): { next: string; clamped: boolean } {
@@ -55,6 +60,8 @@ export function SplitDialog({
   const [notes, setNotes] = useState('')
   // 输入以“套”为单位；提交时按 perSetQty 换算为“件”
   const [allocSets, setAllocSets] = useState<Record<string, string>>({})
+  /** 商品级整组外发套数（填了同步到组内全部配件；配件仍可单独改 = 按配件拆分） */
+  const [productSets, setProductSets] = useState<Record<string, string>>({})
   /** 含税单价（每套），可选 */
   const [unitPriceByComponent, setUnitPriceByComponent] = useState<Record<string, string>>({})
   const [submitting, setSubmitting] = useState(false)
@@ -119,7 +126,7 @@ export function SplitDialog({
         <DialogHeader>
           <DialogTitle>新建子合同（拆单）</DialogTitle>
           <DialogDescription>
-            把订单中的若干配件按「供应商 × 工艺」维度分配出去。DB 触发器会防止超分配。
+            优先按商品整组外发：在商品行填套数即带全部配件；展开后也可只填单个配件、不同配件分给不同供应商（逐单创建）。DB 触发器会防止超分配。
           </DialogDescription>
         </DialogHeader>
 
@@ -169,17 +176,52 @@ export function SplitDialog({
           </div>
 
           <div>
-            <Label className="text-xs">分配套数（默认以“套”为基本单位；提交时自动换算为件数）</Label>
+            <Label className="text-xs">分配套数（先按商品整组填，或展开按配件填；提交时自动换算为件数）</Label>
             <div className="mt-2 space-y-3">
-              {groupAllocations(allocations, componentRefs).map((g) => (
+              {groupAllocationsByProduct(allocations, componentRefs).map((g) => (
                 <div key={g.key} className="border rounded-md">
-                  <div className="px-3 py-1.5 bg-muted/40 border-b flex items-center gap-2 text-xs">
+                  <div className="px-3 py-1.5 bg-muted/40 border-b flex flex-wrap items-center gap-2 text-xs">
                     <span className={`font-medium ${g.isSolo ? 'text-muted-foreground' : ''}`}>
-                      {g.isSolo ? '散件' : (g.name ?? '未命名商品')}
+                      {g.isSolo ? '散件' : (g.productName ?? '未命名商品')}
                     </span>
                     <span className="text-muted-foreground">
                       · {g.items.length} 个配件
                     </span>
+                    {!g.isSolo && (
+                      <span className="ml-auto flex items-center gap-1.5">
+                        <span className="text-muted-foreground">
+                          整商品外发（最多 {maxProductSplitSets(g, componentRefs)} 套）
+                        </span>
+                        <Input
+                          type="number"
+                          min={0}
+                          max={maxProductSplitSets(g, componentRefs)}
+                          step={1}
+                          value={productSets[g.key] ?? ''}
+                          placeholder="套数"
+                          aria-label={`${g.productName ?? '商品'}整组外发套数`}
+                          className="w-20 h-7 text-right"
+                          disabled={maxProductSplitSets(g, componentRefs) === 0}
+                          onChange={(e) => {
+                            const maxSets = maxProductSplitSets(g, componentRefs)
+                            const { next, clamped } = clampToMaxInt(e.target.value, maxSets)
+                            if (clamped) {
+                              toast.message('套数超出整组可分配上限', {
+                                description: `该商品最多整组外发 ${maxSets} 套（受未分配最少的配件限制），已自动调整。`,
+                              })
+                            }
+                            const value = e.target.value === '' ? '' : next
+                            setProductSets((prev) => ({ ...prev, [g.key]: value }))
+                            // 同步到组内全部配件；之后单独改某个配件即转为按配件拆分
+                            setAllocSets((prev) => {
+                              const out = { ...prev }
+                              for (const a of g.items) out[a.componentId] = value
+                              return out
+                            })
+                          }}
+                        />
+                      </span>
+                    )}
                   </div>
                   <ul className="divide-y">
                     {g.items.map((a) => {
@@ -282,30 +324,4 @@ export function SplitDialog({
       </DialogContent>
     </Dialog>
   )
-}
-
-type AllocGroup = {
-  key: string
-  name: string | null
-  isSolo: boolean
-  items: ComponentAllocation[]
-}
-
-function groupAllocations(
-  allocations: ComponentAllocation[],
-  refs: Record<string, ComponentRef>,
-): AllocGroup[] {
-  const map = new Map<string, AllocGroup>()
-  for (const a of allocations) {
-    const ref = refs[a.componentId]
-    const g = ref?.productGroup ?? null
-    const key = g ?? `__solo__:${a.componentId}`
-    let bucket = map.get(key)
-    if (!bucket) {
-      bucket = { key, name: ref?.productName ?? null, isSolo: !g, items: [] }
-      map.set(key, bucket)
-    }
-    bucket.items.push(a)
-  }
-  return Array.from(map.values())
 }

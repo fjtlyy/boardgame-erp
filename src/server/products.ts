@@ -12,6 +12,7 @@ import {
 
 export type ProductTemplateComponent = {
   accessoryCode: string
+  alias?: string | null
   values: Record<string, unknown>
 }
 
@@ -152,4 +153,111 @@ export async function touchProductTemplateInTx(
     opts?.sets ?? null,
     opts?.sourceOrderId ?? null,
   ])
+}
+
+// ─── 商品身份层（erp.products，迁移 0046） ────────────────────────────────────
+// (customer_id, normalized_name) 唯一：同名跨客户隔离。订单保存时 upsert
+// 最新完整部件集；人工维护（manually_maintained）后订单保存不覆盖部件集。
+// product_templates 保留并存（模板/最近值），本表是 AI 建单优先引用的商品库。
+
+export type CustomerProduct = {
+  id: string
+  customerId: string
+  customerName: string
+  name: string
+  normalizedName: string
+  components: ProductTemplateComponent[]
+  sourceOrderId: string | null
+  sourceOrderCode: string | null
+  usageCount: number
+  lastUsedAt: string
+  manuallyMaintained: boolean
+}
+
+type ProductRow = {
+  id: string
+  customer_id: string
+  customer_name: string
+  name: string
+  normalized_name: string
+  components: CustomerProduct['components']
+  source_order_id: string | null
+  source_order_code: string | null
+  usage_count: number
+  last_used_at: string
+  manually_maintained: boolean
+}
+
+const PRODUCT_COLS = `p.id, p.customer_id, c.name AS customer_name, p.name,
+  p.normalized_name, p.components, p.source_order_id,
+  o.code AS source_order_code, p.usage_count, p.last_used_at, p.manually_maintained`
+
+function toCustomerProduct(row: ProductRow): CustomerProduct {
+  return {
+    id: row.id,
+    customerId: row.customer_id,
+    customerName: row.customer_name,
+    name: row.name,
+    normalizedName: row.normalized_name,
+    components: Array.isArray(row.components) ? row.components : [],
+    sourceOrderId: row.source_order_id,
+    sourceOrderCode: row.source_order_code,
+    usageCount: row.usage_count,
+    lastUsedAt: row.last_used_at,
+    manuallyMaintained: row.manually_maintained,
+  }
+}
+
+/** 订单保存同事务 upsert 商品身份；无商品名不建（不猜）。 */
+export async function touchProductIdentityInTx(
+  client: PoolClient,
+  customerId: string,
+  name: string,
+  components: ProductTemplateComponent[],
+  sourceOrderId?: string | null,
+): Promise<void> {
+  const trimmed = name.trim()
+  if (!trimmed || !customerId) return
+  await client.query(`SELECT erp.product_identity_touch($1, $2, $3::jsonb, $4)`, [
+    customerId,
+    trimmed,
+    JSON.stringify(components),
+    sourceOrderId ?? null,
+  ])
+}
+
+/** 商品库查询：按客户和/或归一化名精确、关键词模糊（AI 产品查询与建单引用共用）。 */
+export async function listCustomerProducts(opts?: {
+  customerId?: string | null
+  normalizedNames?: string[]
+  keyword?: string
+  limit?: number
+}): Promise<CustomerProduct[]> {
+  await requireUser()
+  const conditions: string[] = []
+  const params: unknown[] = []
+  if (opts?.customerId) {
+    params.push(opts.customerId)
+    conditions.push(`p.customer_id = $${params.length}`)
+  }
+  if (opts?.normalizedNames && opts.normalizedNames.length > 0) {
+    params.push(opts.normalizedNames)
+    conditions.push(`p.normalized_name = ANY($${params.length}::text[])`)
+  }
+  if (opts?.keyword?.trim()) {
+    params.push(`%${opts.keyword.trim().replace(/[%_\\]/g, '\\$&')}%`)
+    conditions.push(`p.name ILIKE $${params.length}`)
+  }
+  params.push(Math.min(Math.max(opts?.limit ?? 100, 1), 500))
+  const r = await query<ProductRow>(
+    `SELECT ${PRODUCT_COLS}
+     FROM erp.products p
+     JOIN erp.customers c ON c.id = p.customer_id
+     LEFT JOIN erp.orders o ON o.id = p.source_order_id
+     ${conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''}
+     ORDER BY p.last_used_at DESC, p.usage_count DESC
+     LIMIT $${params.length}`,
+    params,
+  )
+  return r.rows.map(toCustomerProduct)
 }

@@ -21,7 +21,10 @@ import {
   type SmartParseResult,
 } from '@/lib/smart-order-entry'
 
+import { normalizeProductName } from '@/lib/product-identity'
+
 import { requireUser } from './auth'
+import { listCustomerProducts } from './products'
 
 /**
  * 智能订单录入服务端编排：历史商品检索、别名学习、一句话录入解析。
@@ -53,6 +56,46 @@ type OrderBomItem = {
   productGroup?: string | null
   productName?: string | null
   productSets?: number | null
+}
+
+/**
+ * 商品库候选（erp.products，迁移 0046）：同客户商品身份整套部件，
+ * AI 建单引用第一来源；未命中再走历史订单、参照产品。迁移未跑时
+ * 表不存在则降级为空，不阻断建单（部署顺序：先迁移回填再上代码）。
+ */
+async function fetchProductCandidates(
+  customerId: string,
+  names: string[],
+): Promise<HistoryCandidate[]> {
+  const normalized = [...new Set(names.map(normalizeProductName).filter(Boolean))]
+  if (normalized.length === 0) return []
+  try {
+    const products = await listCustomerProducts({ customerId, normalizedNames: normalized })
+    return products.map((prod) => ({
+      productName: prod.name,
+      orderId: prod.sourceOrderId ?? `product:${prod.id}`,
+      orderCode: prod.sourceOrderCode ?? '商品库',
+      orderTitle: prod.name,
+      orderDate: new Date(prod.lastUsedAt).toISOString().slice(0, 10),
+      customerId: prod.customerId,
+      customerName: prod.customerName,
+      sameCustomer: true,
+      sets: null,
+      currency: '',
+      totalAmount: null,
+      components: prod.components.map((c) => ({
+        type: c.accessoryCode,
+        alias:
+          c.alias ?? (typeof c.values?.alias === 'string' ? c.values.alias : null),
+        values: c.values ?? {},
+      })),
+      source: 'product' as const,
+      productId: prod.id,
+    }))
+  } catch (e) {
+    logServerError('fetchProductCandidates（商品库不可用，降级历史订单）', e)
+    return []
+  }
 }
 
 /** 把历史订单 BOM 按商品组拆成候选卡片（散件自成一组） */
@@ -158,9 +201,21 @@ export async function lookupGameName(input: {
   const name = input.name.trim()
   if (!name) return { kind: 'none', autoLoad: null, candidates: [] }
 
-  const [history, aliases, templateRows] = await Promise.all([
+  const aliasesForLookup = await listAliases()
+  const aliasTargetNames = aliasesForLookup
+    .filter(
+      (a) =>
+        a.kind === 'product' &&
+        (a.customerId === null || a.customerId === input.customerId) &&
+        normalizeProductName(a.alias) === normalizeProductName(name),
+    )
+    .map((a) => a.target)
+  const [productCandidates, history, aliases, templateRows] = await Promise.all([
+    input.customerId
+      ? fetchProductCandidates(input.customerId, [name, ...aliasTargetNames])
+      : Promise.resolve([] as HistoryCandidate[]),
     fetchHistoryCandidates(input.customerId),
-    listAliases(),
+    Promise.resolve(aliasesForLookup),
     query<{
       id: string
       name: string
@@ -201,7 +256,7 @@ export async function lookupGameName(input: {
     source: 'template',
   }))
 
-  return resolveGameNameMatch([...history, ...templateCandidates], {
+  return resolveGameNameMatch([...productCandidates, ...history, ...templateCandidates], {
     name,
     customerId: input.customerId,
     aliases,
@@ -343,7 +398,15 @@ export async function parseSmartOrderEntry(input: {
   let legacy: HistoryProductCard | null = null
   const productNames = fields.products.map((p) => p.name ?? '').filter(Boolean)
   if (fields.customerId && (productNames.length > 0 || fields.referenceProductName)) {
-    const candidates = await fetchHistoryCandidates(fields.customerId)
+    // 引用顺序：商品库（erp.products）→ 自身历史订单 → 参照产品（同样先查商品库）
+    const [productCandidates, historyCandidates] = await Promise.all([
+      fetchProductCandidates(fields.customerId, [
+        ...productNames,
+        ...(fields.referenceProductName ? [fields.referenceProductName] : []),
+      ]),
+      fetchHistoryCandidates(fields.customerId),
+    ])
+    const candidates = [...productCandidates, ...historyCandidates]
     const resolved = resolveProductHistoryContext(candidates, {
       customerId: fields.customerId,
       productNames,

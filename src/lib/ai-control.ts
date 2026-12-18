@@ -149,7 +149,7 @@ export const AI_ACTION_REGISTRY: readonly AiActionDef[] = [
   { id: 'quote.estimate', module: '报价', label: '快速估价', kind: 'query', permission: 'admin', confirmTier: 'direct', connected: true, examples: ['星际卡牌 2000 套美金估价'] },
   { id: 'navigate', module: '导航', label: '打开任意页面', kind: 'navigate', permission: 'staff', confirmTier: 'direct', connected: true, examples: ['打开进项发票'] },
   // 第二批：拆单 / 发货批次 / 发票财务
-  { id: 'subcontract.create', module: '拆单', label: '新建拆单草稿（分配校验/超分配拒绝）', kind: 'create', permission: 'staff', confirmTier: 'diff_confirm', connected: true, examples: ['把卡牌拆给示例纸品厂 3000 套'] },
+  { id: 'subcontract.create', module: '拆单', label: '新建拆单草稿（优先按商品整组外发，也可按配件拆；分配校验/超分配拒绝）', kind: 'create', permission: 'staff', confirmTier: 'diff_confirm', connected: true, examples: ['把游戏 A 整个外发给示例纸品厂 3000 套', '只把游戏 A 的卡牌外发给示例纸品厂 3000 套'] },
   { id: 'subcontract.update', module: '拆单', label: '调整草稿拆单（供应商/数量/预计交付）', kind: 'update', permission: 'staff', confirmTier: 'diff_confirm', connected: true, examples: ['把卡牌拆单数量改成 2500', '拆单预计交付改到下周五'] },
   { id: 'shipment.update', module: '发货', label: '修改发货批次（日期/物流/运单/数量）', kind: 'update', permission: 'staff', confirmTier: 'diff_confirm', connected: true, examples: ['把第一批发货运单号改成 SF123', '上一批发货日期改到明天'] },
   { id: 'shipment.delete', module: '发货', label: '删除发货批次（管理员，已关联单证/发票拒绝）', kind: 'delete', permission: 'admin', confirmTier: 'admin_confirm', connected: true, examples: ['删除第二批发货'] },
@@ -181,6 +181,7 @@ export const AI_ACTION_REGISTRY: readonly AiActionDef[] = [
   { id: 'report.export', module: '报表', label: '导出应收应付/退税/利润报表与对账单（管理员）', kind: 'export', permission: 'admin', confirmTier: 'direct', connected: true, examples: ['导出应收应付报表', '导出退税报表'] },
   { id: 'quote.query', module: '报价', label: '查报价列表', kind: 'query', permission: 'admin', confirmTier: 'direct', connected: true, examples: ['查一下最近的报价'] },
   { id: 'exchange_rate.query', module: '报价', label: '查汇率', kind: 'query', permission: 'staff', confirmTier: 'direct', connected: true, examples: ['现在汇率多少'] },
+  { id: 'product.query', module: '商品库', label: '查客户商品与规格（商品身份层）', kind: 'query', permission: 'staff', confirmTier: 'direct', connected: true, examples: ['示例客户有哪些产品', '游戏 A 的规格是什么'] },
   { id: 'product_template.query', module: '配件模板', label: '查产品/配件模板', kind: 'query', permission: 'staff', confirmTier: 'direct', connected: true, examples: ['有哪些产品模板'] },
   { id: 'dieline_project.query', module: '刀线', label: '查刀线项目', kind: 'query', permission: 'staff', confirmTier: 'direct', connected: true, examples: ['有哪些刀线项目'] },
   { id: 'settings.query', module: '设置', label: '查提醒与文件必填设置', kind: 'query', permission: 'staff', confirmTier: 'direct', connected: true, examples: ['现在的提醒设置是什么'] },
@@ -565,6 +566,10 @@ export function parseComponentTypeHint(text: string): { type: string; label: str
 
 export type SubcontractCommand = {
   mode: 'create' | 'update'
+  /** 拆分粒度：product=整商品外发（优先默认），component=只拆单个配件 */
+  scope: 'product' | 'component'
+  /** 商品名提示（整商品外发或配件所属商品），服务端在订单商品组里匹配 */
+  productHint: string | null
   componentType: string | null
   componentLabel: string | null
   /** 分配数量（件/套口径与拆单 items 一致，服务端按 BOM 上限校验） */
@@ -576,7 +581,7 @@ export type SubcontractCommand = {
 }
 
 export function isSubcontractIntent(text: string): boolean {
-  return /拆单|子合同|外协分配|拆给|分配给/.test(text) && !/查|多少|进度|列表/.test(text)
+  return /拆单|子合同|外协分配|拆给|分配给|外发给|外发/.test(text) && !/查|多少|进度|列表/.test(text)
 }
 
 export function parseSubcontractCommand(text: string, today: string): SubcontractCommand {
@@ -585,12 +590,27 @@ export function parseSubcontractCommand(text: string, today: string): Subcontrac
     text.match(/(?:数量|分配)\s*(?:改成|改为|调整为|换成|设为)?\s*(\d[\d,]*)/) ??
     text.match(/(\d[\d,]*)\s*(?:套|件|张|个)(?![\d])/)
   const supplier =
-    text.match(/(?:拆给|分给|改给|换成|供应商改成|供应商换成)\s*([^\s，。；;、]{2,30}?)(?=\s*\d|\s*$|，。|；|、)/) ??
+    text.match(/(?:拆给|分给|外发给|改给|换成|供应商改成|供应商换成)\s*([^\s，。；;、]{2,30}?)(?=\s*\d|\s*$|，。|；|、)/) ??
     text.match(/供应商\s*(?:是|为|改成|换成)\s*([^\s，。；;、]{2,30})/)
   const amountMatch = text.match(/金额\s*(?:改成|改为|设为)?\s*(\d[\d,]*(?:\.\d+)?)/)
-  const isUpdate = /改|调整|换|变更/.test(text) && !/新建|新增|再拆|拆一单|拆给/.test(text)
+  const isUpdate = /改|调整|换|变更/.test(text) && !/新建|新增|再拆|拆一单|拆给|外发/.test(text)
+  // 商品名提示：「把 80s 整个外发…」「只把 80s 的卡牌外发…」「80s 外发给…」
+  const productHint =
+    text.match(/(?:把|将)\s*([^\s，。；;、]{1,40}?)\s*(?:整个|全部|整套|的|拆|外发|分给)/)?.[1] ??
+    text.match(/^\s*([^\s，。；;、]{1,40}?)\s*(?:整个|全部|整套)?\s*(?:外发|拆单|拆给)/)?.[1] ??
+    null
+  const cleanedHint =
+    productHint && !/卡牌|盒子|说明书|配件|部件|订单|这个|这单/.test(productHint)
+      ? productHint.replace(/^(?:订单|这个订单|这单)/, '').trim() || null
+      : null
+  // 明说配件（卡牌/盒子…）或「只把…的 X」= 配件级；明说整个/全部/整套或
+  // 只点商品名没点配件 = 商品级整组外发（优先默认）。
+  const scope: SubcontractCommand['scope'] =
+    comp && !/整个|全部|整套/.test(text) ? 'component' : 'product'
   return {
     mode: isUpdate ? 'update' : 'create',
+    scope: isUpdate ? 'component' : scope,
+    productHint: cleanedHint,
     componentType: comp?.type ?? null,
     componentLabel: comp?.label ?? null,
     quantity: qty ? Number(qty[1].replace(/,/g, '')) : null,
@@ -1122,6 +1142,7 @@ export type MiscQueryKind =
   | 'quote_list'
   | 'exchange_rate'
   | 'product_template'
+  | 'product_library'
   | 'dieline_project'
   | 'settings'
   | 'subcontract_document'
@@ -1130,6 +1151,8 @@ export type MiscQueryKind =
 export function parseMiscQueryIntent(text: string): MiscQueryKind | null {
   if (/汇率/.test(text) && /查|多少|现在|当前/.test(text)) return 'exchange_rate'
   if (/(产品|配件)模板/.test(text) && /查|有哪些|列表/.test(text)) return 'product_template'
+  if (/有哪些产品|产品列表|商品库|产品库/.test(text)) return 'product_library'
+  if (/的规格是什么|规格有哪些|查.+的规格/.test(text) && !/订单|多少/.test(text)) return 'product_library'
   if (/刀线项目/.test(text) && /查|有哪些|列表/.test(text)) return 'dieline_project'
   if (/(提醒设置|文件必填|必填类别|当前设置)/.test(text)) return 'settings'
   if (/拆单合同|子合同打印|拆单打印/.test(text)) return 'subcontract_document'

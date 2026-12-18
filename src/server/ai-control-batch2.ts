@@ -16,6 +16,14 @@ import {
   pickCandidate,
 } from '@/lib/ai-control'
 import { ORDER_STATUS_LABELS } from '@/lib/order-status-workflow'
+import {
+  groupAllocationsByProduct,
+  normalizeProductName,
+  planComponentSplit,
+  planProductSplit,
+  type SplitComponentRef,
+  type SplitPlan,
+} from '@/lib/product-identity'
 
 import type { AssistantReply } from './dashboard-assistant'
 import {
@@ -111,6 +119,192 @@ async function buildSubcontractReply(ctx: Ctx): Promise<AssistantReply> {
   const order = await resolveOrder(ctx)
   if (!order) return needOrder(ctx, 'subcontract', '拆单')
 
+  // 配件引用（商品分组/单套用量）与商品组：拆分优先按商品整组，也可按配件
+  const refs: Record<string, SplitComponentRef> = {}
+  for (const it of order.components.items) {
+    refs[it.id] = {
+      alias: it.alias ?? null,
+      type: it.type,
+      perSetQty: typeof it.values.quantity === 'number' ? it.values.quantity : 1,
+      productGroup: it.productGroup ?? null,
+      productName: it.productName ?? null,
+    }
+  }
+  const groups = groupAllocationsByProduct(order.allocations, refs)
+  const productGroups = groups.filter((g) => !g.isSolo)
+
+  if (cmd.mode === 'create') {
+    // 1) 定拆分目标：商品级整组（默认优先）或配件级单选
+    let plan: SplitPlan
+    let targetLabel: string
+    if (cmd.scope === 'product' && productGroups.length > 0) {
+      const pick = pickCandidate(
+        productGroups,
+        cmd.productHint,
+        (g) => g.productName ?? '未命名商品',
+      )
+      if (!pick.ok) {
+        return pick.reason === 'none'
+          ? reply(
+              {
+                intent: 'subcontract',
+                message: `订单 ${order.code} 里没有商品「${cmd.productHint ?? ''}」，现有商品：${productGroups.map((g) => g.productName ?? '未命名商品').join('、')}。`,
+              },
+              ctx,
+            )
+          : ambiguous(
+              ctx,
+              'subcontract',
+              '商品',
+              pick.candidates.map(
+                (g) => `${g.productName ?? '未命名商品'}（${g.items.length} 个配件）`,
+              ),
+            )
+      }
+      const group = pick.item
+      targetLabel = `商品 ${group.productName ?? '未命名商品'} 整组（${group.items.length} 个配件）`
+      if (cmd.quantity !== null && !/套/.test(ctx.text)) {
+        plan = {
+          mode: 'product',
+          productName: group.productName,
+          items: [],
+          missing: ['整商品外发请按「套」说数量（如 3000 套），各配件件数会按单套用量自动换算'],
+        }
+      } else {
+        plan = planProductSplit(group, refs, cmd.quantity)
+      }
+    } else {
+      // 配件级：可带商品名限定（「只把 80s 的卡牌外发」），散件保持原拆分
+      let allocs = cmd.componentType
+        ? order.allocations.filter((a) => a.componentType === cmd.componentType)
+        : order.allocations
+      if (cmd.productHint) {
+        const hint = normalizeProductName(cmd.productHint)
+        const inProduct = allocs.filter((a) => {
+          const name = refs[a.componentId]?.productName
+          return name && normalizeProductName(name).includes(hint)
+        })
+        if (inProduct.length > 0) allocs = inProduct
+      }
+      const allocPick = pickCandidate(allocs, cmd.componentLabel, (a) => a.alias ?? a.componentType)
+      if (!allocPick.ok) {
+        if (allocPick.reason === 'none') {
+          return reply(
+            { intent: 'subcontract', message: `订单 ${order.code} 没有${cmd.componentLabel ?? ''}部件，无法拆单。` },
+            ctx,
+          )
+        }
+        return ambiguous(
+          ctx,
+          'subcontract',
+          '可拆部件',
+          allocPick.candidates.map(
+            (a) =>
+              `${refs[a.componentId]?.productName ?? '散件'}·${a.alias ?? a.componentType}：BOM ${fmt(a.bomQuantity)}，未分配 ${fmt(a.unallocatedQuantity)}`,
+          ),
+        )
+      }
+      const alloc = allocPick.item
+      const ref = refs[alloc.componentId]
+      const perSet = ref?.perSetQty && ref.perSetQty > 0 ? ref.perSetQty : 1
+      targetLabel = `${ref?.productName ?? order.title}·${alloc.alias ?? alloc.componentType}`
+      plan =
+        cmd.quantity === null
+          ? planComponentSplit(alloc, ref, null)
+          : /套/.test(ctx.text)
+            ? planComponentSplit(alloc, ref, cmd.quantity)
+            : planComponentSplit(alloc, ref, cmd.quantity / perSet, cmd.quantity)
+    }
+
+    // 2) 供应商
+    if (!cmd.supplierHint) {
+      return reply(
+        {
+          intent: 'subcontract',
+          message: `要把${targetLabel}拆给哪家供应商？例如「把${cmd.productHint ?? cmd.componentLabel ?? '卡牌'}整个外发给示例纸品厂 ${fmt(order.totalSets)} 套」，或「只把${cmd.productHint ?? '该商品'}的卡牌外发给示例纸品厂」。`,
+        },
+        ctx,
+      )
+    }
+    const suppliers = await listSuppliers({ activeOnly: true })
+    const supPick = pickCandidate(suppliers, cmd.supplierHint, (s) => s.name)
+    if (!supPick.ok) {
+      return supPick.reason === 'none'
+        ? reply(
+            { intent: 'subcontract', message: `供应商库里没找到「${cmd.supplierHint}」，请核对名称或先在供应商页新建。` },
+            ctx,
+          )
+        : ambiguous(ctx, 'subcontract', '供应商', supPick.candidates.map((s) => `${s.name}（${s.code}）`))
+    }
+    const supplier = supPick.item
+    const missing = plan.missing
+    const proposal: AiActionProposal = {
+      type: 'create_subcontract',
+      title: `新建拆单 · ${order.code}`,
+      summary: `为订单 ${order.code} 新建拆单草稿：${targetLabel} 分配给 ${supplier.name}`,
+      diff: [
+        { label: '订单', before: null, after: `${order.code} · ${order.title}` },
+        { label: '供应商', before: null, after: supplier.name },
+        {
+          label: '拆分方式',
+          before: null,
+          after:
+            plan.mode === 'product'
+              ? `按商品整组外发（${plan.productName ?? ''} 全部配件）`
+              : '按配件拆分（单个配件）',
+        },
+        ...plan.items.map((it) => ({
+          label: it.label,
+          before: `未分配 ${fmt(it.unallocatedBefore)}`,
+          after: `分配 ${fmt(it.allocatedQuantity)} 件（${fmt(it.sets)} 套 × ${it.perSetQty}），剩余未分配 ${fmt(it.unallocatedAfter)}`,
+        })),
+        ...(cmd.expectedDelivery
+          ? [{ label: '预计交付', before: null, after: cmd.expectedDelivery }]
+          : []),
+        ...(cmd.amount !== null ? [{ label: '金额', before: null, after: `${fmt(cmd.amount)} USD` }] : []),
+      ],
+      adminOnly: false,
+      missing,
+      payload:
+        missing.length === 0
+          ? {
+              orderId: order.id,
+              orderCode: order.code,
+              subContractId: null,
+              subContractCode: null,
+              supplierId: supplier.id,
+              supplierName: supplier.name,
+              amount: cmd.amount,
+              currency: 'USD',
+              expectedDelivery: cmd.expectedDelivery,
+              notes: null,
+              items: plan.items.map((it) => ({
+                componentId: it.componentId,
+                label: it.label,
+                allocatedQuantity: it.allocatedQuantity,
+                unitPriceIncTax: null,
+                notes: null,
+              })),
+              originalText: ctx.text.slice(0, 2000),
+              expectedBefore: null,
+            }
+          : null,
+    }
+    return reply(
+      {
+        intent: 'subcontract',
+        message:
+          missing.length === 0
+            ? `已准备为 ${order.code} 新建拆单草稿（${plan.mode === 'product' ? '按商品整组' : '按配件'}），请核对确认卡，点「允许」才创建。`
+            : `暂时不能这样拆单，原因在确认卡里：`,
+        actionProposal: proposal,
+        links: [{ href: `/orders/${order.id}`, label: `查看 ${order.code}` }],
+      },
+      ctx,
+    )
+  }
+
+  // update：仍按单个配件定位（调整草稿拆单的某一配件分配）
   const allocs = cmd.componentType
     ? order.allocations.filter((a) => a.componentType === cmd.componentType)
     : order.allocations
@@ -136,95 +330,8 @@ async function buildSubcontractReply(ctx: Ctx): Promise<AssistantReply> {
   const perSet =
     bomItem && typeof bomItem.values.quantity === 'number' ? bomItem.values.quantity : 1
   const compLabel = `${bomItem?.productName ?? order.title}·${alloc.alias ?? alloc.componentType}`
-
-  // 数量口径：说「套」按单套用量折算成件，说「件/张」或纯数字按件
   const qtyPieces =
     cmd.quantity === null ? null : /套/.test(ctx.text) ? cmd.quantity * perSet : cmd.quantity
-
-  if (cmd.mode === 'create') {
-    if (!cmd.supplierHint) {
-      return reply(
-        {
-          intent: 'subcontract',
-          message: `要把${compLabel}拆给哪家供应商？例如「把${cmd.componentLabel ?? '卡牌'}拆给示例纸品厂 ${fmt(order.totalSets)} 套」。`,
-        },
-        ctx,
-      )
-    }
-    const suppliers = await listSuppliers({ activeOnly: true })
-    const supPick = pickCandidate(suppliers, cmd.supplierHint, (s) => s.name)
-    if (!supPick.ok) {
-      return supPick.reason === 'none'
-        ? reply(
-            { intent: 'subcontract', message: `供应商库里没找到「${cmd.supplierHint}」，请核对名称或先在供应商页新建。` },
-            ctx,
-          )
-        : ambiguous(ctx, 'subcontract', '供应商', supPick.candidates.map((s) => `${s.name}（${s.code}）`))
-    }
-    const supplier = supPick.item
-    const quantity = qtyPieces ?? alloc.unallocatedQuantity
-    const missing: string[] = []
-    if (quantity <= 0) missing.push(`${compLabel}已全部分配完（未分配 0），不能再拆`)
-    if (quantity > alloc.unallocatedQuantity) {
-      missing.push(
-        `分配量 ${fmt(quantity)} 超过未分配量 ${fmt(alloc.unallocatedQuantity)}（BOM 总量 ${fmt(alloc.bomQuantity)}，已分配 ${fmt(alloc.allocatedQuantity)}），超分配会被拒绝`,
-      )
-    }
-    const proposal: AiActionProposal = {
-      type: 'create_subcontract',
-      title: `新建拆单 · ${order.code}`,
-      summary: `为订单 ${order.code} 新建拆单草稿：${compLabel} 分配给 ${supplier.name}`,
-      diff: [
-        { label: '订单', before: null, after: `${order.code} · ${order.title}` },
-        { label: '供应商', before: null, after: supplier.name },
-        { label: compLabel, before: `未分配 ${fmt(alloc.unallocatedQuantity)}`, after: `分配 ${fmt(quantity)}，剩余未分配 ${fmt(alloc.unallocatedQuantity - quantity)}` },
-        ...(cmd.expectedDelivery
-          ? [{ label: '预计交付', before: null, after: cmd.expectedDelivery }]
-          : []),
-        ...(cmd.amount !== null ? [{ label: '金额', before: null, after: `${fmt(cmd.amount)} USD` }] : []),
-      ],
-      adminOnly: false,
-      missing,
-      payload:
-        missing.length === 0
-          ? {
-              orderId: order.id,
-              orderCode: order.code,
-              subContractId: null,
-              subContractCode: null,
-              supplierId: supplier.id,
-              supplierName: supplier.name,
-              amount: cmd.amount,
-              currency: 'USD',
-              expectedDelivery: cmd.expectedDelivery,
-              notes: null,
-              items: [
-                {
-                  componentId: alloc.componentId,
-                  label: compLabel,
-                  allocatedQuantity: quantity,
-                  unitPriceIncTax: null,
-                  notes: null,
-                },
-              ],
-              originalText: ctx.text.slice(0, 2000),
-              expectedBefore: null,
-            }
-          : null,
-    }
-    return reply(
-      {
-        intent: 'subcontract',
-        message:
-          missing.length === 0
-            ? `已准备为 ${order.code} 新建拆单草稿，请核对确认卡，点「允许」才创建。`
-            : `暂时不能这样拆单，原因在确认卡里：`,
-        actionProposal: proposal,
-        links: [{ href: `/orders/${order.id}`, label: `查看 ${order.code}` }],
-      },
-      ctx,
-    )
-  }
 
   // update：定位草稿子合同
   const drafts = order.subContracts.filter(

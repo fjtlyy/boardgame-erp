@@ -34,7 +34,11 @@ import {
   ORDER_STATUS_LABELS,
 } from '@/lib/order-status-workflow'
 
-import { touchProductTemplateInTx, type ProductTemplateComponent } from './products'
+import {
+  touchProductIdentityInTx,
+  touchProductTemplateInTx,
+  type ProductTemplateComponent,
+} from './products'
 import { touchAccessoryLastValuesInTx } from './accessory-last-values'
 import { requireUser } from './auth'
 import { attachCarryReferencesInTx, OrderFileError } from './order-files'
@@ -261,7 +265,7 @@ function prepareOrderItemsFromInput(
           sets: productSets ?? null,
           components: [],
         }
-        bucket.components.push({ accessoryCode: raw.type, values })
+        bucket.components.push({ accessoryCode: raw.type, alias, values })
         groupBuckets.set(productGroup, bucket)
       }
     }
@@ -360,13 +364,21 @@ export async function createOrder(input: NewOrderInput): Promise<CreateOrderResu
         ])
       }
 
-      // 商品模板 upsert（同事务，按客户维度存，避免串客户）
+      // 商品模板 + 商品身份 upsert（同事务，按客户维度存，避免串客户；
+      // 身份层 erp.products 供 AI 建单优先整套引用，模板保留并存）
       for (const bucket of groupBuckets.values()) {
         await touchProductTemplateInTx(client, bucket.name, bucket.components, {
           customerId: data.customerId,
           sets: bucket.sets,
           sourceOrderId: ins.rows[0].id,
         })
+        await touchProductIdentityInTx(
+          client,
+          data.customerId,
+          bucket.name,
+          bucket.components,
+          ins.rows[0].id,
+        )
       }
 
       // 记录每个配件的最近一次填写值（用于下次选类型/种类自动带出，按客户维度）
@@ -496,6 +508,13 @@ export async function updateOrder(input: UpdateOrderInput): Promise<UpdateOrderR
           sets: bucket.sets,
           sourceOrderId: data.orderId,
         })
+        await touchProductIdentityInTx(
+          client,
+          data.customerId,
+          bucket.name,
+          bucket.components,
+          data.orderId,
+        )
       }
 
       for (const it of itemsWithIds) {
