@@ -178,6 +178,7 @@ describe('权限隔离（静态核查）', () => {
       'src/app/api/quotes/route.ts',
       'src/app/api/quotes/estimate/route.ts',
       'src/app/api/quotes/rates/route.ts',
+      'src/app/api/quotes/rates/sync/route.ts',
       'src/app/api/quotes/manual-costs/route.ts',
       'src/app/api/quotes/export/route.ts',
       'src/app/api/quotes/[id]/route.ts',

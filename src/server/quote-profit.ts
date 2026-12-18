@@ -28,14 +28,20 @@ import { normalizeProductName } from '@/lib/smart-order-entry'
  */
 
 export async function listExchangeRates(): Promise<ExchangeRate[]> {
-  const r = await query<{ currency: string; rate_to_cny: string; rate_date: string }>(
-    `SELECT DISTINCT ON (currency) currency, rate_to_cny::text, rate_date::text
+  const r = await query<{
+    currency: string
+    rate_to_cny: string
+    rate_date: string
+    note: string | null
+  }>(
+    `SELECT DISTINCT ON (currency) currency, rate_to_cny::text, rate_date::text, note
      FROM erp.exchange_rates ORDER BY currency, rate_date DESC`,
   )
   return r.rows.map((row) => ({
     currency: row.currency,
     rateToCny: Number(row.rate_to_cny),
     rateDate: row.rate_date,
+    note: row.note ?? null,
   }))
 }
 

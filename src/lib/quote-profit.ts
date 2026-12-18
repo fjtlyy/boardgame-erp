@@ -25,7 +25,12 @@ export type MoneyLine = {
   counted: boolean
 }
 
-export type ExchangeRate = { currency: string; rateToCny: number; rateDate: string }
+export type ExchangeRate = {
+  currency: string
+  rateToCny: number
+  rateDate: string
+  note?: string | null
+}
 
 export type OrderProfitInput = {
   revenueCurrency: string

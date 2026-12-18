@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input'
 import { aggregateProfit } from '@/lib/quote-profit'
 import { getAdminUser } from '@/server/auth'
 import { listCustomers } from '@/server/customers'
+import { ensureTodayExchangeRatesSynced } from '@/server/exchange-rate-sync'
 import {
   listExchangeRates,
   listOrderProfits,
@@ -50,6 +51,7 @@ export default async function QuotesPage({
     customerId: one(sp.customerId),
     keyword: one(sp.keyword),
   }
+  await ensureTodayExchangeRatesSynced()
   const [rows, customers, rates, quotes] = await Promise.all([
     listOrderProfits(filters),
     listCustomers({ activeOnly: true }),
@@ -106,7 +108,7 @@ export default async function QuotesPage({
         title="第一次使用：报价与利润先做什么"
         intro="本页三块：①报价测算（按历史同类订单成本或手动成本、目标毛利率反推建议报价）；②汇率维护（外币折人民币）；③订单利润与报表（已有订单的收入−成本）。三块数据来源不同，空着通常是前置数据还没准备好，不是功能没做。"
         steps={[
-          '先维护汇率：到“汇率维护”保存 USD 汇率（1 美元 = ? 元人民币）。没汇率时外币利润只能分币种列示、无法合并成人民币毛利。',
+          '先维护汇率：到“汇率维护”点击“一键同步中行汇率”（默认每天自动同步中国银行现汇买入价），或手动录入覆盖。没汇率时外币利润只能分币种列示、无法合并成人民币毛利。',
           '做报价：到“报价测算”填游戏名、套数、目标毛利率后点“测算”；没有历史同类订单时，填“手动单位成本”再测算。测算后可保存为报价记录。',
           '看利润：下方“订单利润与报表”来自已有订单及其成本（子合同/供应商发票/出口单证运费保费/费用与手动成本）。订单没有成本数据时毛利不完整，页面会标注“成本未录全”。',
         ]}

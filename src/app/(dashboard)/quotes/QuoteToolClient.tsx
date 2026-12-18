@@ -1,13 +1,19 @@
 'use client'
 
+import { RefreshCw } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 import * as React from 'react'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import type { QuoteEstimate } from '@/lib/quote-profit'
-import type { ExchangeRate } from '@/lib/quote-profit'
+import {
+  formatRateSourceLabel,
+  formatShanghaiDate,
+  isAutoSyncedNote,
+  SYNC_CURRENCIES,
+} from '@/lib/exchange-rate-sync'
+import type { ExchangeRate, QuoteEstimate } from '@/lib/quote-profit'
 import type { QuoteRecord } from '@/server/quote-profit'
 
 const selectClass = 'h-9 rounded-md border border-input bg-background px-2 text-sm'
@@ -40,10 +46,11 @@ export function QuoteToolClient({
   const [validUntil, setValidUntil] = React.useState('')
   const [estimate, setEstimate] = React.useState<QuoteEstimate | null>(null)
   const [busy, setBusy] = React.useState(false)
+  const [syncingRates, setSyncingRates] = React.useState(false)
   const [rates, setRates] = React.useState(initialRates)
   const [rateCurrency, setRateCurrency] = React.useState('USD')
   const [rateValue, setRateValue] = React.useState('')
-  const [rateDate, setRateDate] = React.useState(() => new Date().toISOString().slice(0, 10))
+  const [rateDate, setRateDate] = React.useState(() => formatShanghaiDate())
 
   async function runEstimate() {
     if (!gameName.trim()) return toast.error('请填游戏名称')
@@ -128,6 +135,57 @@ export function QuoteToolClient({
       toast.error(e instanceof Error ? e.message : '保存失败')
     } finally {
       setBusy(false)
+    }
+  }
+
+  async function syncRatesFromInternet() {
+    const today = formatShanghaiDate()
+    const manualToday = rates.filter(
+      (r) =>
+        (SYNC_CURRENCIES as readonly string[]).includes(r.currency) &&
+        r.rateDate === today &&
+        !isAutoSyncedNote(r.note),
+    )
+
+    let overwriteManual = false
+    if (manualToday.length > 0) {
+      const names = manualToday.map((r) => r.currency).join('、')
+      overwriteManual = window.confirm(
+        `今日（${today}）已有手动维护的 ${names} 汇率。\n点击“确定”覆盖今日手动汇率；点击“取消”保留手动汇率并仅同步其余币种。`,
+      )
+    }
+
+    setSyncingRates(true)
+    try {
+      const res = await fetch('/api/quotes/rates/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ overwriteManual }),
+      })
+      const data = await res.json()
+      if (!res.ok || !data.ok) throw new Error(data.error ?? '联网同步失败')
+      setRates(data.rates as ExchangeRate[])
+      const updated = (data.updatedCurrencies as string[] | undefined) ?? []
+      const skipped = (data.skippedManualCurrencies as string[] | undefined) ?? []
+      const sourceLabel = (data.sourceLabel as string | undefined) ?? '中国银行现汇买入价'
+      if (data.isFallback) {
+        toast.warning(
+          `${data.fallbackReason ?? '已切换备源'}：已更新 ${updated.join('、') || '无'}（${sourceLabel}）`,
+        )
+      } else if (updated.length > 0) {
+        toast.success(
+          `已同步 ${updated.join('、')}（${sourceLabel}）${
+            skipped.length > 0 ? `；保留今日手动：${skipped.join('、')}` : ''
+          }`,
+        )
+      } else {
+        toast.info(`今日汇率均为手动维护（${skipped.join('、')}），未覆盖`)
+      }
+      router.refresh()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : '联网同步失败')
+    } finally {
+      setSyncingRates(false)
     }
   }
 
@@ -231,11 +289,48 @@ export function QuoteToolClient({
       </section>
 
       <section id="exchange-rates" className="scroll-mt-24 rounded-lg border bg-card p-4 space-y-3">
-        <h2 className="font-semibold">汇率维护</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-semibold">汇率维护</h2>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={syncRatesFromInternet}
+            disabled={busy || syncingRates}
+          >
+            <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${syncingRates ? 'animate-spin' : ''}`} />
+            {syncingRates ? '同步中...' : '一键同步中行汇率'}
+          </Button>
+        </div>
         <p className="text-sm text-muted-foreground">
-          1 单位外币 = ? 元人民币。利润折算与外币报价都用这里的最新汇率；
-          当前：{rates.length ? rates.map((r) => `${r.currency} ${r.rateToCny}（${r.rateDate}）`).join('；') : '未维护，利润将分币种列示'}
+          1 单位外币 = ? 元人民币。口径：中国银行现汇买入价（USD / EUR / GBP），系统每日自动同步一次；自动同步不覆盖当日手动维护的汇率。
         </p>
+        {rates.length === 0 ? (
+          <p className="text-sm text-muted-foreground">当前尚未维护任何汇率，可点击右上角“一键同步中行汇率”或下方手动录入。</p>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            {rates.map((r) => (
+              <button
+                key={r.currency}
+                type="button"
+                onClick={() => {
+                  setRateCurrency(r.currency)
+                  setRateValue(String(r.rateToCny))
+                  setRateDate(r.rateDate)
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md border bg-muted/40 px-2.5 py-1 text-xs hover:bg-muted transition-colors"
+                title="点击回填到下方输入框以便微调"
+              >
+                <span className="font-semibold">{r.currency}</span>
+                <span>{r.rateToCny}</span>
+                <span className="text-muted-foreground">· {r.rateDate}</span>
+                <span className="rounded bg-background px-1.5 py-0.5 text-[11px] text-muted-foreground border">
+                  {formatRateSourceLabel(r.note)}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
         <div className="flex flex-wrap items-end gap-3">
           <label className="text-sm">
             币种
@@ -251,7 +346,7 @@ export function QuoteToolClient({
             日期
             <Input type="date" value={rateDate} onChange={(e) => setRateDate(e.target.value)} />
           </label>
-          <Button variant="outline" onClick={saveRate} disabled={busy}>保存汇率</Button>
+          <Button variant="outline" onClick={saveRate} disabled={busy || syncingRates}>保存汇率</Button>
         </div>
       </section>
 
