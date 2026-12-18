@@ -780,6 +780,131 @@ function V2ModelScene({
     )
   }
 
+  if (spec.kind === 'boardgame_accessory') {
+    const { shape, widthMm: W, heightMm: H, depthMm: D, cols, rows } = spec
+    if (shape === 'standee') {
+      return (
+        <group>
+          <mesh position={[0, 4, 0]}>
+            <boxGeometry args={[W * 1.15, 8, 30]} />
+            <meshStandardMaterial color="#334155" roughness={0.7} transparent={xray} opacity={op} />
+            {showEdges ? <Edges color="#0f172a" /> : null}
+          </mesh>
+          <Panel width={W} height={H} position={[0, H / 2 + 6, 0]} texture={artwork} color="#7c3aed" opacity={op} showEdges={showEdges} />
+          <Panel width={W * 0.5} height={12} position={[0, 8, 0]} color="#5b21b6" opacity={op} showEdges={showEdges} />
+        </group>
+      )
+    }
+    if (shape === 'paper_insert') {
+      const wallH = Math.max(12, D * (0.25 + 0.75 * clamp01(fold)))
+      return (
+        <group>
+          <mesh position={[0, 2, 0]}>
+            <boxGeometry args={[W, 4, H]} />
+            <meshStandardMaterial color="#e2e8f0" roughness={0.75} transparent={xray} opacity={op} />
+            {showEdges ? <Edges color="#64748b" /> : null}
+          </mesh>
+          <Panel width={W} height={wallH} position={[0, wallH / 2, H / 2]} texture={artwork} color="#0f766e" opacity={op} showEdges={showEdges} />
+          <Panel width={W} height={wallH} position={[0, wallH / 2, -H / 2]} color="#115e59" opacity={op} showEdges={showEdges} />
+          <Panel width={H} height={wallH} position={[-W / 2, wallH / 2, 0]} rotation={[0, Math.PI / 2, 0]} color="#134e4a" opacity={op} showEdges={showEdges} />
+          <Panel width={H} height={wallH} position={[W / 2, wallH / 2, 0]} rotation={[0, Math.PI / 2, 0]} color="#134e4a" opacity={op} showEdges={showEdges} />
+          {Array.from({ length: Math.max(0, cols - 1) }).map((_, index) => (
+            <Panel key={`col-${index}`} width={H} height={wallH * 0.82} position={[-W / 2 + (W * (index + 1)) / cols, wallH * 0.41, 0]} rotation={[0, Math.PI / 2, 0]} color="#99f6e4" opacity={op * 0.9} showEdges={showEdges} />
+          ))}
+          {Array.from({ length: Math.max(0, rows - 1) }).map((_, index) => (
+            <Panel key={`row-${index}`} width={W} height={wallH * 0.82} position={[0, wallH * 0.41, -H / 2 + (H * (index + 1)) / rows]} color="#5eead4" opacity={op * 0.9} showEdges={showEdges} />
+          ))}
+        </group>
+      )
+    }
+    if (shape === 'game_tiles' || shape === 'token_sheet') {
+      const shownCols = Math.min(cols, 8)
+      const shownRows = Math.min(rows, 6)
+      const cellW = W / Math.max(1, cols)
+      const cellH = H / Math.max(1, rows)
+      return (
+        <group>
+          <Panel width={W} height={H} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} color="#475569" opacity={op} showEdges={showEdges} />
+          {Array.from({ length: shownRows }).map((_, row) =>
+            Array.from({ length: shownCols }).map((__, col) => {
+              const x = -W / 2 + cellW * (col + 0.5)
+              const z = -H / 2 + cellH * (row + 0.5)
+              return shape === 'token_sheet' ? (
+                <mesh key={`${row}-${col}`} position={[x, 3, z]}>
+                  <cylinderGeometry args={[Math.min(cellW, cellH) * 0.38, Math.min(cellW, cellH) * 0.38, 5, 28]} />
+                  <meshStandardMaterial color="#f59e0b" roughness={0.65} transparent={xray} opacity={op} />
+                  {showEdges ? <Edges color="#92400e" /> : null}
+                </mesh>
+              ) : (
+                <mesh key={`${row}-${col}`} position={[x, 3, z]}>
+                  <boxGeometry args={[cellW * 0.82, 6, cellH * 0.82]} />
+                  <meshStandardMaterial color="#0ea5e9" roughness={0.65} transparent={xray} opacity={op} />
+                  {showEdges ? <Edges color="#075985" /> : null}
+                </mesh>
+              )
+            }),
+          )}
+        </group>
+      )
+    }
+    if (shape === 'game_map') {
+      const panelW = W / Math.max(1, cols)
+      const panelH = H / Math.max(1, rows)
+      const angle = deg(fold * 145)
+      return (
+        <group position={[0, 4, 0]}>
+          {Array.from({ length: rows }).map((_, row) =>
+            Array.from({ length: cols }).map((__, col) => (
+              <group
+                key={`${row}-${col}`}
+                position={[(col - (cols - 1) / 2) * panelW, row * 1.5, (row - (rows - 1) / 2) * panelH]}
+                rotation={[rows > 1 && row === rows - 1 ? -angle * 0.35 : 0, 0, cols > 1 && col === cols - 1 ? angle * 0.45 : 0]}
+              >
+                <Panel width={panelW - 2} height={panelH - 2} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} color="#15803d" opacity={op} showEdges={showEdges} />
+              </group>
+            )),
+          )}
+        </group>
+      )
+    }
+    if (shape === 'score_pad') {
+      const stackH = Math.max(8, D)
+      return (
+        <group>
+          <mesh position={[0, stackH / 2, 0]}>
+            <boxGeometry args={[W, stackH, H]} />
+            <meshStandardMaterial color="#f8fafc" roughness={0.8} transparent={xray} opacity={op} />
+            {showEdges ? <Edges color="#94a3b8" /> : null}
+          </mesh>
+          <group position={[0, stackH + openRatio * 35, -H / 2]} rotation={[-deg(openRatio * 55), 0, 0]}>
+            <Panel width={W} height={H} position={[0, 0, H / 2]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} color="#e11d48" opacity={op} showEdges={showEdges} />
+          </group>
+          <mesh position={[0, stackH + 1, -H / 2 + 7]}>
+            <boxGeometry args={[W, 2, 14]} />
+            <meshStandardMaterial color="#881337" roughness={0.7} transparent={xray} opacity={op} />
+          </mesh>
+        </group>
+      )
+    }
+    // player_board / standee_base
+    return (
+      <group>
+        <mesh position={[0, Math.max(2, D) / 2, 0]}>
+          <boxGeometry args={[W, Math.max(3, D * 2), H]} />
+          <meshStandardMaterial color={shape === 'standee_base' ? '#334155' : '#2563eb'} roughness={0.65} transparent={xray} opacity={op} />
+          {showEdges ? <Edges color="#1e3a8a" /> : null}
+        </mesh>
+        <Panel width={W - 4} height={H - 4} position={[0, Math.max(3, D * 2) + 0.6, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} color={shape === 'standee_base' ? '#475569' : '#3b82f6'} opacity={op} showEdges={showEdges} />
+        {shape === 'standee_base' ? (
+          <mesh position={[0, Math.max(3, D * 2) + 1.2, 0]}>
+            <boxGeometry args={[W * 0.52, 1.4, Math.max(3, D + 0.4)]} />
+            <meshStandardMaterial color="#020617" roughness={0.8} />
+          </mesh>
+        ) : null}
+      </group>
+    )
+  }
+
   // hang_tag
   const { widthMm: W, heightMm: H, holeDiameterMm: hd, holeOffsetTopMm: ht, folded } = spec
   const foldAngle = folded ? deg(fold * 165) : 0
@@ -854,6 +979,10 @@ export function BoxScene({
       L = v2Preview.boxLengthMm
       W = v2Preview.boxWidthMm
       H = v2Preview.boxHeightMm
+    } else if (v2Preview.kind === 'boardgame_accessory') {
+      L = v2Preview.widthMm
+      W = v2Preview.shape === 'standee' ? 40 : v2Preview.heightMm
+      H = v2Preview.shape === 'standee' ? v2Preview.heightMm : Math.max(18, v2Preview.depthMm)
     } else if (v2Preview.kind === 'hang_tag') {
       L = v2Preview.widthMm
       W = 12
@@ -866,7 +995,7 @@ export function BoxScene({
 
   return (
     <Canvas
-      key={v2Preview?.kind === 'packaging_extra' ? v2Preview.shape : v2Preview?.kind ?? dieline?.boxType ?? (rigid ? 'rigid' : 'card')}
+      key={v2Preview?.kind === 'packaging_extra' || v2Preview?.kind === 'boardgame_accessory' ? v2Preview.shape : v2Preview?.kind ?? dieline?.boxType ?? (rigid ? 'rigid' : 'card')}
       shadows
       dpr={[1, 1.75]}
       camera={{ position: [distance, distance * 0.72, distance * 1.15], fov: 42, near: 0.05, far: 100 }}

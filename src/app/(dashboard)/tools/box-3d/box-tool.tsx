@@ -86,6 +86,19 @@ import {
   buildTubeBoxDieline,
 } from '@/lib/dieline/templates-packaging-extra'
 import {
+  buildGameMapDieline,
+  buildGameTilesDieline,
+  buildPaperInsertDieline,
+  buildPlayerBoardDieline,
+  buildScorePadDieline,
+  buildStandeeBaseDieline,
+  buildStandeeDieline,
+  buildTokenSheetDieline,
+  type AccessoryTokenShape,
+  type GameMapFoldType,
+  type ScorePadGlueEdge,
+} from '@/lib/dieline/templates-accessories-extra'
+import {
   buildBellyBandDieline,
   buildHangTagDieline,
   buildLeafletDieline,
@@ -262,6 +275,112 @@ const EXTRA_PACKAGING_FIELDS: Partial<Record<V2TemplateId, ExtraField[]>> = {
   ],
 }
 
+const ACCESSORY_FIELDS: Partial<Record<V2TemplateId, ExtraField[]>> = {
+  player_board: [
+    { key: 'widthMm', label: '面板宽 W', min: 80, max: 500 },
+    { key: 'heightMm', label: '面板高 H', min: 60, max: 400 },
+    { key: 'boardThicknessMm', label: '灰板厚', min: 1, max: 3.5, step: 0.5 },
+    { key: 'wrapMm', label: '包边 (mm)', min: 8, max: 25 },
+    { key: 'radiusMm', label: '圆角 R', min: 0, max: 20, step: 0.5 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 10, step: 0.5 },
+    { key: 'safeMm', label: '安全区', min: 2, max: 15, step: 0.5 },
+  ],
+  standee: [
+    { key: 'widthMm', label: '立牌宽 W', min: 25, max: 180 },
+    { key: 'heightMm', label: '立牌高 H', min: 35, max: 260 },
+    { key: 'tabWidthMm', label: '插脚宽', min: 12, max: 120 },
+    { key: 'tabHeightMm', label: '插脚高', min: 5, max: 25 },
+    { key: 'thicknessMm', label: '板厚 (mm)', min: 1, max: 3.5, step: 0.5 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 10, step: 0.5 },
+    { key: 'safeMm', label: '安全区', min: 2, max: 15, step: 0.5 },
+  ],
+  standee_base: [
+    { key: 'lengthMm', label: '底座长 L', min: 30, max: 180 },
+    { key: 'widthMm', label: '底座宽 W', min: 18, max: 100 },
+    { key: 'slotLengthMm', label: '插槽长', min: 12, max: 140 },
+    { key: 'boardThicknessMm', label: '立牌板厚', min: 1, max: 3.5, step: 0.5 },
+    { key: 'clearanceMm', label: '插槽间隙', min: 0, max: 1.5, step: 0.1 },
+    { key: 'radiusMm', label: '圆角 R', min: 0, max: 20, step: 0.5 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 10, step: 0.5 },
+  ],
+  game_tiles: [
+    { key: 'sheetWidthMm', label: '板材宽 W', min: 100, max: 700 },
+    { key: 'sheetHeightMm', label: '板材高 H', min: 100, max: 700 },
+    { key: 'tileWidthMm', label: '拼块宽', min: 25, max: 250 },
+    { key: 'tileHeightMm', label: '拼块高', min: 25, max: 250 },
+    { key: 'marginMm', label: '板边距', min: 5, max: 30 },
+    { key: 'gapMm', label: '拼块间距', min: 0, max: 20, step: 0.5 },
+    { key: 'radiusMm', label: '圆角 R', min: 0, max: 20, step: 0.5 },
+    { key: 'boardThicknessMm', label: '灰板厚', min: 1, max: 3.5, step: 0.5 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 10, step: 0.5 },
+  ],
+  token_sheet: [
+    { key: 'sheetWidthMm', label: '纸张宽 W', min: 100, max: 700 },
+    { key: 'sheetHeightMm', label: '纸张高 H', min: 100, max: 700 },
+    { key: 'tokenSizeMm', label: '筹码尺寸', min: 10, max: 120 },
+    { key: 'targetQuantity', label: '目标数量', min: 1, max: 500 },
+    { key: 'marginMm', label: '纸边距', min: 5, max: 30 },
+    { key: 'gapMm', label: '筹码间距', min: 0, max: 20, step: 0.5 },
+    { key: 'thicknessMm', label: '纸厚 (mm)', min: 0.25, max: 2, step: 0.05 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 10, step: 0.5 },
+  ],
+  paper_insert: [
+    { key: 'lengthMm', label: '内托长 L', min: 60, max: 600 },
+    { key: 'widthMm', label: '内托宽 W', min: 50, max: 500 },
+    { key: 'heightMm', label: '内托高 H', min: 15, max: 180 },
+    { key: 'dividerCols', label: '分隔列数', min: 1, max: 8 },
+    { key: 'dividerRows', label: '分隔行数', min: 1, max: 8 },
+    { key: 'glueFlapMm', label: '粘口 (mm)', min: 8, max: 30 },
+    { key: 'thicknessMm', label: '纸厚 (mm)', min: 0.25, max: 2, step: 0.05 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 10, step: 0.5 },
+  ],
+  game_map: [
+    { key: 'widthMm', label: '展开宽 W', min: 120, max: 1200 },
+    { key: 'heightMm', label: '展开高 H', min: 100, max: 900 },
+    { key: 'paperThicknessMm', label: '纸厚 (mm)', min: 0.08, max: 0.8, step: 0.01 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 10, step: 0.5 },
+    { key: 'safeMm', label: '安全区', min: 2, max: 20, step: 0.5 },
+  ],
+  score_pad: [
+    { key: 'widthMm', label: '页面宽 W', min: 60, max: 350 },
+    { key: 'heightMm', label: '页面高 H', min: 80, max: 450 },
+    { key: 'pages', label: '页数', min: 10, max: 300 },
+    { key: 'glueWidthMm', label: '胶装边宽', min: 6, max: 30 },
+    { key: 'tearOffsetMm', label: '撕线位置', min: 8, max: 60 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 10, step: 0.5 },
+    { key: 'safeMm', label: '安全区', min: 2, max: 20, step: 0.5 },
+  ],
+}
+
+type AccessorySelect = { key: string; label: string; options: Array<{ value: string; label: string }> }
+const ACCESSORY_SELECTS: Partial<Record<V2TemplateId, AccessorySelect>> = {
+  token_sheet: {
+    key: 'tokenShape', label: '筹码形状',
+    options: [
+      { value: 'circle', label: '圆形' },
+      { value: 'square', label: '方形' },
+      { value: 'hex', label: '六边形' },
+    ],
+  },
+  game_map: {
+    key: 'foldType', label: '地图折法',
+    options: [
+      { value: 'flat', label: '平板无折' },
+      { value: 'bi_fold', label: '对折' },
+      { value: 'quad_fold', label: '四折' },
+      { value: 'six_fold', label: '六折' },
+      { value: 'accordion', label: '风琴三折' },
+    ],
+  },
+  score_pad: {
+    key: 'glueEdge', label: '胶装边',
+    options: [
+      { value: 'top', label: '顶部胶装' },
+      { value: 'left', label: '左侧胶装' },
+    ],
+  },
+}
+
 export function BoxTool() {
   const [category, setCategory] = useState<'all' | DielineCategory>('all')
   const [search, setSearch] = useState('')
@@ -276,8 +395,11 @@ export function BoxTool() {
       typeof params[key] === 'number' ? (params[key] as number) : fallback,
     [params],
   )
-  const strParam = (key: string, fallback: string) =>
-    typeof params[key] === 'string' ? (params[key] as string) : fallback
+  const strParam = useCallback(
+    (key: string, fallback: string) =>
+      typeof params[key] === 'string' ? (params[key] as string) : fallback,
+    [params],
+  )
   const boolParam = (key: string, fallback = false) =>
     typeof params[key] === 'boolean' ? (params[key] as boolean) : fallback
   function setParam(key: string, value: DielineParamValue) {
@@ -626,6 +748,59 @@ export function BoxTool() {
           sideMm: numParam('sideMm'), lengthMm: numParam('lengthMm'), thicknessMm: numParam('thicknessMm'),
           glueFlapMm: numParam('glueFlapMm'), bleedMm: numParam('bleedMm'),
         })
+      } else if (template === 'player_board') {
+        v2Doc = buildPlayerBoardDieline({
+          widthMm: numParam('widthMm'), heightMm: numParam('heightMm'),
+          boardThicknessMm: numParam('boardThicknessMm'), wrapMm: numParam('wrapMm'),
+          radiusMm: numParam('radiusMm'), bleedMm: numParam('bleedMm'), safeMm: numParam('safeMm'),
+        })
+      } else if (template === 'standee') {
+        v2Doc = buildStandeeDieline({
+          widthMm: numParam('widthMm'), heightMm: numParam('heightMm'),
+          tabWidthMm: numParam('tabWidthMm'), tabHeightMm: numParam('tabHeightMm'),
+          thicknessMm: numParam('thicknessMm'), bleedMm: numParam('bleedMm'), safeMm: numParam('safeMm'),
+        })
+      } else if (template === 'standee_base') {
+        v2Doc = buildStandeeBaseDieline({
+          lengthMm: numParam('lengthMm'), widthMm: numParam('widthMm'),
+          slotLengthMm: numParam('slotLengthMm'), boardThicknessMm: numParam('boardThicknessMm'),
+          clearanceMm: numParam('clearanceMm'), radiusMm: numParam('radiusMm'), bleedMm: numParam('bleedMm'),
+        })
+      } else if (template === 'game_tiles') {
+        v2Doc = buildGameTilesDieline({
+          sheetWidthMm: numParam('sheetWidthMm'), sheetHeightMm: numParam('sheetHeightMm'),
+          tileWidthMm: numParam('tileWidthMm'), tileHeightMm: numParam('tileHeightMm'),
+          marginMm: numParam('marginMm'), gapMm: numParam('gapMm'), radiusMm: numParam('radiusMm'),
+          bleedMm: numParam('bleedMm'), boardThicknessMm: numParam('boardThicknessMm'),
+        })
+      } else if (template === 'token_sheet') {
+        v2Doc = buildTokenSheetDieline({
+          sheetWidthMm: numParam('sheetWidthMm'), sheetHeightMm: numParam('sheetHeightMm'),
+          tokenShape: strParam('tokenShape', 'circle') as AccessoryTokenShape,
+          tokenSizeMm: numParam('tokenSizeMm'), targetQuantity: numParam('targetQuantity'),
+          marginMm: numParam('marginMm'), gapMm: numParam('gapMm'),
+          bleedMm: numParam('bleedMm'), thicknessMm: numParam('thicknessMm'),
+        })
+      } else if (template === 'paper_insert') {
+        v2Doc = buildPaperInsertDieline({
+          lengthMm: numParam('lengthMm'), widthMm: numParam('widthMm'), heightMm: numParam('heightMm'),
+          dividerCols: numParam('dividerCols'), dividerRows: numParam('dividerRows'),
+          glueFlapMm: numParam('glueFlapMm'), thicknessMm: numParam('thicknessMm'), bleedMm: numParam('bleedMm'),
+        })
+      } else if (template === 'game_map') {
+        v2Doc = buildGameMapDieline({
+          widthMm: numParam('widthMm'), heightMm: numParam('heightMm'),
+          foldType: strParam('foldType', 'quad_fold') as GameMapFoldType,
+          bleedMm: numParam('bleedMm'), safeMm: numParam('safeMm'),
+          paperThicknessMm: numParam('paperThicknessMm'),
+        })
+      } else if (template === 'score_pad') {
+        v2Doc = buildScorePadDieline({
+          widthMm: numParam('widthMm'), heightMm: numParam('heightMm'), pages: numParam('pages'),
+          glueEdge: strParam('glueEdge', 'top') as ScorePadGlueEdge,
+          glueWidthMm: numParam('glueWidthMm'), tearOffsetMm: numParam('tearOffsetMm'),
+          bleedMm: numParam('bleedMm'), safeMm: numParam('safeMm'),
+        })
       } else if (template === 'board') {
         v2Doc = buildBoardDieline({
           widthMm: boardW,
@@ -758,6 +933,7 @@ export function BoxTool() {
     tagHoleTop,
     tagFolded,
     numParam,
+    strParam,
   ])
 
   const { dieline, card, rigid, v2Doc } = result
@@ -1121,6 +1297,38 @@ export function BoxTool() {
             {EXTRA_PACKAGING_FIELDS[template] ? (
               <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
                 {EXTRA_PACKAGING_FIELDS[template]?.map((field) => (
+                  <NumberField
+                    key={field.key}
+                    label={field.label}
+                    value={numParam(field.key)}
+                    onChange={setNumParam(field.key)}
+                    min={field.min}
+                    max={field.max}
+                    step={field.step}
+                  />
+                ))}
+              </div>
+            ) : null}
+
+            {ACCESSORY_FIELDS[template] ? (
+              <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+                {ACCESSORY_SELECTS[template] ? (
+                  <div className="space-y-1.5">
+                    <Label className="text-xs">{ACCESSORY_SELECTS[template]?.label}</Label>
+                    <Select
+                      value={strParam(ACCESSORY_SELECTS[template]?.key ?? '', ACCESSORY_SELECTS[template]?.options[0]?.value ?? '')}
+                      onValueChange={(value) => setParam(ACCESSORY_SELECTS[template]?.key ?? '', value)}
+                    >
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {ACCESSORY_SELECTS[template]?.options.map((option) => (
+                          <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                ) : null}
+                {ACCESSORY_FIELDS[template]?.map((field) => (
                   <NumberField
                     key={field.key}
                     label={field.label}

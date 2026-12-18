@@ -45,7 +45,7 @@ describe('packaging template completion batch', () => {
       expect(DEFAULT_TEMPLATE_PARAMS[id]).toBeTruthy()
       expect(defaultParamsByTemplate()[id]).toEqual(DEFAULT_TEMPLATE_PARAMS[id])
     }
-    expect(DIELINE_CATALOG).toHaveLength(24)
+    expect(DIELINE_CATALOG).toHaveLength(32)
   })
 
   it('builds complete multi-part geometry with factory-confirmation warnings', () => {

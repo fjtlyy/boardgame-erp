@@ -43,6 +43,14 @@ export type V2TemplateId =
   | 'octagon_box'
   | 'tube_box'
   | 'triangle_box'
+  | 'player_board'
+  | 'standee'
+  | 'standee_base'
+  | 'game_tiles'
+  | 'token_sheet'
+  | 'paper_insert'
+  | 'game_map'
+  | 'score_pad'
 
 export type CatalogItem = {
   id: V2TemplateId
@@ -276,6 +284,46 @@ export const DIELINE_CATALOG: CatalogItem[] = [
     summary: '等边三角柱盒身加两件三角端盖', defaultSize: '边长 90×长 220 mm', multiPart: true, has3d: true, isLegacy: false,
     factoryNote: '端盖粘合翼与转角压线待工厂确认',
   },
+  {
+    id: 'player_board', category: 'boardgame', nameZh: '玩家面板', nameEn: 'Player Board',
+    summary: '灰板玩家面板，含面纸、灰板芯与背纸', defaultSize: '220×160 mm', multiPart: true, has3d: true, isLegacy: false,
+    factoryNote: '包边、圆角与背纸贴合公差待工厂确认',
+  },
+  {
+    id: 'standee', category: 'boardgame', nameZh: '桌游立牌', nameEn: 'Game Standee',
+    summary: '带底部插脚的参数化立牌轮廓', defaultSize: '55×90 mm', multiPart: false, has3d: true, isLegacy: false,
+    factoryNote: '角色剪影与插脚倒角待工厂确认',
+  },
+  {
+    id: 'standee_base', category: 'boardgame', nameZh: '立牌底座', nameEn: 'Standee Base',
+    summary: '按立牌板厚和间隙计算插槽的底座', defaultSize: '55×28 mm', multiPart: false, has3d: true, isLegacy: false,
+    factoryNote: '插槽松紧与底座材料待工厂确认',
+  },
+  {
+    id: 'game_tiles', category: 'boardgame', nameZh: '桌游拼块', nameEn: 'Game Tiles',
+    summary: '方形/矩形拼块在板材上的阵列排版', defaultSize: '60×60 mm × 8', multiPart: false, has3d: true, isLegacy: false,
+    factoryNote: '拼块间距、圆角与桥位待工厂确认',
+  },
+  {
+    id: 'token_sheet', category: 'boardgame', nameZh: '筹码排版', nameEn: 'Token Sheet Layout',
+    summary: '按目标数量排版圆/方/六边形纸质筹码', defaultSize: 'Ø25 mm × 40', multiPart: false, has3d: true, isLegacy: false,
+    factoryNote: '纸质筹码刀距与脱模方式待工厂确认',
+  },
+  {
+    id: 'paper_insert', category: 'boardgame', nameZh: '纸质内托', nameEn: 'Paper Insert Tray',
+    summary: '一体折叠纸内托，含多格分隔定位线', defaultSize: '280×200×45 mm', multiPart: false, has3d: true, isLegacy: false,
+    factoryNote: '独立隔片插槽与转角粘合待工厂确认',
+  },
+  {
+    id: 'game_map', category: 'boardgame', nameZh: '桌游地图', nameEn: 'Game Map',
+    summary: '平板/对折/四折/六折/风琴折纸质地图', defaultSize: '560×420 mm', multiPart: false, has3d: true, isLegacy: false,
+    factoryNote: '折页顺序与双面套准待印厂确认',
+  },
+  {
+    id: 'score_pad', category: 'boardgame', nameZh: '记分本', nameEn: 'Score Pad',
+    summary: '顶部/左侧胶装记分本，含撕线与封面底卡', defaultSize: '140×200 mm × 50页', multiPart: true, has3d: true, isLegacy: false,
+    factoryNote: '胶装强度与撕线齿距待印厂确认',
+  },
 ]
 
 export type Point2D = { x: number; y: number }
@@ -475,6 +523,23 @@ export type Dieline3dSpec =
       widthMm: number
       heightMm: number
       lidDepthMm?: number
+    }
+  | {
+      kind: 'boardgame_accessory'
+      shape:
+        | 'player_board'
+        | 'standee'
+        | 'standee_base'
+        | 'game_tiles'
+        | 'token_sheet'
+        | 'paper_insert'
+        | 'game_map'
+        | 'score_pad'
+      widthMm: number
+      heightMm: number
+      depthMm: number
+      cols: number
+      rows: number
     }
   | {
       kind: 'hang_tag'

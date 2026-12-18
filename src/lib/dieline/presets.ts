@@ -39,6 +39,14 @@ const VALID_TEMPLATES = [
   'octagon_box',
   'tube_box',
   'triangle_box',
+  'player_board',
+  'standee',
+  'standee_base',
+  'game_tiles',
+  'token_sheet',
+  'paper_insert',
+  'game_map',
+  'score_pad',
 ] as const
 
 export type DielineParamValue = number | string | boolean
@@ -154,12 +162,21 @@ export const DEFAULT_TEMPLATE_PARAMS: DielineParamsByTemplate = {
   octagon_box: { sideMm: 45, heightMm: 90, lidHeightMm: 35, thicknessMm: 0.6, glueFlapMm: 12, clearanceMm: 1, bleedMm: 3 },
   tube_box: { diameterMm: 90, heightMm: 180, lidHeightMm: 35, overlapMm: 15, thicknessMm: 0.8, clearanceMm: 1, bleedMm: 3 },
   triangle_box: { sideMm: 90, lengthMm: 220, thicknessMm: 0.6, glueFlapMm: 12, bleedMm: 3 },
+  player_board: { widthMm: 220, heightMm: 160, boardThicknessMm: 2, wrapMm: 15, radiusMm: 5, bleedMm: 3, safeMm: 5 },
+  standee: { widthMm: 55, heightMm: 90, tabWidthMm: 28, tabHeightMm: 10, thicknessMm: 2, bleedMm: 3, safeMm: 3 },
+  standee_base: { lengthMm: 55, widthMm: 28, slotLengthMm: 28, boardThicknessMm: 2, clearanceMm: 0.4, radiusMm: 6, bleedMm: 3 },
+  game_tiles: { sheetWidthMm: 280, sheetHeightMm: 200, tileWidthMm: 60, tileHeightMm: 60, marginMm: 10, gapMm: 4, radiusMm: 4, bleedMm: 3, boardThicknessMm: 2 },
+  token_sheet: { sheetWidthMm: 280, sheetHeightMm: 200, tokenShape: 'circle', tokenSizeMm: 25, targetQuantity: 40, marginMm: 10, gapMm: 4, bleedMm: 3, thicknessMm: 0.8 },
+  paper_insert: { lengthMm: 280, widthMm: 200, heightMm: 45, dividerCols: 2, dividerRows: 2, glueFlapMm: 12, thicknessMm: 0.6, bleedMm: 3 },
+  game_map: { widthMm: 560, heightMm: 420, foldType: 'quad_fold', bleedMm: 3, safeMm: 5, paperThicknessMm: 0.25 },
+  score_pad: { widthMm: 140, heightMm: 200, pages: 50, glueEdge: 'top', glueWidthMm: 12, tearOffsetMm: 18, bleedMm: 3, safeMm: 5 },
 }
 
 const ENUM_PARAMS: Record<string, readonly string[]> = {
   tabPosition: ['left', 'center', 'right'],
-  foldType: ['flat', 'quad_fold', 'six_fold', 'bi_fold', 'tri_roll', 'tri_z', 'gate_fold', 'cross_fold', 'saddle_booklet'],
+  foldType: ['flat', 'quad_fold', 'six_fold', 'bi_fold', 'tri_roll', 'tri_z', 'gate_fold', 'cross_fold', 'saddle_booklet', 'accordion'],
   tokenShape: ['circle', 'square', 'hex'],
+  glueEdge: ['top', 'left'],
 }
 
 function isValidParamValue(key: string, value: unknown, fallback: DielineParamValue): value is DielineParamValue {
