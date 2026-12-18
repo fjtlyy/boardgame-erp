@@ -47,6 +47,20 @@ const VALID_TEMPLATES = [
   'paper_insert',
   'game_map',
   'score_pad',
+  'perfect_bound',
+  'hardcover_case',
+  'dust_jacket',
+  'spiral_book',
+  'accordion_manual',
+  'single_sheet_manual',
+  'booklet_cover',
+  'label',
+  'sticker_sheet',
+  'envelope',
+  'business_card',
+  'flyer',
+  'postcard',
+  'wrapping_paper',
 ] as const
 
 export type DielineParamValue = number | string | boolean
@@ -170,6 +184,20 @@ export const DEFAULT_TEMPLATE_PARAMS: DielineParamsByTemplate = {
   paper_insert: { lengthMm: 280, widthMm: 200, heightMm: 45, dividerCols: 2, dividerRows: 2, glueFlapMm: 12, thicknessMm: 0.6, bleedMm: 3 },
   game_map: { widthMm: 560, heightMm: 420, foldType: 'quad_fold', bleedMm: 3, safeMm: 5, paperThicknessMm: 0.25 },
   score_pad: { widthMm: 140, heightMm: 200, pages: 50, glueEdge: 'top', glueWidthMm: 12, tearOffsetMm: 18, bleedMm: 3, safeMm: 5 },
+  perfect_bound: { pageWidthMm: 170, pageHeightMm: 240, pages: 96, paperThicknessMm: 0.12, spineWidthMm: 0, hingeMm: 7, bleedMm: 3, safeMm: 5 },
+  hardcover_case: { trimWidthMm: 170, trimHeightMm: 240, spineWidthMm: 18, boardThicknessMm: 2.5, squareMm: 3, hingeGapMm: 7, turnInMm: 15, bleedMm: 3 },
+  dust_jacket: { bookWidthMm: 170, bookHeightMm: 240, spineWidthMm: 20, flapWidthMm: 80, bleedMm: 3, safeMm: 5 },
+  spiral_book: { pageWidthMm: 210, pageHeightMm: 297, pages: 64, holePitchMm: 12.7, holeDiameterMm: 5, holeMarginMm: 10, bleedMm: 3, safeMm: 8 },
+  accordion_manual: { panelWidthMm: 100, panelHeightMm: 180, panels: 6, bleedMm: 3, safeMm: 4, paperThicknessMm: 0.18 },
+  single_sheet_manual: { widthMm: 420, heightMm: 297, columns: 2, rows: 2, bleedMm: 3, safeMm: 5, paperThicknessMm: 0.15 },
+  booklet_cover: { pageWidthMm: 170, pageHeightMm: 240, flapWidthMm: 70, pages: 32, paperThicknessMm: 0.15, bleedMm: 3, safeMm: 5 },
+  label: { widthMm: 80, heightMm: 50, radiusMm: 3, bleedMm: 2, safeMm: 3, peelTabMm: 8 },
+  sticker_sheet: { sheetWidthMm: 210, sheetHeightMm: 297, stickerWidthMm: 45, stickerHeightMm: 45, stickerShape: 'circle', marginMm: 10, gapMm: 5, radiusMm: 4, bleedMm: 2, safeMm: 3 },
+  envelope: { widthMm: 220, heightMm: 110, flapHeightMm: 45, sideFlapMm: 18, bottomFlapMm: 35, windowWidthMm: 0, windowHeightMm: 0, bleedMm: 3, safeMm: 5 },
+  business_card: { widthMm: 90, heightMm: 54, radiusMm: 2, bleedMm: 3, safeMm: 4 },
+  flyer: { widthMm: 210, heightMm: 297, columns: 2, bleedMm: 3, safeMm: 6, paperThicknessMm: 0.15 },
+  postcard: { widthMm: 148, heightMm: 105, radiusMm: 3, bleedMm: 3, safeMm: 5 },
+  wrapping_paper: { widthMm: 700, heightMm: 500, repeatWidthMm: 100, repeatHeightMm: 100, bleedMm: 3, safeMm: 6, paperThicknessMm: 0.1 },
 }
 
 const ENUM_PARAMS: Record<string, readonly string[]> = {
@@ -177,6 +205,7 @@ const ENUM_PARAMS: Record<string, readonly string[]> = {
   foldType: ['flat', 'quad_fold', 'six_fold', 'bi_fold', 'tri_roll', 'tri_z', 'gate_fold', 'cross_fold', 'saddle_booklet', 'accordion'],
   tokenShape: ['circle', 'square', 'hex'],
   glueEdge: ['top', 'left'],
+  stickerShape: ['circle', 'square', 'rounded', 'hex'],
 }
 
 function isValidParamValue(key: string, value: unknown, fallback: DielineParamValue): value is DielineParamValue {

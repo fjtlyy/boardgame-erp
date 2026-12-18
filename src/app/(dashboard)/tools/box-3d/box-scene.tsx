@@ -905,6 +905,115 @@ function V2ModelScene({
     )
   }
 
+  if (spec.kind === 'publishing_extra') {
+    const { shape, widthMm: W, heightMm: H, spineMm, panels } = spec
+    if (shape === 'accordion_manual') {
+      const shown = Math.min(panels, 10)
+      const angle = deg(25 + fold * 95)
+      return (
+        <group position={[0, H / 2, 0]}>
+          {Array.from({ length: shown }).map((_, index) => (
+            <group key={index} position={[(index - (shown - 1) / 2) * W * 0.72, 0, (index % 2 === 0 ? -1 : 1) * W * 0.18]} rotation={[0, index % 2 === 0 ? angle : -angle, 0]}>
+              <Panel width={W} height={H} position={[0, 0, 0]} texture={artwork} color={index % 2 === 0 ? '#0ea5e9' : '#38bdf8'} opacity={op} showEdges={showEdges} />
+            </group>
+          ))}
+        </group>
+      )
+    }
+    if (shape === 'single_sheet_manual') {
+      return (
+        <group position={[0, 4, 0]}>
+          <Panel width={W} height={H} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} color="#f8fafc" opacity={op} showEdges={showEdges} />
+          <group position={[0, 2 + openRatio * 30, -H / 2]} rotation={[-deg(openRatio * 45), 0, 0]}>
+            <Panel width={W} height={H} position={[0, 0, H / 2]} rotation={[-Math.PI / 2, 0, 0]} color="#e0f2fe" opacity={op * 0.92} showEdges={showEdges} />
+          </group>
+        </group>
+      )
+    }
+    const bookH = Math.max(10, spineMm)
+    const coverLift = openRatio * 70
+    return (
+      <group>
+        <mesh position={[0, bookH / 2, 0]}>
+          <boxGeometry args={[W, bookH, H]} />
+          <meshStandardMaterial color={shape === 'hardcover_case' ? '#7c2d12' : '#f8fafc'} roughness={0.72} transparent={xray} opacity={op} />
+          {showEdges ? <Edges color="#475569" /> : null}
+        </mesh>
+        <group position={[-W / 2, bookH + 1, 0]} rotation={[0, 0, deg(openRatio * 105)]}>
+          <Panel width={W} height={H} position={[W / 2, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} color={shape === 'dust_jacket' ? '#e11d48' : '#2563eb'} opacity={op} showEdges={showEdges} />
+          {shape === 'dust_jacket' || shape === 'booklet_cover' ? (
+            <Panel width={W * 0.42} height={H} position={[W + W * 0.21, -2, 0]} rotation={[-Math.PI / 2, 0, 0]} color="#f43f5e" opacity={op} showEdges={showEdges} />
+          ) : null}
+        </group>
+        {shape === 'spiral_book' ? (
+          <group position={[-W / 2 - 3, bookH / 2, 0]}>
+            {Array.from({ length: Math.min(panels, 24) }).map((_, index) => {
+              const count = Math.min(panels, 24)
+              const z = count === 1 ? 0 : -H / 2 + 14 + (index * (H - 28)) / (count - 1)
+              return (
+                <mesh key={index} position={[0, 0, z]} rotation={[Math.PI / 2, 0, 0]}>
+                  <torusGeometry args={[7, 1.3, 8, 20]} />
+                  <meshStandardMaterial color="#334155" roughness={0.45} transparent={xray} opacity={op} />
+                </mesh>
+              )
+            })}
+          </group>
+        ) : (
+          <mesh position={[-W / 2 - spineMm / 2, bookH / 2 + coverLift * 0.02, 0]}>
+            <boxGeometry args={[spineMm, bookH + 2, H]} />
+            <meshStandardMaterial color={shape === 'hardcover_case' ? '#991b1b' : '#1d4ed8'} roughness={0.68} transparent={xray} opacity={op} />
+            {showEdges ? <Edges color="#172554" /> : null}
+          </mesh>
+        )}
+      </group>
+    )
+  }
+
+  if (spec.kind === 'commercial_extra') {
+    const { shape, widthMm: W, heightMm: H, columns, rows } = spec
+    if (shape === 'envelope') {
+      return (
+        <group>
+          <Panel width={W} height={H} position={[0, H / 2, 0]} texture={artwork} color="#f8fafc" opacity={op} showEdges={showEdges} />
+          <group position={[0, H, 2]} rotation={[-deg(20 + openRatio * 125), 0, 0]}>
+            <Panel width={W} height={H * 0.42} position={[0, H * 0.21, 0]} color="#e0f2fe" opacity={op} showEdges={showEdges} />
+          </group>
+          <Panel width={W} height={H * 0.72} position={[0, H * 0.36, 4]} color="#bae6fd" opacity={op * 0.9} showEdges={showEdges} />
+        </group>
+      )
+    }
+    if (shape === 'sticker_sheet' || shape === 'wrapping_paper') {
+      const cols = Math.min(columns, 8)
+      const rowCount = Math.min(rows, 8)
+      const cellW = W / Math.max(1, columns)
+      const cellH = H / Math.max(1, rows)
+      return (
+        <group position={[0, 3, 0]}>
+          <Panel width={W} height={H} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} color="#f8fafc" opacity={op} showEdges={showEdges} />
+          {Array.from({ length: cols * rowCount }).map((_, index) => {
+            const col = index % cols
+            const row = Math.floor(index / cols)
+            return (
+              <mesh key={index} position={[-W / 2 + cellW * (col + 0.5), 2 + openRatio * ((index % 5) + 1) * 2, -H / 2 + cellH * (row + 0.5)]}>
+                <cylinderGeometry args={[Math.min(cellW, cellH) * 0.34, Math.min(cellW, cellH) * 0.34, 1.6, shape === 'sticker_sheet' ? 28 : 4]} />
+                <meshStandardMaterial color={(col + row) % 2 === 0 ? '#0ea5e9' : '#f59e0b'} roughness={0.65} transparent={xray} opacity={op} />
+                {showEdges ? <Edges color="#334155" /> : null}
+              </mesh>
+            )
+          })}
+        </group>
+      )
+    }
+    return (
+      <group position={[0, 3, 0]}>
+        <Panel width={W} height={H} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} color="#ffffff" opacity={op} showEdges={showEdges} />
+        <group position={[0, 2 + openRatio * 24, -H / 2]} rotation={[-deg(openRatio * 55), 0, 0]}>
+          <Panel width={W} height={H} position={[0, 0, H / 2]} rotation={[-Math.PI / 2, 0, 0]} color={shape === 'label' ? '#fef3c7' : '#dbeafe'} opacity={op * 0.94} showEdges={showEdges} />
+        </group>
+      </group>
+    )
+  }
+
   // hang_tag
   const { widthMm: W, heightMm: H, holeDiameterMm: hd, holeOffsetTopMm: ht, folded } = spec
   const foldAngle = folded ? deg(fold * 165) : 0
@@ -983,6 +1092,14 @@ export function BoxScene({
       L = v2Preview.widthMm
       W = v2Preview.shape === 'standee' ? 40 : v2Preview.heightMm
       H = v2Preview.shape === 'standee' ? v2Preview.heightMm : Math.max(18, v2Preview.depthMm)
+    } else if (v2Preview.kind === 'publishing_extra') {
+      L = v2Preview.widthMm
+      W = v2Preview.heightMm
+      H = Math.max(24, v2Preview.spineMm)
+    } else if (v2Preview.kind === 'commercial_extra') {
+      L = v2Preview.widthMm
+      W = v2Preview.heightMm
+      H = 30
     } else if (v2Preview.kind === 'hang_tag') {
       L = v2Preview.widthMm
       W = 12
@@ -995,7 +1112,7 @@ export function BoxScene({
 
   return (
     <Canvas
-      key={v2Preview?.kind === 'packaging_extra' || v2Preview?.kind === 'boardgame_accessory' ? v2Preview.shape : v2Preview?.kind ?? dieline?.boxType ?? (rigid ? 'rigid' : 'card')}
+      key={v2Preview?.kind === 'packaging_extra' || v2Preview?.kind === 'boardgame_accessory' || v2Preview?.kind === 'publishing_extra' || v2Preview?.kind === 'commercial_extra' ? v2Preview.shape : v2Preview?.kind ?? dieline?.boxType ?? (rigid ? 'rigid' : 'card')}
       shadows
       dpr={[1, 1.75]}
       camera={{ position: [distance, distance * 0.72, distance * 1.15], fov: 42, near: 0.05, far: 100 }}

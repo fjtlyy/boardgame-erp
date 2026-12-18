@@ -99,6 +99,25 @@ import {
   type ScorePadGlueEdge,
 } from '@/lib/dieline/templates-accessories-extra'
 import {
+  buildBusinessCardDieline,
+  buildEnvelopeDieline,
+  buildFlyerDieline,
+  buildLabelDieline,
+  buildPostcardDieline,
+  buildStickerSheetDieline,
+  buildWrappingPaperDieline,
+  type StickerShape,
+} from '@/lib/dieline/templates-commercial-extra'
+import {
+  buildAccordionManualDieline,
+  buildBookletCoverDieline,
+  buildDustJacketDieline,
+  buildHardcoverCaseDieline,
+  buildPerfectBoundDieline,
+  buildSingleSheetManualDieline,
+  buildSpiralBookDieline,
+} from '@/lib/dieline/templates-publishing-extra'
+import {
   buildBellyBandDieline,
   buildHangTagDieline,
   buildLeafletDieline,
@@ -379,6 +398,137 @@ const ACCESSORY_SELECTS: Partial<Record<V2TemplateId, AccessorySelect>> = {
       { value: 'left', label: '左侧胶装' },
     ],
   },
+}
+
+const PUBLISHING_FIELDS: Partial<Record<V2TemplateId, ExtraField[]>> = {
+  perfect_bound: [
+    { key: 'pageWidthMm', label: '页面宽 W', min: 80, max: 350 },
+    { key: 'pageHeightMm', label: '页面高 H', min: 100, max: 450 },
+    { key: 'pages', label: '页数', min: 24, max: 800 },
+    { key: 'paperThicknessMm', label: '内页纸厚', min: 0.06, max: 0.35, step: 0.01 },
+    { key: 'spineWidthMm', label: '书脊宽 (0自动)', min: 0, max: 80, step: 0.5 },
+    { key: 'hingeMm', label: '铰链压痕距', min: 3, max: 15, step: 0.5 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 10, step: 0.5 },
+    { key: 'safeMm', label: '安全区', min: 3, max: 20, step: 0.5 },
+  ],
+  hardcover_case: [
+    { key: 'trimWidthMm', label: '书芯宽 W', min: 80, max: 350 },
+    { key: 'trimHeightMm', label: '书芯高 H', min: 100, max: 450 },
+    { key: 'spineWidthMm', label: '书脊宽', min: 6, max: 90, step: 0.5 },
+    { key: 'boardThicknessMm', label: '灰板厚', min: 1.5, max: 4, step: 0.5 },
+    { key: 'squareMm', label: '飘口 (mm)', min: 0, max: 8, step: 0.5 },
+    { key: 'hingeGapMm', label: '铰链槽宽', min: 4, max: 14, step: 0.5 },
+    { key: 'turnInMm', label: '包边 (mm)', min: 10, max: 25 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 10, step: 0.5 },
+  ],
+  dust_jacket: [
+    { key: 'bookWidthMm', label: '书宽 W', min: 80, max: 350 },
+    { key: 'bookHeightMm', label: '书高 H', min: 100, max: 450 },
+    { key: 'spineWidthMm', label: '书脊宽', min: 6, max: 90, step: 0.5 },
+    { key: 'flapWidthMm', label: '勒口宽', min: 30, max: 160 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 10, step: 0.5 },
+    { key: 'safeMm', label: '安全区', min: 3, max: 20, step: 0.5 },
+  ],
+  spiral_book: [
+    { key: 'pageWidthMm', label: '页面宽 W', min: 80, max: 400 },
+    { key: 'pageHeightMm', label: '页面高 H', min: 100, max: 500 },
+    { key: 'pages', label: '页数', min: 8, max: 500 },
+    { key: 'holePitchMm', label: '孔距 (mm)', min: 6, max: 30, step: 0.1 },
+    { key: 'holeDiameterMm', label: '孔径 (mm)', min: 3, max: 10, step: 0.5 },
+    { key: 'holeMarginMm', label: '孔边距', min: 6, max: 25, step: 0.5 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 10, step: 0.5 },
+    { key: 'safeMm', label: '安全区', min: 5, max: 25, step: 0.5 },
+  ],
+  accordion_manual: [
+    { key: 'panelWidthMm', label: '单面宽 W', min: 50, max: 300 },
+    { key: 'panelHeightMm', label: '单面高 H', min: 70, max: 450 },
+    { key: 'panels', label: '面数', min: 3, max: 16 },
+    { key: 'paperThicknessMm', label: '纸厚 (mm)', min: 0.08, max: 0.5, step: 0.01 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 10, step: 0.5 },
+    { key: 'safeMm', label: '安全区', min: 2, max: 15, step: 0.5 },
+  ],
+  single_sheet_manual: [
+    { key: 'widthMm', label: '单张宽 W', min: 100, max: 900 },
+    { key: 'heightMm', label: '单张高 H', min: 100, max: 700 },
+    { key: 'columns', label: '版面列数', min: 1, max: 6 },
+    { key: 'rows', label: '版面行数', min: 1, max: 6 },
+    { key: 'paperThicknessMm', label: '纸厚 (mm)', min: 0.08, max: 0.5, step: 0.01 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 10, step: 0.5 },
+    { key: 'safeMm', label: '安全区', min: 2, max: 20, step: 0.5 },
+  ],
+  booklet_cover: [
+    { key: 'pageWidthMm', label: '页面宽 W', min: 80, max: 350 },
+    { key: 'pageHeightMm', label: '页面高 H', min: 100, max: 450 },
+    { key: 'flapWidthMm', label: '勒口宽', min: 30, max: 160 },
+    { key: 'pages', label: '页数 (4倍数)', min: 8, max: 128, step: 4 },
+    { key: 'paperThicknessMm', label: '纸厚 (mm)', min: 0.08, max: 0.4, step: 0.01 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 10, step: 0.5 },
+    { key: 'safeMm', label: '安全区', min: 3, max: 20, step: 0.5 },
+  ],
+}
+
+const COMMERCIAL_FIELDS: Partial<Record<V2TemplateId, ExtraField[]>> = {
+  label: [
+    { key: 'widthMm', label: '标签宽 W', min: 15, max: 300 },
+    { key: 'heightMm', label: '标签高 H', min: 10, max: 300 },
+    { key: 'radiusMm', label: '圆角 (mm)', min: 0, max: 30, step: 0.5 },
+    { key: 'peelTabMm', label: '易撕边', min: 0, max: 20, step: 0.5 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 6, step: 0.5 },
+    { key: 'safeMm', label: '安全区', min: 1.5, max: 12, step: 0.5 },
+  ],
+  sticker_sheet: [
+    { key: 'sheetWidthMm', label: '版面宽 W', min: 80, max: 700 },
+    { key: 'sheetHeightMm', label: '版面高 H', min: 80, max: 1000 },
+    { key: 'stickerWidthMm', label: '单枚宽', min: 12, max: 250 },
+    { key: 'stickerHeightMm', label: '单枚高', min: 12, max: 250 },
+    { key: 'marginMm', label: '边距 (mm)', min: 4, max: 40 },
+    { key: 'gapMm', label: '间距 (mm)', min: 2, max: 30, step: 0.5 },
+    { key: 'radiusMm', label: '圆角 (mm)', min: 0, max: 30, step: 0.5 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 6, step: 0.5 },
+    { key: 'safeMm', label: '安全区', min: 1.5, max: 12, step: 0.5 },
+  ],
+  envelope: [
+    { key: 'widthMm', label: '信封宽 W', min: 90, max: 450 },
+    { key: 'heightMm', label: '信封高 H', min: 60, max: 350 },
+    { key: 'flapHeightMm', label: '封舌高', min: 25, max: 100 },
+    { key: 'sideFlapMm', label: '侧舌宽', min: 10, max: 45 },
+    { key: 'bottomFlapMm', label: '底舌高', min: 20, max: 90 },
+    { key: 'windowWidthMm', label: '窗宽 (0无)', min: 0, max: 400 },
+    { key: 'windowHeightMm', label: '窗高 (0无)', min: 0, max: 300 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 10, step: 0.5 },
+    { key: 'safeMm', label: '安全区', min: 3, max: 20, step: 0.5 },
+  ],
+  business_card: [
+    { key: 'widthMm', label: '名片宽 W', min: 50, max: 120 },
+    { key: 'heightMm', label: '名片高 H', min: 30, max: 100 },
+    { key: 'radiusMm', label: '圆角 (mm)', min: 0, max: 12, step: 0.5 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 6, step: 0.5 },
+    { key: 'safeMm', label: '安全区', min: 2, max: 10, step: 0.5 },
+  ],
+  flyer: [
+    { key: 'widthMm', label: '宣传单宽 W', min: 80, max: 600 },
+    { key: 'heightMm', label: '宣传单高 H', min: 100, max: 900 },
+    { key: 'columns', label: '版面列数', min: 1, max: 6 },
+    { key: 'paperThicknessMm', label: '纸厚 (mm)', min: 0.08, max: 0.5, step: 0.01 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 10, step: 0.5 },
+    { key: 'safeMm', label: '安全区', min: 3, max: 25, step: 0.5 },
+  ],
+  postcard: [
+    { key: 'widthMm', label: '明信片宽 W', min: 90, max: 250 },
+    { key: 'heightMm', label: '明信片高 H', min: 60, max: 200 },
+    { key: 'radiusMm', label: '圆角 (mm)', min: 0, max: 15, step: 0.5 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 8, step: 0.5 },
+    { key: 'safeMm', label: '安全区', min: 3, max: 15, step: 0.5 },
+  ],
+  wrapping_paper: [
+    { key: 'widthMm', label: '包装纸宽 W', min: 200, max: 1200 },
+    { key: 'heightMm', label: '包装纸高 H', min: 200, max: 1500 },
+    { key: 'repeatWidthMm', label: '循环宽', min: 25, max: 1200 },
+    { key: 'repeatHeightMm', label: '循环高', min: 25, max: 1500 },
+    { key: 'paperThicknessMm', label: '纸厚 (mm)', min: 0.05, max: 0.3, step: 0.01 },
+    { key: 'bleedMm', label: '出血 (mm)', min: 0, max: 10, step: 0.5 },
+    { key: 'safeMm', label: '安全区', min: 3, max: 30, step: 0.5 },
+  ],
 }
 
 export function BoxTool() {
@@ -800,6 +950,97 @@ export function BoxTool() {
           glueEdge: strParam('glueEdge', 'top') as ScorePadGlueEdge,
           glueWidthMm: numParam('glueWidthMm'), tearOffsetMm: numParam('tearOffsetMm'),
           bleedMm: numParam('bleedMm'), safeMm: numParam('safeMm'),
+        })
+      } else if (template === 'perfect_bound') {
+        v2Doc = buildPerfectBoundDieline({
+          pageWidthMm: numParam('pageWidthMm'), pageHeightMm: numParam('pageHeightMm'),
+          pages: numParam('pages'), paperThicknessMm: numParam('paperThicknessMm'),
+          spineWidthMm: numParam('spineWidthMm'), hingeMm: numParam('hingeMm'),
+          bleedMm: numParam('bleedMm'), safeMm: numParam('safeMm'),
+        })
+      } else if (template === 'hardcover_case') {
+        v2Doc = buildHardcoverCaseDieline({
+          trimWidthMm: numParam('trimWidthMm'), trimHeightMm: numParam('trimHeightMm'),
+          spineWidthMm: numParam('spineWidthMm'), boardThicknessMm: numParam('boardThicknessMm'),
+          squareMm: numParam('squareMm'), hingeGapMm: numParam('hingeGapMm'),
+          turnInMm: numParam('turnInMm'), bleedMm: numParam('bleedMm'),
+        })
+      } else if (template === 'dust_jacket') {
+        v2Doc = buildDustJacketDieline({
+          bookWidthMm: numParam('bookWidthMm'), bookHeightMm: numParam('bookHeightMm'),
+          spineWidthMm: numParam('spineWidthMm'), flapWidthMm: numParam('flapWidthMm'),
+          bleedMm: numParam('bleedMm'), safeMm: numParam('safeMm'),
+        })
+      } else if (template === 'spiral_book') {
+        v2Doc = buildSpiralBookDieline({
+          pageWidthMm: numParam('pageWidthMm'), pageHeightMm: numParam('pageHeightMm'),
+          pages: numParam('pages'), holePitchMm: numParam('holePitchMm'),
+          holeDiameterMm: numParam('holeDiameterMm'), holeMarginMm: numParam('holeMarginMm'),
+          bleedMm: numParam('bleedMm'), safeMm: numParam('safeMm'),
+        })
+      } else if (template === 'accordion_manual') {
+        v2Doc = buildAccordionManualDieline({
+          panelWidthMm: numParam('panelWidthMm'), panelHeightMm: numParam('panelHeightMm'),
+          panels: numParam('panels'), bleedMm: numParam('bleedMm'), safeMm: numParam('safeMm'),
+          paperThicknessMm: numParam('paperThicknessMm'),
+        })
+      } else if (template === 'single_sheet_manual') {
+        v2Doc = buildSingleSheetManualDieline({
+          widthMm: numParam('widthMm'), heightMm: numParam('heightMm'),
+          columns: numParam('columns'), rows: numParam('rows'),
+          bleedMm: numParam('bleedMm'), safeMm: numParam('safeMm'),
+          paperThicknessMm: numParam('paperThicknessMm'),
+        })
+      } else if (template === 'booklet_cover') {
+        v2Doc = buildBookletCoverDieline({
+          pageWidthMm: numParam('pageWidthMm'), pageHeightMm: numParam('pageHeightMm'),
+          flapWidthMm: numParam('flapWidthMm'), pages: numParam('pages'),
+          paperThicknessMm: numParam('paperThicknessMm'),
+          bleedMm: numParam('bleedMm'), safeMm: numParam('safeMm'),
+        })
+      } else if (template === 'label') {
+        v2Doc = buildLabelDieline({
+          widthMm: numParam('widthMm'), heightMm: numParam('heightMm'),
+          radiusMm: numParam('radiusMm'), bleedMm: numParam('bleedMm'),
+          safeMm: numParam('safeMm'), peelTabMm: numParam('peelTabMm'),
+        })
+      } else if (template === 'sticker_sheet') {
+        v2Doc = buildStickerSheetDieline({
+          sheetWidthMm: numParam('sheetWidthMm'), sheetHeightMm: numParam('sheetHeightMm'),
+          stickerWidthMm: numParam('stickerWidthMm'), stickerHeightMm: numParam('stickerHeightMm'),
+          shape: strParam('stickerShape', 'circle') as StickerShape,
+          marginMm: numParam('marginMm'), gapMm: numParam('gapMm'),
+          radiusMm: numParam('radiusMm'), bleedMm: numParam('bleedMm'), safeMm: numParam('safeMm'),
+        })
+      } else if (template === 'envelope') {
+        v2Doc = buildEnvelopeDieline({
+          widthMm: numParam('widthMm'), heightMm: numParam('heightMm'),
+          flapHeightMm: numParam('flapHeightMm'), sideFlapMm: numParam('sideFlapMm'),
+          bottomFlapMm: numParam('bottomFlapMm'), windowWidthMm: numParam('windowWidthMm'),
+          windowHeightMm: numParam('windowHeightMm'), bleedMm: numParam('bleedMm'), safeMm: numParam('safeMm'),
+        })
+      } else if (template === 'business_card') {
+        v2Doc = buildBusinessCardDieline({
+          widthMm: numParam('widthMm'), heightMm: numParam('heightMm'),
+          radiusMm: numParam('radiusMm'), bleedMm: numParam('bleedMm'), safeMm: numParam('safeMm'),
+        })
+      } else if (template === 'flyer') {
+        v2Doc = buildFlyerDieline({
+          widthMm: numParam('widthMm'), heightMm: numParam('heightMm'),
+          columns: numParam('columns'), bleedMm: numParam('bleedMm'),
+          safeMm: numParam('safeMm'), paperThicknessMm: numParam('paperThicknessMm'),
+        })
+      } else if (template === 'postcard') {
+        v2Doc = buildPostcardDieline({
+          widthMm: numParam('widthMm'), heightMm: numParam('heightMm'),
+          radiusMm: numParam('radiusMm'), bleedMm: numParam('bleedMm'), safeMm: numParam('safeMm'),
+        })
+      } else if (template === 'wrapping_paper') {
+        v2Doc = buildWrappingPaperDieline({
+          widthMm: numParam('widthMm'), heightMm: numParam('heightMm'),
+          repeatWidthMm: numParam('repeatWidthMm'), repeatHeightMm: numParam('repeatHeightMm'),
+          bleedMm: numParam('bleedMm'), safeMm: numParam('safeMm'),
+          paperThicknessMm: numParam('paperThicknessMm'),
         })
       } else if (template === 'board') {
         v2Doc = buildBoardDieline({
@@ -1339,6 +1580,53 @@ export function BoxTool() {
                     step={field.step}
                   />
                 ))}
+              </div>
+            ) : null}
+
+            {PUBLISHING_FIELDS[template] ? (
+              <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+                {PUBLISHING_FIELDS[template]?.map((field) => (
+                  <NumberField
+                    key={field.key}
+                    label={field.label}
+                    value={numParam(field.key)}
+                    onChange={setNumParam(field.key)}
+                    min={field.min}
+                    max={field.max}
+                    step={field.step}
+                  />
+                ))}
+              </div>
+            ) : null}
+
+            {COMMERCIAL_FIELDS[template] ? (
+              <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+                {COMMERCIAL_FIELDS[template]?.map((field) => (
+                  <NumberField
+                    key={field.key}
+                    label={field.label}
+                    value={numParam(field.key)}
+                    onChange={setNumParam(field.key)}
+                    min={field.min}
+                    max={field.max}
+                    step={field.step}
+                  />
+                ))}
+                {template === 'sticker_sheet' && (
+                  <label className="flex flex-col gap-1 text-xs font-medium text-slate-600">
+                    贴纸形状
+                    <select
+                      value={strParam('stickerShape', 'circle')}
+                      onChange={(event) => setParam('stickerShape', event.target.value)}
+                      className="h-9 rounded-md border border-slate-200 bg-white px-2 text-sm text-slate-900"
+                    >
+                      <option value="circle">圆形</option>
+                      <option value="square">方形</option>
+                      <option value="rounded">圆角方形</option>
+                      <option value="hex">六边形</option>
+                    </select>
+                  </label>
+                )}
               </div>
             ) : null}
 

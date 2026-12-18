@@ -40,7 +40,7 @@ describe('board-game accessory template completion batch', () => {
       expect(DEFAULT_TEMPLATE_PARAMS[id]).toBeTruthy()
       expect(defaultParamsByTemplate()[id]).toEqual(DEFAULT_TEMPLATE_PARAMS[id])
     }
-    expect(DIELINE_CATALOG).toHaveLength(32)
+    expect(DIELINE_CATALOG).toHaveLength(46)
   })
 
   it('builds complete geometry with factory-confirmation warnings', () => {

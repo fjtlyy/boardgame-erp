@@ -51,6 +51,20 @@ export type V2TemplateId =
   | 'paper_insert'
   | 'game_map'
   | 'score_pad'
+  | 'perfect_bound'
+  | 'hardcover_case'
+  | 'dust_jacket'
+  | 'spiral_book'
+  | 'accordion_manual'
+  | 'single_sheet_manual'
+  | 'booklet_cover'
+  | 'label'
+  | 'sticker_sheet'
+  | 'envelope'
+  | 'business_card'
+  | 'flyer'
+  | 'postcard'
+  | 'wrapping_paper'
 
 export type CatalogItem = {
   id: V2TemplateId
@@ -324,6 +338,76 @@ export const DIELINE_CATALOG: CatalogItem[] = [
     summary: '顶部/左侧胶装记分本，含撕线与封面底卡', defaultSize: '140×200 mm × 50页', multiPart: true, has3d: true, isLegacy: false,
     factoryNote: '胶装强度与撕线齿距待印厂确认',
   },
+  {
+    id: 'perfect_bound', category: 'publishing', nameZh: '胶装书', nameEn: 'Perfect Bound Book',
+    summary: '胶装封面展开、书脊与铰链压痕、内页帖序示意', defaultSize: '170×240 mm × 96页', multiPart: true, has3d: true, isLegacy: false,
+    factoryNote: '书脊宽、铰链与侧胶待印厂确认',
+  },
+  {
+    id: 'hardcover_case', category: 'publishing', nameZh: '精装书壳', nameEn: 'Hardcover Case',
+    summary: '书壳面纸、封面/书脊灰板与环衬展开', defaultSize: '170×240 mm', multiPart: true, has3d: true, isLegacy: false,
+    factoryNote: '飘口、铰链槽与包边转角待装订厂确认',
+  },
+  {
+    id: 'dust_jacket', category: 'publishing', nameZh: '书封 / 护封', nameEn: 'Book Dust Jacket',
+    summary: '双勒口、封底、书脊、封面五联展开', defaultSize: '170×240 mm', multiPart: false, has3d: true, isLegacy: false,
+    factoryNote: '护封松紧与勒口折线待印厂确认',
+  },
+  {
+    id: 'spiral_book', category: 'publishing', nameZh: '线圈装订本', nameEn: 'Spiral / Wire-O Book',
+    summary: '封面与内页线圈打孔定位', defaultSize: '210×297 mm × 64页', multiPart: true, has3d: true, isLegacy: false,
+    factoryNote: '孔距制式与线圈直径待装订厂确认',
+  },
+  {
+    id: 'accordion_manual', category: 'publishing', nameZh: '风琴折说明书', nameEn: 'Accordion Manual',
+    summary: '多面风琴折说明书展开与页序标注', defaultSize: '100×180 mm × 6面', multiPart: false, has3d: true, isLegacy: false,
+    factoryNote: '正反面页序与折向待印厂确认',
+  },
+  {
+    id: 'single_sheet_manual', category: 'publishing', nameZh: '单张说明书', nameEn: 'Single-Sheet Manual',
+    summary: '单张正反面版面网格与安全区', defaultSize: '420×297 mm', multiPart: true, has3d: true, isLegacy: false,
+    factoryNote: '正反面套准与咬口方向待印厂确认',
+  },
+  {
+    id: 'booklet_cover', category: 'publishing', nameZh: '带勒口小册子封面', nameEn: 'Booklet Cover with Flaps',
+    summary: '骑马钉小册子双勒口封面展开', defaultSize: '170×240 mm × 32页', multiPart: false, has3d: true, isLegacy: false,
+    factoryNote: '勒口折向与爬移补偿待印厂确认',
+  },
+  {
+    id: 'label', category: 'commercial', nameZh: '标签', nameEn: 'Adhesive Label',
+    summary: '圆角不干胶标签与易撕边定位', defaultSize: '80×50 mm', multiPart: false, has3d: true, isLegacy: false,
+    factoryNote: '半切深度与底纸易撕线待印厂确认',
+  },
+  {
+    id: 'sticker_sheet', category: 'commercial', nameZh: '贴纸排版', nameEn: 'Sticker Sheet',
+    summary: '圆/方/圆角/六边形贴纸阵列排版', defaultSize: '210×297 mm', multiPart: false, has3d: true, isLegacy: false,
+    factoryNote: '半切刀线与排废边待印厂确认',
+  },
+  {
+    id: 'envelope', category: 'commercial', nameZh: '信封', nameEn: 'Envelope',
+    summary: '封舌、侧舌、底舌与可选开窗展开', defaultSize: '220×110 mm', multiPart: false, has3d: true, isLegacy: false,
+    factoryNote: '胶型、开窗贴膜与糊盒搭接量待印厂确认',
+  },
+  {
+    id: 'business_card', category: 'commercial', nameZh: '名片', nameEn: 'Business Card',
+    summary: '正反面名片、圆角与安全区', defaultSize: '90×54 mm', multiPart: true, has3d: true, isLegacy: false,
+    factoryNote: '正反面套准与圆角公差待印厂确认',
+  },
+  {
+    id: 'flyer', category: 'commercial', nameZh: '宣传单', nameEn: 'Flyer',
+    summary: '正反面宣传单与版面列线', defaultSize: '210×297 mm', multiPart: true, has3d: true, isLegacy: false,
+    factoryNote: '套准、咬口与裁切公差待印厂确认',
+  },
+  {
+    id: 'postcard', category: 'commercial', nameZh: '明信片', nameEn: 'Postcard',
+    summary: '正反面明信片、邮票与地址区', defaultSize: '148×105 mm', multiPart: true, has3d: true, isLegacy: false,
+    factoryNote: '邮政版式与条码区待印厂确认',
+  },
+  {
+    id: 'wrapping_paper', category: 'commercial', nameZh: '包装纸', nameEn: 'Wrapping Paper',
+    summary: '包装纸成品与图案循环定位', defaultSize: '700×500 mm', multiPart: false, has3d: true, isLegacy: false,
+    factoryNote: '图案接版与供纸方式待印厂确认',
+  },
 ]
 
 export type Point2D = { x: number; y: number }
@@ -539,6 +623,36 @@ export type Dieline3dSpec =
       heightMm: number
       depthMm: number
       cols: number
+      rows: number
+    }
+  | {
+      kind: 'publishing_extra'
+      shape:
+        | 'perfect_bound'
+        | 'hardcover_case'
+        | 'dust_jacket'
+        | 'spiral_book'
+        | 'accordion_manual'
+        | 'single_sheet_manual'
+        | 'booklet_cover'
+      widthMm: number
+      heightMm: number
+      spineMm: number
+      panels: number
+    }
+  | {
+      kind: 'commercial_extra'
+      shape:
+        | 'label'
+        | 'sticker_sheet'
+        | 'envelope'
+        | 'business_card'
+        | 'flyer'
+        | 'postcard'
+        | 'wrapping_paper'
+      widthMm: number
+      heightMm: number
+      columns: number
       rows: number
     }
   | {

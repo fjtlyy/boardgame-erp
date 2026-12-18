@@ -26,8 +26,8 @@ import {
 import { DEFAULT_LAYER_OPTIONS, DIELINE_CATALOG } from '@/lib/dieline/types'
 
 describe('HaoChi Die-Line Studio V2 目录与新模板几何', () => {
-  it('目录包含五大分类共 32 套模板（原 14 套 + 包装 10 套 + 桌游配件 8 套）', () => {
-    expect(DIELINE_CATALOG).toHaveLength(32)
+  it('目录包含五大分类共 46 套模板（原 14 套 + 包装 10 套 + 桌游配件 8 套 + 书刊 7 套 + 商业印刷 7 套）', () => {
+    expect(DIELINE_CATALOG).toHaveLength(46)
     expect(new Set(DIELINE_CATALOG.map((c) => c.category)).size).toBe(5)
   })
 
