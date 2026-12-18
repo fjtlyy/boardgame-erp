@@ -3,6 +3,7 @@ import 'server-only'
 import { z } from 'zod'
 
 import { containsLikePattern } from '@/lib/like-pattern'
+import { currencyCodeSchema } from '@/lib/db-audit-batch1'
 import { query, withTransaction } from '@/lib/db'
 import {
   estimateRebateCents,
@@ -60,7 +61,7 @@ export const updateRebateSchema = z.object({
   contractNo: textOrNull,
   hsCode: textOrNull,
   exportAmountCents: z.number().int().min(0).nullable().optional().transform((v) => v ?? null),
-  currency: z.string().length(3).transform((v) => v.toUpperCase()),
+  currency: currencyCodeSchema,
   rateToCny: z.number().positive().max(1000).nullable().optional().transform((v) => v ?? null),
   rebateRate: z.number().min(0).max(1).nullable().optional().transform((v) => v ?? null),
   status: z.enum(['pending', 'declared', 'reviewed', 'received', 'exception']),
@@ -732,6 +733,63 @@ export async function softDeleteRebateRecord(
         throw new TaxRebateValidationError([
           '恢复冲突：该出口单证或报关单号已有未删除的退税记录，请先处理冲突记录',
         ])
+      }
+      // 恢复即重新生效专票抵扣：复核分配上限，防删除期间税额已被
+      // 其他记录分配满后恢复造成重复抵扣（锁发票行防并发）
+      const linkRows = await client.query<{
+        incoming_invoice_id: string
+        allocated_tax_cents: string
+      }>(
+        `SELECT incoming_invoice_id, allocated_tax_cents::text
+         FROM erp.tax_rebate_invoice_links WHERE record_id = $1
+         ORDER BY incoming_invoice_id`,
+        [id],
+      )
+      if (linkRows.rows.length > 0) {
+        const invRes = await client.query<{
+          id: string; invoice_number: string; invoice_kind: string; status: string
+          deleted_at: string | null; tax_cents: string; others_cents: string
+        }>(
+          `SELECT i.id, i.invoice_number, i.invoice_kind, i.status,
+                  i.deleted_at::text AS deleted_at, i.tax_cents::text,
+                  COALESCE((SELECT SUM(l.allocated_tax_cents)
+                            FROM erp.tax_rebate_invoice_links l
+                            JOIN erp.tax_rebate_records r ON r.id = l.record_id
+                            WHERE l.incoming_invoice_id = i.id
+                              AND r.deleted_at IS NULL AND r.id <> $2), 0)::text AS others_cents
+           FROM erp.incoming_invoices i
+           WHERE i.id = ANY($1::uuid[]) ORDER BY i.id FOR UPDATE OF i`,
+          [linkRows.rows.map((l) => l.incoming_invoice_id), id],
+        )
+        const byId = new Map(invRes.rows.map((r) => [r.id, r]))
+        const errors: string[] = []
+        for (const link of linkRows.rows) {
+          const inv = byId.get(link.incoming_invoice_id)
+          const allocated = Number(link.allocated_tax_cents)
+          if (!inv) {
+            errors.push('关联的进项发票不存在')
+            continue
+          }
+          if (inv.invoice_kind !== 'special' || inv.status !== 'confirmed' || inv.deleted_at) {
+            errors.push(
+              `发票 ${inv.invoice_number} 不是已确认的增值税专用发票，恢复后不能关联抵扣`,
+            )
+            continue
+          }
+          const tax = Number(inv.tax_cents)
+          const others = Number(inv.others_cents)
+          if (tax === 0 || Math.sign(allocated) !== Math.sign(tax)) {
+            errors.push(`发票 ${inv.invoice_number} 分配税额与发票税额不一致`)
+          } else if (Math.abs(others) + Math.abs(allocated) > Math.abs(tax)) {
+            errors.push(
+              `发票 ${inv.invoice_number} 税额 ¥${(tax / 100).toFixed(2)} 已被其他退税记录分配 ` +
+                `¥${(others / 100).toFixed(2)}，恢复本记录将超过发票税额（防重复抵扣）`,
+            )
+          }
+        }
+        if (errors.length > 0) {
+          throw new TaxRebateValidationError([`恢复已拒绝：${errors.join('；')}`])
+        }
       }
       await client.query(
         `UPDATE erp.tax_rebate_records SET deleted_at = NULL, deleted_by = NULL, updated_by = $2

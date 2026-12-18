@@ -6,6 +6,8 @@ import {
   type AiActionReceipt,
 } from '@/lib/ai-actions'
 import { query } from '@/lib/db'
+import { AI_ACTION_LEASE_MS, isAiLeaseExpired } from '@/lib/db-audit-batch1'
+import { aiActionPayloadHash } from './ai-idempotency'
 import { isValidIdempotencyKey } from '@/lib/mobile-chat'
 import { ORDER_STATUS_LABELS } from '@/lib/order-status-workflow'
 import { logServerError } from '@/lib/server-errors'
@@ -76,13 +78,16 @@ type ClaimOutcome =
   | { state: 'claimed'; auditTracked: boolean }
   | { state: 'cached'; receipt: AiActionReceipt }
   | { state: 'busy' }
+  | { state: 'conflict' }
 
 /**
- * 在 erp.ai_action_logs 原子占坑：
- * - 首次执行插入 pending 行；
- * - 已有 succeeded 记录直接返回缓存回执；
- * - 已有 failed 记录原子重置为 pending 后重试；
- * - 未执行 0038 迁移（42P01）时降级为仅进程内单飞防重。
+ * 在 erp.ai_action_logs 原子占坑（0047 租约 + 载荷绑定）：
+ * - 首次执行插入 pending 行，带 payload_hash 与租约到期时间；
+ * - 同键但用户/动作/载荷不一致 → conflict，不复用他人回执、不重复执行；
+ * - 已有 succeeded 且绑定一致 → 返回缓存回执；
+ * - pending 租约未过期 → busy；租约过期（进程崩溃）→ 原子回收重试；
+ * - failed → 原子重置为 pending 后重试；
+ * - 未执行迁移（42P01/42703/23514）时降级为仅进程内单飞防重。
  */
 export async function claimAiActionLog(input: {
   idempotencyKey: string
@@ -95,13 +100,15 @@ export async function claimAiActionLog(input: {
   originalText?: string | null
   diff?: unknown
 }): Promise<ClaimOutcome> {
+  const payloadHash = aiActionPayloadHash(input.actionType, input.payload)
+  const leaseExpiresAt = new Date(Date.now() + AI_ACTION_LEASE_MS)
   try {
     let ins: { rows: Array<{ id: string }> }
     try {
       ins = await query<{ id: string }>(
         `INSERT INTO erp.ai_action_logs
-           (idempotency_key, action_type, target_type, target_id, target_label, payload, status, executed_by, original_text, diff)
-         VALUES ($1, $2, $3, $4, $5, $6::jsonb, 'pending', $7, $8, $9::jsonb)
+           (idempotency_key, action_type, target_type, target_id, target_label, payload, status, executed_by, original_text, diff, payload_hash, lease_expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, 'pending', $7, $8, $9::jsonb, $10, $11)
          ON CONFLICT (idempotency_key) DO NOTHING
          RETURNING id`,
         [
@@ -114,6 +121,8 @@ export async function claimAiActionLog(input: {
           input.userId,
           input.originalText ?? null,
           input.diff ? JSON.stringify(input.diff) : null,
+          payloadHash,
+          leaseExpiresAt,
         ],
       )
     } catch (e) {
@@ -123,44 +132,124 @@ export async function claimAiActionLog(input: {
         return { state: 'claimed', auditTracked: false }
       }
       if (code !== '42703') throw e
-      ins = await query<{ id: string }>(
-        `INSERT INTO erp.ai_action_logs
-           (idempotency_key, action_type, target_type, target_id, target_label, payload, status, executed_by)
-         VALUES ($1, $2, $3, $4, $5, $6::jsonb, 'pending', $7)
-         ON CONFLICT (idempotency_key) DO NOTHING
-         RETURNING id`,
-        [
-          input.idempotencyKey,
-          input.actionType,
-          input.targetType,
-          input.targetId,
-          input.targetLabel,
-          JSON.stringify(input.payload ?? {}),
-          input.userId,
-        ],
-      )
+      // 0043/0047 未跑：退回旧列集合（无 original_text/diff/租约列）
+      try {
+        ins = await query<{ id: string }>(
+          `INSERT INTO erp.ai_action_logs
+             (idempotency_key, action_type, target_type, target_id, target_label, payload, status, executed_by, original_text, diff)
+           VALUES ($1, $2, $3, $4, $5, $6::jsonb, 'pending', $7, $8, $9::jsonb)
+           ON CONFLICT (idempotency_key) DO NOTHING
+           RETURNING id`,
+          [
+            input.idempotencyKey,
+            input.actionType,
+            input.targetType,
+            input.targetId,
+            input.targetLabel,
+            JSON.stringify(input.payload ?? {}),
+            input.userId,
+            input.originalText ?? null,
+            input.diff ? JSON.stringify(input.diff) : null,
+          ],
+        )
+      } catch (e2) {
+        if ((e2 as { code?: string })?.code !== '42703') throw e2
+        ins = await query<{ id: string }>(
+          `INSERT INTO erp.ai_action_logs
+             (idempotency_key, action_type, target_type, target_id, target_label, payload, status, executed_by)
+           VALUES ($1, $2, $3, $4, $5, $6::jsonb, 'pending', $7)
+           ON CONFLICT (idempotency_key) DO NOTHING
+           RETURNING id`,
+          [
+            input.idempotencyKey,
+            input.actionType,
+            input.targetType,
+            input.targetId,
+            input.targetLabel,
+            JSON.stringify(input.payload ?? {}),
+            input.userId,
+          ],
+        )
+      }
     }
     if (ins.rows[0]) return { state: 'claimed', auditTracked: true }
 
-    const existing = await query<{ status: string; result: AiActionReceipt | null }>(
-      `SELECT status, result FROM erp.ai_action_logs WHERE idempotency_key = $1 LIMIT 1`,
+    const existing = await query<{
+      status: string
+      result: AiActionReceipt | null
+      action_type: string
+      executed_by: string
+      payload_hash: string | null
+      lease_expires_at: string | null
+      created_at: string
+    }>(
+      `SELECT status, result, action_type, executed_by, payload_hash,
+              lease_expires_at::text, created_at::text
+       FROM erp.ai_action_logs WHERE idempotency_key = $1 LIMIT 1`,
       [input.idempotencyKey],
-    )
+    ).catch(async (e: unknown) => {
+      if ((e as { code?: string })?.code !== '42703') throw e
+      // 0047 未跑：无哈希/租约列，按用户+动作绑定、旧 pending 超时回收
+      const legacy = await query<{
+        status: string
+        result: AiActionReceipt | null
+        action_type: string
+        executed_by: string
+        created_at: string
+      }>(
+        `SELECT status, result, action_type, executed_by, created_at::text
+         FROM erp.ai_action_logs WHERE idempotency_key = $1 LIMIT 1`,
+        [input.idempotencyKey],
+      )
+      return {
+        rows: legacy.rows.map((r) => ({ ...r, payload_hash: null, lease_expires_at: null })),
+      }
+    })
     const row = existing.rows[0]
     if (!row) return { state: 'claimed', auditTracked: false }
+    // 键绑定：同键必须同用户、同动作、同载荷（旧行无哈希时至少同用户同动作）
+    if (
+      row.executed_by !== input.userId ||
+      row.action_type !== input.actionType ||
+      (row.payload_hash !== null && row.payload_hash !== payloadHash)
+    ) {
+      return { state: 'conflict' }
+    }
     if (row.status === 'succeeded' && row.result) {
       return { state: 'cached', receipt: row.result }
     }
-    if (row.status === 'pending') {
+    if (
+      row.status === 'pending' &&
+      !isAiLeaseExpired({ leaseExpiresAt: row.lease_expires_at, createdAt: row.created_at })
+    ) {
       return { state: 'busy' }
     }
+    // failed 重试或 pending 租约过期回收：原子条件更新，只有一个进程能抢到
     const retry = await query<{ id: string }>(
       `UPDATE erp.ai_action_logs
-       SET status = 'pending', error_message = NULL, completed_at = NULL
-       WHERE idempotency_key = $1 AND status = 'failed'
+       SET status = 'pending', error_message = NULL, completed_at = NULL,
+           payload_hash = COALESCE(payload_hash, $2),
+           lease_expires_at = $3,
+           attempt_count = attempt_count + 1
+       WHERE idempotency_key = $1
+         AND (status = 'failed'
+              OR (status = 'pending'
+                  AND COALESCE(lease_expires_at, created_at + interval '10 minutes') <= now()))
        RETURNING id`,
-      [input.idempotencyKey],
-    )
+      [input.idempotencyKey, payloadHash, leaseExpiresAt],
+    ).catch(async (e: unknown) => {
+      if ((e as { code?: string })?.code !== '42703') throw e
+      return query<{ id: string }>(
+        `UPDATE erp.ai_action_logs
+         SET status = 'pending', error_message = NULL, completed_at = NULL,
+             created_at = now()
+         WHERE idempotency_key = $1
+           AND (status = 'failed'
+                OR (status = 'pending' AND created_at + interval '10 minutes' <= now()))
+         RETURNING id`,
+        [input.idempotencyKey],
+      )
+    })
     return retry.rows[0] ? { state: 'claimed', auditTracked: true } : { state: 'busy' }
   } catch (e) {
     if (isMissingActionLogsTable(e)) {
@@ -181,6 +270,7 @@ export async function finalizeAiActionLog(
       await query(
         `UPDATE erp.ai_action_logs
          SET status = 'succeeded',
+             lease_expires_at = NULL,
              result = $2::jsonb,
              target_id = COALESCE($3, target_id),
              completed_at = now()
@@ -191,6 +281,7 @@ export async function finalizeAiActionLog(
       await query(
         `UPDATE erp.ai_action_logs
          SET status = 'failed',
+             lease_expires_at = NULL,
              error_message = $2,
              completed_at = now()
          WHERE idempotency_key = $1`,
@@ -198,7 +289,29 @@ export async function finalizeAiActionLog(
       )
     }
   } catch (e) {
-    if (!isMissingActionLogsTable(e)) {
+    if ((e as { code?: string })?.code === '42703') {
+      // 0047 未跑：无租约列，退回旧列集合回写状态
+      try {
+        if (outcome.ok) {
+          await query(
+            `UPDATE erp.ai_action_logs
+             SET status = 'succeeded', result = $2::jsonb,
+                 target_id = COALESCE($3, target_id), completed_at = now()
+             WHERE idempotency_key = $1`,
+            [idempotencyKey, JSON.stringify(outcome.receipt), outcome.targetId ?? null],
+          )
+        } else {
+          await query(
+            `UPDATE erp.ai_action_logs
+             SET status = 'failed', error_message = $2, completed_at = now()
+             WHERE idempotency_key = $1`,
+            [idempotencyKey, outcome.error.slice(0, 1000)],
+          )
+        }
+      } catch (e2) {
+        if (!isMissingActionLogsTable(e2)) logServerError('finalizeAiActionLog', e2)
+      }
+    } else if (!isMissingActionLogsTable(e)) {
       logServerError('finalizeAiActionLog', e)
     }
   }
@@ -385,6 +498,9 @@ export async function executeMobileAction(
     }
     if (claim.state === 'busy') {
       return { ok: false, errors: ['该操作正在执行中，请勿重复提交'] }
+    }
+    if (claim.state === 'conflict') {
+      return { ok: false, errors: ['确认标识与已提交操作不一致，请重新生成确认卡'] }
     }
 
     try {

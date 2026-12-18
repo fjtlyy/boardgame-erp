@@ -166,8 +166,18 @@ describe('executeMobileAction 统一行动执行器', () => {
     const cached = { summary: '已缓存回执', href: `/orders/${ORDER_ID}`, code: 'BG-2026-001' }
     mocks.query.mockImplementation(async (sql: string) => {
       if (sql.includes('INSERT INTO erp.ai_action_logs')) return { rows: [] }
-      if (sql.includes('SELECT status, result FROM erp.ai_action_logs')) {
-        return { rows: [{ status: 'succeeded', result: cached }] }
+      if (sql.includes('SELECT status, result')) {
+        return {
+          rows: [{
+            status: 'succeeded',
+            result: cached,
+            action_type: 'advance_order_status',
+            executed_by: 'u-staff',
+            payload_hash: null,
+            lease_expires_at: null,
+            created_at: '2026-12-18T00:00:00Z',
+          }],
+        }
       }
       return { rows: [] }
     })

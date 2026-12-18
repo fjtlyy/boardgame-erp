@@ -3,6 +3,7 @@
 import { z } from 'zod'
 
 import { query } from '@/lib/db'
+import { normalizeTaxRegistrationNo } from '@/lib/db-audit-batch1'
 import { logServerError, genericActionError } from '@/lib/server-errors'
 import {
   SUPPLIER_CATEGORIES,
@@ -16,7 +17,13 @@ const NewSupplierSchema = z.object({
   code: z.string().trim().min(1).max(64),
   name: z.string().trim().min(1).max(200),
   category: z.enum(SUPPLIER_CATEGORIES as [SupplierCategory, ...SupplierCategory[]]),
-  taxRegistrationNo: z.string().trim().max(100).optional().nullable(),
+  taxRegistrationNo: z
+    .string()
+    .trim()
+    .max(100)
+    .optional()
+    .nullable()
+    .transform((v) => normalizeTaxRegistrationNo(v)),
   contactPerson: z.string().trim().max(100).optional().nullable(),
   phone: z.string().trim().max(50).optional().nullable(),
   email: z.string().trim().email().max(200).optional().nullable().or(z.literal('')),
@@ -104,6 +111,23 @@ export type SupplierMutationResult =
   | { ok: true; supplier: Supplier }
   | { ok: false; errors: Array<{ path: string[]; message: string }> }
 
+
+/** 税号归一化唯一：发票按税号匹配供应商，重复会任意选一家。 */
+async function taxNoConflict(
+  taxRegistrationNo: string | null,
+  excludeId?: string,
+): Promise<boolean> {
+  if (!taxRegistrationNo) return false
+  const r = await query<{ id: string }>(
+    `SELECT id FROM erp.suppliers
+     WHERE upper(regexp_replace(COALESCE(tax_registration_no, ''), '[\s-]', '', 'g')) = $1
+       AND ($2::uuid IS NULL OR id <> $2)
+     LIMIT 1`,
+    [taxRegistrationNo, excludeId ?? null],
+  )
+  return r.rows.length > 0
+}
+
 export async function createSupplier(input: NewSupplierInput): Promise<SupplierMutationResult> {
   await requireUser()
   const parsed = NewSupplierSchema.safeParse(input)
@@ -114,6 +138,12 @@ export async function createSupplier(input: NewSupplierInput): Promise<SupplierM
     }
   }
   const data = parsed.data
+  if (await taxNoConflict(data.taxRegistrationNo)) {
+    return {
+      ok: false,
+      errors: [{ path: ['taxRegistrationNo'], message: '该税号已被其他供应商使用，税号须唯一（发票按税号匹配供应商）' }],
+    }
+  }
   try {
     const r = await query<Row>(
       `INSERT INTO erp.suppliers
@@ -151,6 +181,12 @@ export async function updateSupplier(input: UpdateSupplierInput): Promise<Suppli
     }
   }
   const { id, ...d } = parsed.data
+  if (d.taxRegistrationNo !== undefined && (await taxNoConflict(d.taxRegistrationNo, id))) {
+    return {
+      ok: false,
+      errors: [{ path: ['taxRegistrationNo'], message: '该税号已被其他供应商使用，税号须唯一（发票按税号匹配供应商）' }],
+    }
+  }
   try {
     const r = await query<Row>(
       `UPDATE erp.suppliers SET
@@ -224,6 +260,7 @@ async function setSupplierActive(id: string, active: boolean): Promise<SupplierM
 function friendly(e: unknown): string {
   const msg = (e as { message?: string }).message ?? String(e)
   if (msg.includes('suppliers_code_key')) return '供应商编码已存在'
+  if (msg.includes('uq_suppliers_tax_registration_no')) return '该税号已被其他供应商使用，税号须唯一'
   const requestId = logServerError('suppliers', e)
   return genericActionError(requestId)
 }

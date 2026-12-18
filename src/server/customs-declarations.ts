@@ -4,6 +4,7 @@ import { z } from 'zod'
 
 import type { ComponentItem } from '@/config/accessory-types'
 import { accessorySpecPlainText } from '@/lib/accessory-spec-summary'
+import { currencyCodeSchema } from '@/lib/db-audit-batch1'
 import {
   allocateBatchAmountCents,
   buildDeclarationElements,
@@ -851,7 +852,7 @@ export const saveCustomsSchema = z.object({
     transportTool: nullableText,
     billNo: nullableText,
     licenseNo: nullableText,
-    currency: z.string().trim().length(3),
+    currency: currencyCodeSchema,
     marks: nullableText,
     attachedDocuments: nullableText,
     remark: nullableText,

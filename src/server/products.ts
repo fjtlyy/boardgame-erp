@@ -4,7 +4,7 @@ import type { PoolClient } from 'pg'
 
 import { ACCESSORY_REGISTRY } from '@/config/accessoryConfig'
 import { query } from '@/lib/db'
-import { requireUser } from './auth'
+import { requireAdmin, requireUser } from './auth'
 import {
   componentLabelFromValues,
   sortComponentsByAccessoryOrder,
@@ -172,6 +172,7 @@ export type CustomerProduct = {
   usageCount: number
   lastUsedAt: string
   manuallyMaintained: boolean
+  active: boolean
 }
 
 type ProductRow = {
@@ -186,11 +187,12 @@ type ProductRow = {
   usage_count: number
   last_used_at: string
   manually_maintained: boolean
+  active?: boolean
 }
 
 const PRODUCT_COLS = `p.id, p.customer_id, c.name AS customer_name, p.name,
   p.normalized_name, p.components, p.source_order_id,
-  o.code AS source_order_code, p.usage_count, p.last_used_at, p.manually_maintained`
+  o.code AS source_order_code, p.usage_count, p.last_used_at, p.manually_maintained, p.active`
 
 function toCustomerProduct(row: ProductRow): CustomerProduct {
   return {
@@ -205,6 +207,7 @@ function toCustomerProduct(row: ProductRow): CustomerProduct {
     usageCount: row.usage_count,
     lastUsedAt: row.last_used_at,
     manuallyMaintained: row.manually_maintained,
+    active: row.active ?? true,
   }
 }
 
@@ -232,9 +235,10 @@ export async function listCustomerProducts(opts?: {
   normalizedNames?: string[]
   keyword?: string
   limit?: number
+  includeInactive?: boolean
 }): Promise<CustomerProduct[]> {
   await requireUser()
-  const conditions: string[] = []
+  const conditions: string[] = opts?.includeInactive ? [] : ['p.active']
   const params: unknown[] = []
   if (opts?.customerId) {
     params.push(opts.customerId)
@@ -249,15 +253,36 @@ export async function listCustomerProducts(opts?: {
     conditions.push(`p.name ILIKE $${params.length}`)
   }
   params.push(Math.min(Math.max(opts?.limit ?? 100, 1), 500))
-  const r = await query<ProductRow>(
-    `SELECT ${PRODUCT_COLS}
+  const sql = (cols: string, conds: string[]) => `SELECT ${cols}
      FROM erp.products p
      JOIN erp.customers c ON c.id = p.customer_id
      LEFT JOIN erp.orders o ON o.id = p.source_order_id
-     ${conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''}
+     ${conds.length ? `WHERE ${conds.join(' AND ')}` : ''}
      ORDER BY p.last_used_at DESC, p.usage_count DESC
-     LIMIT $${params.length}`,
-    params,
+     LIMIT $${params.length}`
+  try {
+    const r = await query<ProductRow>(sql(PRODUCT_COLS, conditions), params)
+    return r.rows.map(toCustomerProduct)
+  } catch (e) {
+    if ((e as { code?: string })?.code !== '42703') throw e
+    // 0047 未跑：无 active 列，退回旧列集合（全部视为启用）
+    const legacyCols = PRODUCT_COLS.replace(', p.active', '')
+    const legacyConds = conditions.filter((c) => c !== 'p.active')
+    const r = await query<ProductRow>(sql(legacyCols, legacyConds), params)
+    return r.rows.map(toCustomerProduct)
+  }
+}
+
+/** 停用/恢复商品身份（仅管理员）：停用后 AI 建单与产品查询不再引用，历史订单不受影响。 */
+export async function setCustomerProductActive(
+  productId: string,
+  active: boolean,
+): Promise<{ ok: true } | { ok: false; errors: string[] }> {
+  await requireAdmin()
+  const r = await query(
+    `UPDATE erp.products SET active = $2, updated_at = now() WHERE id = $1`,
+    [productId, active],
   )
-  return r.rows.map(toCustomerProduct)
+  if (r.rowCount === 0) return { ok: false, errors: ['商品不存在'] }
+  return { ok: true }
 }

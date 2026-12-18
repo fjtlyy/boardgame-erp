@@ -1,5 +1,7 @@
 import { z } from 'zod'
 
+import { currencyCodeSchema } from './db-audit-batch1'
+
 import { ORDER_STATUS_LABELS, type OrderStatus } from './order-status-workflow'
 
 /**
@@ -58,7 +60,7 @@ const RecordPaymentPayloadSchema = z.object({
   supplierId: z.string().uuid().nullable(),
   partyName: z.string().min(1).max(200),
   amountCents: z.number().int().positive().max(100_000_000_00),
-  currency: z.string().trim().length(3),
+  currency: currencyCodeSchema,
   paidOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   method: z.string().trim().min(1).max(30),
   note: z.string().trim().max(500).nullable(),
@@ -127,7 +129,7 @@ const SubContractPayloadSchema = z.object({
   supplierId: z.string().uuid(),
   supplierName: z.string().min(1).max(200),
   amount: z.number().nonnegative().nullable(),
-  currency: z.string().trim().length(3),
+  currency: currencyCodeSchema,
   expectedDelivery: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
   notes: z.string().max(2000).nullable(),
   items: z.array(SubContractItemPayloadSchema).min(1).max(50),

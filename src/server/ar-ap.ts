@@ -17,6 +17,7 @@ import {
   type PartySummary,
   type Statement,
 } from '@/lib/ar-ap'
+import { arApTruncationWarnings, currencyCodeSchema } from '@/lib/db-audit-batch1'
 import { query, withTransaction } from '@/lib/db'
 import { listExchangeRates } from '@/server/quote-profit'
 
@@ -75,6 +76,8 @@ async function allocationSums(): Promise<{
 
 export type ArApData = {
   today: string
+  /** 数据截断警告：单据/收付款超过取数上限时提示可能少算，不再静默截断 */
+  dataWarnings: string[]
   basis: ReceivableBasis
   receivableItems: OpenItem[]
   payableItems: OpenItem[]
@@ -151,7 +154,7 @@ export async function loadArAp(basis: ReceivableBasis = 'order'): Promise<ArApDa
                 o.created_at::date::text AS created_at
          FROM erp.orders o JOIN erp.customers c ON c.id = o.customer_id
          WHERE o.status <> 'cancelled'
-         ORDER BY o.created_at DESC LIMIT 1000`,
+         ORDER BY o.created_at DESC LIMIT 1001`,
       ),
       query<{ order_id: string; currency: string; cents: string }>(
         `SELECT d.order_id, d.currency, SUM(d.total_amount_cents)::text AS cents
@@ -175,7 +178,7 @@ export async function loadArAp(basis: ReceivableBasis = 'order'): Promise<ArApDa
          JOIN erp.suppliers sup ON sup.id = sc.supplier_id
          JOIN erp.orders o ON o.id = sc.order_id
          WHERE sc.status <> 'cancelled'
-         ORDER BY sc.created_at DESC LIMIT 1000`,
+         ORDER BY sc.created_at DESC LIMIT 1001`,
       ),
       query<{
         id: string; invoice_number: string; supplier_id: string
@@ -189,11 +192,26 @@ export async function loadArAp(basis: ReceivableBasis = 'order'): Promise<ArApDa
          JOIN erp.suppliers sup ON sup.id = i.supplier_id
          WHERE i.invoice_type = 'supplier' AND i.status = 'confirmed'
            AND i.deleted_at IS NULL AND i.supplier_id IS NOT NULL
-         ORDER BY i.invoice_date DESC LIMIT 1000`,
+         ORDER BY i.invoice_date DESC LIMIT 1001`,
       ),
       allocationSums(),
       listPayments(),
     ])
+
+  const dataWarnings = arApTruncationWarnings(
+    {
+      orders: orders.rows.length,
+      subContracts: subs.rows.length,
+      invoices: invoices.rows.length,
+      payments: payments.length,
+    },
+    1000,
+    500,
+  )
+  orders.rows = orders.rows.slice(0, 1000)
+  subs.rows = subs.rows.slice(0, 1000)
+  invoices.rows = invoices.rows.slice(0, 1000)
+  const paymentRows = payments.slice(0, 500)
 
   const customsByOrder = new Map<string, { currency: string; cents: number }>()
   for (const c of customs.rows) {
@@ -344,6 +362,7 @@ export async function loadArAp(basis: ReceivableBasis = 'order'): Promise<ArApDa
 
   return {
     today,
+    dataWarnings,
     basis,
     receivableItems,
     payableItems,
@@ -353,7 +372,7 @@ export async function loadArAp(basis: ReceivableBasis = 'order'): Promise<ArApDa
     customers: customers.rows.map((c) => ({ id: c.id, name: c.name, termsDays: c.payment_terms_days })),
     suppliers: suppliers.rows.map((s) => ({ id: s.id, name: s.name, termsDays: s.payment_terms_days })),
     rates,
-    payments,
+    payments: paymentRows,
     allocatable: {
       orders: orders.rows
         .filter((o) => o.total_amount !== null)
@@ -402,7 +421,7 @@ export async function listPayments(includeDeleted = true): Promise<PaymentRecord
      LEFT JOIN erp.customers c ON c.id = p.customer_id
      LEFT JOIN erp.suppliers sup ON sup.id = p.supplier_id
      ${includeDeleted ? '' : 'WHERE p.deleted_at IS NULL'}
-     ORDER BY p.paid_on DESC, p.created_at DESC LIMIT 500`,
+     ORDER BY p.paid_on DESC, p.created_at DESC LIMIT 501`,
   )
   if (r.rows.length === 0) return []
   const allocRows = await query<{
@@ -465,7 +484,7 @@ export const paymentSchema = z.object({
   customerId: z.string().uuid().optional().nullable(),
   supplierId: z.string().uuid().optional().nullable(),
   amountCents: z.number().int().positive().max(100_000_000_00),
-  currency: z.string().trim().length(3).transform((v) => v.toUpperCase()),
+  currency: currencyCodeSchema,
   rateToCny: z.number().positive().max(1000).optional().nullable(),
   paidOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   method: z.string().trim().min(1).max(30).default('银行转账'),
@@ -709,13 +728,62 @@ export async function savePayment(
 export async function softDeletePayment(id: string, userId: string, restore = false): Promise<void> {
   await withTransaction(async (client) => {
     const cur = await client.query(
-      `SELECT direction, currency, amount_cents::text AS cents, deleted_at
+      `SELECT direction, currency, amount_cents::text AS cents, deleted_at,
+              customer_id, supplier_id, paid_on::text AS paid_on, method
        FROM erp.payments WHERE id = $1 FOR UPDATE`,
       [id],
     )
     if (!cur.rows[0]) throw new ArApValidationError(['收付款记录不存在'])
     if (!restore && cur.rows[0].deleted_at) throw new ArApValidationError(['该记录已删除'])
     if (restore && !cur.rows[0].deleted_at) throw new ArApValidationError(['该记录未删除'])
+    if (restore) {
+      // 恢复即重新生效核销：复用保存时的行锁与上限校验，
+      // 防删除期间其他款已核销满额后恢复造成超核销
+      const allocRows = await client.query<{
+        order_id: string | null
+        sub_contract_id: string | null
+        incoming_invoice_id: string | null
+        amount_cents: string
+      }>(
+        `SELECT order_id, sub_contract_id, incoming_invoice_id, amount_cents::text
+         FROM erp.payment_allocations WHERE payment_id = $1`,
+        [id],
+      )
+      const allocations: AllocationInput[] = allocRows.rows.map((a) => ({
+        targetKind: a.order_id
+          ? ('order' as const)
+          : a.sub_contract_id
+            ? ('sub_contract' as const)
+            : ('incoming_invoice' as const),
+        targetId: (a.order_id ?? a.sub_contract_id ?? a.incoming_invoice_id) as string,
+        amountCents: Number(a.amount_cents),
+      }))
+      if (allocations.length > 0) {
+        const row = cur.rows[0]
+        const input: PaymentInput = {
+          direction: row.direction,
+          customerId: row.customer_id ?? null,
+          supplierId: row.supplier_id ?? null,
+          amountCents: Number(row.cents),
+          currency: row.currency,
+          paidOn: row.paid_on,
+          method: row.method,
+          allocations,
+        }
+        const targets = await loadTargets(client, input, id)
+        const errors = validateAllocations({
+          paymentAmountCents: input.amountCents,
+          paymentCurrency: input.currency,
+          allocations,
+          targets,
+        })
+        if (errors.length > 0) {
+          throw new ArApValidationError([
+            `恢复将超过核销上限，已拒绝恢复：${errors.join('；')}`,
+          ])
+        }
+      }
+    }
     await client.query(
       restore
         ? `UPDATE erp.payments SET deleted_at = NULL, deleted_by = NULL, updated_by = $2 WHERE id = $1`

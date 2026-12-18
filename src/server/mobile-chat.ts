@@ -58,6 +58,9 @@ export async function confirmMobileOrderDraft(
     if (claim.state === 'busy') {
       return { ok: false, errors: ['订单正在创建中，请勿重复提交'] }
     }
+    if (claim.state === 'conflict') {
+      return { ok: false, errors: ['确认标识与已提交操作不一致，请重新描述一遍'] }
+    }
 
     const marker = mobileChatMarker(idempotencyKey)
     const existing = await query<{ id: string; code: string }>(

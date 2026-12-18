@@ -3,6 +3,7 @@ import 'server-only'
 import { z } from 'zod'
 
 import { query, withTransaction } from '@/lib/db'
+import { currencyCodeSchema } from '@/lib/db-audit-batch1'
 import {
   computeOrderProfit,
   estimateQuote,
@@ -46,7 +47,7 @@ export async function listExchangeRates(): Promise<ExchangeRate[]> {
 }
 
 export const exchangeRateSchema = z.object({
-  currency: z.string().trim().length(3).transform((v) => v.toUpperCase()),
+  currency: currencyCodeSchema,
   rateToCny: z.number().positive().max(1000),
   rateDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   note: z.string().trim().max(200).optional().nullable(),
@@ -377,7 +378,7 @@ export const estimateSchema = z.object({
   gameName: z.string().trim().min(1).max(200),
   sets: z.number().int().positive().max(10_000_000),
   targetMargin: z.number().min(0).max(0.99),
-  quoteCurrency: z.string().trim().length(3).transform((v) => v.toUpperCase()),
+  quoteCurrency: currencyCodeSchema,
   extraUnitCostCny: z.number().min(0).optional().nullable(),
   manualUnitCostCny: z.number().positive().optional().nullable(),
 })
@@ -415,7 +416,7 @@ export const saveQuoteSchema = z.object({
   customerName: z.string().trim().max(200).optional().nullable(),
   gameName: z.string().trim().min(1).max(200),
   sets: z.number().int().positive(),
-  currency: z.string().trim().length(3).transform((v) => v.toUpperCase()),
+  currency: currencyCodeSchema,
   estimatedUnitCostCents: z.number().int().nonnegative().optional().nullable(),
   quoteUnitPriceCents: z.number().int().nonnegative().optional().nullable(),
   targetMargin: z.number().min(0).max(0.99).optional().nullable(),
@@ -592,7 +593,7 @@ export const manualCostSchema = z.object({
   category: z.string().trim().min(1).max(50),
   label: z.string().trim().min(1).max(200),
   amount: z.number().finite(),
-  currency: z.string().trim().length(3).transform((v) => v.toUpperCase()),
+  currency: currencyCodeSchema,
   note: z.string().trim().max(500).optional().nullable(),
 })
 

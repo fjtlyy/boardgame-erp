@@ -21,6 +21,11 @@ import {
   SUBCONTRACT_OPEN_STATUSES,
 } from '@/lib/delivery-board'
 import { query, withTransaction } from '@/lib/db'
+import {
+  currencyCodeSchema,
+  orderAmountBelowAllocatedError,
+  validateProductGroupConsistency,
+} from '@/lib/db-audit-batch1'
 import { redactActionError } from '@/lib/server-errors'
 import {
   componentLabelFromValues,
@@ -137,13 +142,15 @@ const NewComponentItemSchema = z.object({
   productName: z.string().trim().max(200).optional().nullable(),
   /** 商品套数（quantity=单套用量；总量=quantity*productSets）*/
   productSets: z.number().int().min(1).optional().nullable(),
+  /** 计划分配的供应商 id（拆单前可空；旧 schema 未声明会被 Zod 剥掉）*/
+  supplierId: z.string().uuid().optional().nullable(),
 })
 
 const NewOrderSchema = z.object({
   customerId: z.string().uuid(),
   title: z.string().trim().min(1).max(200),
   poNumber: z.string().trim().max(64).optional().nullable(),
-  currency: z.string().trim().length(3).optional(),
+  currency: currencyCodeSchema.optional(),
   totalAmount: z.number().nonnegative().optional().nullable(),
   expectedShipDate: optionalDateString,
   notes: z.string().trim().max(2000).optional().nullable(),
@@ -183,6 +190,14 @@ function prepareOrderItemsFromInput(
 
   // 配件 id 重复会让发货/分配触发器与分配视图匹配到任意一行、数量口径错乱，
   // 与拆单/发货入口一致：直接拒绝（不静默去重，避免掩盖客户端数据错误）。
+  const groupErrors = validateProductGroupConsistency(components)
+  if (groupErrors.length > 0) {
+    return {
+      ok: false,
+      errors: groupErrors.map((message) => ({ path: ['components'], message })),
+    }
+  }
+
   const seenComponentIds = new Set<string>()
   for (let i = 0; i < components.length; i++) {
     const cid = components[i].id
@@ -239,6 +254,7 @@ function prepareOrderItemsFromInput(
       productGroup,
       productName,
       productSets,
+      supplierId: raw.supplierId ?? null,
     })
 
     for (const section of def.sections) {
@@ -309,6 +325,25 @@ function bomPiecesForComponentItem(it: ComponentItem): number {
   return per * sets
 }
 
+
+type TxClient = Parameters<Parameters<typeof withTransaction>[0]>[0]
+
+/** 计划供应商 supplierId 必须指向真实供应商，防悬空引用静默入库。 */
+async function assertPlannedSuppliersExist(
+  client: TxClient,
+  items: ComponentItem[],
+): Promise<void> {
+  const ids = [...new Set(items.map((it) => it.supplierId).filter(Boolean))] as string[]
+  if (ids.length === 0) return
+  const r = await client.query<{ id: string }>(
+    `SELECT id FROM erp.suppliers WHERE id = ANY($1::uuid[])`,
+    [ids],
+  )
+  if (r.rows.length !== ids.length) {
+    throw new Error('计划供应商不存在，请重新选择供应商后再保存')
+  }
+}
+
 // ─── Create order（事务） ───────────────────────────────────────────────────
 export type CreateOrderResult =
   | { ok: true; orderId: string; orderCode: string }
@@ -335,6 +370,7 @@ export async function createOrder(input: NewOrderInput): Promise<CreateOrderResu
   // ── 2) 单事务写入 ──
   try {
     const result = await withTransaction(async (client) => {
+      await assertPlannedSuppliersExist(client, itemsWithIds)
       const ins = await client.query<{ id: string; code: string }>(
         `INSERT INTO erp.orders (customer_id, title, po_number, currency, total_amount, expected_ship_date, notes, components, created_by)
          VALUES ($1, $2, $3, COALESCE($4, 'USD'), $5, $6, $7, $8::jsonb, $9)
@@ -439,13 +475,31 @@ export async function updateOrder(input: UpdateOrderInput): Promise<UpdateOrderR
 
   try {
     await withTransaction(async (client) => {
-      const lock = await client.query<{ id: string }>(
-        `SELECT id FROM erp.orders WHERE id = $1 AND status = 'draft'::erp.order_status FOR UPDATE`,
+      const lock = await client.query<{ id: string; currency: string }>(
+        `SELECT id, currency FROM erp.orders WHERE id = $1 AND status = 'draft'::erp.order_status FOR UPDATE`,
         [data.orderId],
       )
       if (!lock.rows.length) {
         throw new Error('订单不存在或不是草稿状态，无法保存修改')
       }
+
+      await assertPlannedSuppliersExist(client, itemsWithIds)
+
+      // 金额下调/清空/改币种不得低于已核销，防负应收（锁订单行与核销写入串行）
+      const allocated = await client.query<{ cents: string }>(
+        `SELECT COALESCE(SUM(al.amount_cents), 0)::text AS cents
+         FROM erp.payment_allocations al
+         JOIN erp.payments p ON p.id = al.payment_id
+         WHERE al.order_id = $1 AND p.deleted_at IS NULL`,
+        [data.orderId],
+      )
+      const amountError = orderAmountBelowAllocatedError({
+        newTotalAmount: data.totalAmount ?? null,
+        allocatedCents: Number(allocated.rows[0].cents),
+        currency: lock.rows[0].currency,
+        newCurrency: data.currency ?? lock.rows[0].currency,
+      })
+      if (amountError) throw new Error(amountError)
 
       const allocRows = await client.query<{ component_id: string; qty: string }>(
         `SELECT component_id, SUM(allocated_quantity)::text AS qty
@@ -472,7 +526,7 @@ export async function updateOrder(input: UpdateOrderInput): Promise<UpdateOrderR
            customer_id = $2,
            title = $3,
            po_number = $4,
-           currency = COALESCE($5, 'USD'),
+           currency = COALESCE($5, currency),
            total_amount = $6,
            expected_ship_date = $7,
            notes = $8,

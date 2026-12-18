@@ -3,6 +3,7 @@
 import { z } from 'zod'
 
 import { ORDER_STATUSES_ALLOW_SUBCONTRACT, type OrderStatus } from '@/lib/order-status-workflow'
+import { currencyCodeSchema } from '@/lib/db-audit-batch1'
 import { optionalDateString } from '@/lib/date-input'
 import { withTransaction } from '@/lib/db'
 import { redactActionError } from '@/lib/server-errors'
@@ -20,7 +21,7 @@ const NewSubContractSchema = z.object({
   orderId: z.string().uuid(),
   supplierId: z.string().uuid(),
   amount: z.number().nonnegative().optional().nullable(),
-  currency: z.string().trim().length(3).optional(),
+  currency: currencyCodeSchema.optional(),
   expectedDelivery: optionalDateString,
   notes: z.string().trim().max(2000).optional().nullable(),
   items: z.array(SubContractItemSchema).min(1, '至少分配一个配件'),

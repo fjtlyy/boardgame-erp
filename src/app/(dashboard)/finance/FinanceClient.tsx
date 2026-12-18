@@ -197,6 +197,13 @@ export function FinanceClient({ data }: { data: ArApData }) {
 
   return (
     <div className="space-y-4">
+      {data.dataWarnings.length > 0 && (
+        <div className="rounded-lg border border-amber-500/50 bg-amber-500/10 p-4 text-sm space-y-1">
+          {data.dataWarnings.map((w) => (
+            <p key={w}>⚠ {w}</p>
+          ))}
+        </div>
+      )}
       <section id="record-payment" className="scroll-mt-24 rounded-lg border bg-card p-4 space-y-3">
         <h2 className="text-lg font-semibold">
           {editing ? '编辑收付款' : '录入收付款（在这里录第一笔）'}

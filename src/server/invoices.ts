@@ -5,6 +5,7 @@ import 'server-only'
 import { z } from 'zod'
 
 import { EXPORT_SUPPLY_CONTRACT_DEMAND_SIDE_NAME } from '@/lib/export-supply-contract-boilerplate'
+import { currencyCodeSchema } from '@/lib/db-audit-batch1'
 import {
   invoiceLineCents,
   invoiceTotalAmount,
@@ -29,7 +30,7 @@ const UpsertInvoiceSchema = z.object({
   shipmentId: z.string().uuid(),
   supplierId: z.string().uuid(),
   invoiceDate: optionalDateString,
-  currency: z.string().trim().length(3).optional().nullable(),
+  currency: currencyCodeSchema.optional().nullable(),
   orderNo: z.string().trim().max(100).optional().nullable(),
   memo: z.string().trim().max(2000).optional().nullable(),
   lines: z.array(InvoiceLineSchema).min(1),

@@ -3,6 +3,7 @@
 import { z } from 'zod'
 
 import { optionalDateString } from '@/lib/date-input'
+import { nextPaperOrderSeq } from '@/lib/db-audit-batch1'
 import { query, withTransaction } from '@/lib/db'
 import { containsLikePattern } from '@/lib/like-pattern'
 import { logServerError, genericActionError } from '@/lib/server-errors'
@@ -279,17 +280,17 @@ export async function createPaperOrder(input: PaperOrderInput): Promise<PaperOrd
   try {
     const paperOrder = await withTransaction(async (client) => {
       const datePrefix = orderDate.replace(/-/g, '')
+      // 同日编号串行化：事务级咨询锁防并发同号；序号按数值取最大
+      // （旧文本排序 -9 > -10，当日第 10 张起稳定撞唯一键）
+      await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [
+        `paper_orders:${datePrefix}`,
+      ])
       const maxR = await client.query<{ code: string }>(
         `SELECT code::text FROM erp.paper_orders
-         WHERE code ~ ('^' || $1 || '-[0-9]+$')
-         ORDER BY code DESC LIMIT 1`,
+         WHERE code ~ ('^' || $1 || '-[0-9]+$')`,
         [datePrefix],
       )
-      let seq = 1
-      if (maxR.rows.length > 0) {
-        const m = maxR.rows[0].code.match(/-(\d+)$/)
-        if (m) seq = parseInt(m[1], 10) + 1
-      }
+      const seq = nextPaperOrderSeq(maxR.rows.map((r) => r.code), datePrefix)
       const code = `${datePrefix}-${seq}`
 
       const ins = await client.query<PaperOrderRow>(
