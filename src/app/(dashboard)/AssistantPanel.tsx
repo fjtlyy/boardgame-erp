@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react'
 
+import { ActionProposalCard, DielinePreviewCard } from '@/components/ai-control/ActionCards'
 import { OrderMindmap } from '@/components/order-mindmap/OrderMindmap'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -414,7 +415,7 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
             message: results.map((r) => `${r.fileName}：${r.message}`).join(' '),
             filterLabels: [], orders: [], orderTotal: 0, orderFilter: null,
             draft: null, actionProposal: null, navHref: null, navLabel: null, summaryLines: [],
-            links: results.flatMap((r) => r.links), examples: [], warnings: [],
+            links: results.flatMap((r) => r.links), examples: [], warnings: [], contextLabels: [], dieline: null,
           },
         },
       ])
@@ -436,7 +437,12 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           text: question,
-          context: { lastOrderFilter: lastFilterRef.current },
+          context: {
+            lastOrderFilter: lastFilterRef.current,
+            lastOrders: (turnsRef.current[turnsRef.current.length - 1]?.reply.orders ?? []).map(
+              (o) => ({ id: o.id, code: o.code, title: o.title, customerName: o.customerName }),
+            ),
+          },
         }),
       })
       const j = await res.json().catch(() => null)
@@ -942,6 +948,9 @@ function ReplyCard({
       {reply.draft && draftDismissed ? (
         <p className="text-xs text-muted-foreground">已取消确认，草稿未保存。</p>
       ) : null}
+
+      {reply.actionProposal ? <ActionProposalCard proposal={reply.actionProposal} /> : null}
+      {reply.dieline ? <DielinePreviewCard dieline={reply.dieline} /> : null}
 
       {reply.examples.length > 0 ? (
         <ul className="list-inside list-disc text-sm text-muted-foreground">

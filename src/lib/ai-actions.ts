@@ -66,6 +66,50 @@ const RecordPaymentPayloadSchema = z.object({
   allocateOrderCode: z.string().max(64).nullable(),
 })
 
+const UpdateOrderPayloadSchema = z.object({
+  orderId: z.string().uuid(),
+  orderCode: z.string().min(1).max(64),
+  orderTitle: z.string().min(1).max(200),
+  /** 用户原话（审计留存） */
+  originalText: z.string().min(1).max(2000),
+  changes: z.object({
+    expectedShipDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    totalSets: z.number().int().positive().max(10_000_000).optional(),
+    title: z.string().trim().min(1).max(200).optional(),
+    notes: z.string().trim().max(2000).optional(),
+    poNumber: z.string().trim().max(64).optional(),
+    componentSpec: z
+      .object({
+        componentType: z.enum(['card', 'box']),
+        sizeMm: z.string().min(1).max(40),
+      })
+      .optional(),
+  }),
+  /** 生成确认卡时的旧值快照；执行时复核，订单已被改动则拒绝防覆盖 */
+  expectedBefore: z.object({
+    expectedShipDate: z.string().nullable(),
+    totalSets: z.number().int().nonnegative(),
+    title: z.string().max(200),
+    notes: z.string().max(2000).nullable(),
+    poNumber: z.string().max(64).nullable(),
+    status: z.string().max(60),
+  }),
+})
+
+const SaveDielinePayloadSchema = z.object({
+  orderId: z.string().uuid(),
+  orderCode: z.string().min(1).max(64),
+  componentId: z.string().min(1).max(120),
+  componentLabel: z.string().min(1).max(200),
+  productName: z.string().max(200).nullable(),
+  templateId: z.enum(['card', 'tuck_end']),
+  params: z.record(
+    z.string().max(60),
+    z.union([z.number().finite(), z.string().max(80), z.boolean()]),
+  ),
+  originalText: z.string().min(1).max(2000),
+})
+
 const DiffItemSchema = z.object({
   label: z.string().max(80),
   before: z.string().max(200).nullable().optional(),
@@ -99,6 +143,24 @@ export const AiActionProposalSchema = z.discriminatedUnion('type', [
     adminOnly: z.literal(true),
     missing: z.array(z.string().max(200)).max(10),
     payload: RecordPaymentPayloadSchema.nullable(),
+  }),
+  z.object({
+    type: z.literal('update_order'),
+    title: z.string().min(1).max(100),
+    summary: z.string().min(1).max(500),
+    diff: z.array(DiffItemSchema).max(12),
+    adminOnly: z.literal(false),
+    missing: z.array(z.string().max(200)).max(10),
+    payload: UpdateOrderPayloadSchema.nullable(),
+  }),
+  z.object({
+    type: z.literal('save_dieline_to_order'),
+    title: z.string().min(1).max(100),
+    summary: z.string().min(1).max(500),
+    diff: z.array(DiffItemSchema).max(12),
+    adminOnly: z.literal(false),
+    missing: z.array(z.string().max(200)).max(10),
+    payload: SaveDielinePayloadSchema.nullable(),
   }),
 ])
 

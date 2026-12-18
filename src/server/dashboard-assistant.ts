@@ -44,6 +44,18 @@ import { getUnshippedAllocations } from './shipments'
 import { parseSmartOrderEntry } from './smart-order-entry'
 import { loadTaxRebateAlerts } from './tax-rebate'
 import { matchCardDies } from './card-dies'
+import {
+  aiCoverage,
+  extractGameHint,
+  isCoverageQuestion,
+  isDielineGenerateIntent,
+  isOrderModificationIntent,
+  matchOrderComponent,
+  parseDielineRequest,
+  parseOrderModification,
+} from '@/lib/ai-control'
+import { buildDielineDocument } from '@/lib/dieline/build-document'
+import { DIELINE_CATALOG } from '@/lib/dieline/types'
 
 /**
  * 控制台 AI 助手服务端执行层。
@@ -94,6 +106,25 @@ export type AssistantReply = {
   links: Array<{ href: string; label: string }>
   examples: readonly string[]
   warnings: string[]
+  /** 全局入口上下文标签（服务端复核后的真实对象名） */
+  contextLabels: string[]
+  /** 刀线生成预览（面板渲染成品/出血/安全区与参数表） */
+  dieline: DielinePreview | null
+}
+
+export type DielinePreview = {
+  templateId: 'card' | 'tuck_end'
+  templateLabel: string
+  params: Record<string, number | string | boolean>
+  finishedSizeLabel: string
+  flatSizeLabel: string
+  sheetCount: number
+  defaultsUsed: string[]
+  dieMatchLines: string[]
+  /** 打开刀线工具微调（参数预填） */
+  toolHref: string
+  /** 保存到订单部件的确认卡（无订单上下文/匹配不唯一时为 null 并在 warnings 说明） */
+  saveProposal: AiActionProposal | null
 }
 
 function emptyReply(partial: Partial<AssistantReply>): AssistantReply {
@@ -113,6 +144,8 @@ function emptyReply(partial: Partial<AssistantReply>): AssistantReply {
     links: [],
     examples: [],
     warnings: [],
+    contextLabels: [],
+    dieline: null,
     ...partial,
   }
 }
@@ -175,7 +208,257 @@ async function resolveTargetOrderId(
   return r.rows[0] ?? null
 }
 
-export async function runDashboardAssistant(input: {
+
+/** 全局入口上下文标签：订单对象服务端复核，客户端伪造 id 只会得到「未找到」 */
+async function resolveContextLabels(
+  pageContext: { label: string; orderId: string | null; filterLabels: string[] } | null | undefined,
+): Promise<string[]> {
+  if (!pageContext) return []
+  if (pageContext.orderId) {
+    const order = await getOrder(pageContext.orderId)
+    if (order) {
+      return [
+        `当前订单 ${order.code}`,
+        `客户 ${order.customerName}`,
+        ORDER_STATUS_LABELS[order.status] ?? order.status,
+      ]
+    }
+    return ['当前订单未找到']
+  }
+  return [pageContext.label, ...pageContext.filterLabels]
+}
+
+async function buildOrderUpdateReply(input: {
+  text: string
+  today: string
+  contextOrderId: string | null
+  lastOrders?: Array<{ id: string; code: string; title: string; customerName: string }>
+  contextLabels: string[]
+  warnings: string[]
+}): Promise<AssistantReply> {
+  const mod = parseOrderModification(input.text, input.today)
+  if (!mod) {
+    return emptyReply({
+      intent: 'update_order',
+      message: '没识别到要改的字段。可以说「把预计出货改到下周五」「套数改成 3500」「标题改成…」「备注加上…」。',
+      contextLabels: input.contextLabels,
+      warnings: input.warnings,
+    })
+  }
+  const ref = parseOrderReference(input.text, input.lastOrders ?? [])
+  const hit = input.contextOrderId
+    ? { id: input.contextOrderId, code: '' }
+    : await resolveTargetOrderId(ref)
+  if (!hit) {
+    return emptyReply({
+      intent: 'update_order',
+      message: '请指明要改哪个订单：在订单详情页打开 AI 可省略订单号，或带上订单号说「把 BG-2026-001 预计出货改到下周五」。',
+      contextLabels: input.contextLabels,
+      warnings: input.warnings,
+    })
+  }
+  const order = await getOrder(hit.id)
+  if (!order) {
+    return emptyReply({
+      intent: 'update_order',
+      message: '未找到对应订单，请核对订单号或刷新页面后重试。',
+      contextLabels: input.contextLabels,
+      warnings: input.warnings,
+    })
+  }
+  const missing: string[] = []
+  const diff: Array<{ label: string; before: string | null; after: string }> = [
+    { label: '订单', before: null, after: `${order.code} · ${order.title}（${order.customerName}）` },
+  ]
+  const isDraft = order.status === 'draft'
+  if (mod.expectedShipDate !== undefined) {
+    diff.push({ label: '预计出货', before: order.expectedShipDate ?? '未填', after: mod.expectedShipDate ?? '清空' })
+  }
+  if (mod.title !== undefined) diff.push({ label: '标题', before: order.title, after: mod.title })
+  if (mod.notes !== undefined) diff.push({ label: '备注', before: order.notes ?? '无', after: mod.notes })
+  if (mod.poNumber !== undefined) diff.push({ label: 'PO 号', before: order.poNumber ?? '未填', after: mod.poNumber })
+  if (mod.totalSets !== undefined) {
+    diff.push({
+      label: '套数',
+      before: `${order.totalSets.toLocaleString()} 套`,
+      after: `${mod.totalSets.toLocaleString()} 套`,
+    })
+    if (!isDraft) {
+      missing.push(`订单已是「${ORDER_STATUS_LABELS[order.status]}」，套数涉及 BOM/拆单/金额，非草稿不能直接改；请走订单变更流程`)
+    } else {
+      const groups = new Map<string, number | null>()
+      for (const it of order.components.items) {
+        groups.set(it.productGroup ?? it.productName ?? it.id, it.productSets ?? null)
+      }
+      const distinct = new Set([...groups.values()].filter((v) => v !== null))
+      if (groups.size > 1 && distinct.size > 1) {
+        missing.push('订单有多个套数不同的游戏，请指明改哪个游戏的套数，或到编辑页修改')
+      } else {
+        diff.push({
+          label: '连带影响',
+          before: null,
+          after: 'BOM 总量按新套数重算；订单金额不自动修改；已拆单分配量超过新上限时保存会被拒绝',
+        })
+      }
+    }
+  }
+  if (mod.componentSpec) {
+    const typeLabel = mod.componentSpec.componentType === 'card' ? '卡牌尺寸' : '盒子外尺寸'
+    const items = order.components.items.filter((it) => it.type === mod.componentSpec!.componentType)
+    const before =
+      items.length === 1
+        ? String(items[0].values[mod.componentSpec.componentType === 'card' ? 'sizeMm' : 'outerSizeMm'] ?? '未填')
+        : `${items.length} 个部件`
+    diff.push({ label: typeLabel, before, after: mod.componentSpec.sizeMm })
+    if (!isDraft) {
+      missing.push(`订单已是「${ORDER_STATUS_LABELS[order.status]}」，部件规格非草稿不能直接改；请走订单变更流程`)
+    } else if (items.length !== 1) {
+      missing.push(`订单里有 ${items.length} 个${mod.componentSpec.componentType === 'card' ? '卡牌' : '盒子'}部件，请到编辑页指明改哪个`)
+    }
+  }
+  const proposal: AiActionProposal = {
+    type: 'update_order',
+    title: `修改订单 · ${order.code}`,
+    summary: `修改订单 ${order.code}（${order.title}）`,
+    diff,
+    adminOnly: false,
+    missing,
+    payload:
+      missing.length === 0
+        ? {
+            orderId: order.id,
+            orderCode: order.code,
+            orderTitle: order.title,
+            originalText: input.text.slice(0, 2000),
+            changes: mod,
+            expectedBefore: {
+              expectedShipDate: order.expectedShipDate,
+              totalSets: order.totalSets,
+              title: order.title,
+              notes: order.notes,
+              poNumber: order.poNumber,
+              status: order.status,
+            },
+          }
+        : null,
+  }
+  return emptyReply({
+    intent: 'update_order',
+    message:
+      missing.length === 0
+        ? `已准备修改订单 ${order.code}，请核对差异确认卡，点「允许」才保存。`
+        : `暂时不能这样改订单 ${order.code}，原因在确认卡里：`,
+    actionProposal: proposal,
+    links: [{ href: `/orders/${order.id}`, label: `查看 ${order.code}` }],
+    contextLabels: input.contextLabels,
+    warnings: input.warnings,
+  })
+}
+
+async function buildDielineReply(input: {
+  text: string
+  contextOrderId: string | null
+  contextLabels: string[]
+  warnings: string[]
+}): Promise<AssistantReply> {
+  const req = parseDielineRequest(input.text)
+  if (!req) {
+    return emptyReply({
+      intent: 'generate_dieline',
+      message: '没识别到刀线参数。例如「生成一个 63×88 的刀线」。',
+      contextLabels: input.contextLabels,
+      warnings: input.warnings,
+    })
+  }
+  if (req.kind === 'clarify') {
+    return emptyReply({
+      intent: 'generate_dieline',
+      message: req.question,
+      contextLabels: input.contextLabels,
+      warnings: input.warnings,
+    })
+  }
+  let doc
+  try {
+    doc = buildDielineDocument(req.templateId, req.params)
+  } catch (e) {
+    return emptyReply({
+      intent: 'generate_dieline',
+      message: `刀线生成失败：${e instanceof Error ? e.message : '参数不合法'}。请核对尺寸。`,
+      contextLabels: input.contextLabels,
+      warnings: input.warnings,
+    })
+  }
+  const catalog = DIELINE_CATALOG.find((c) => c.id === req.templateId)
+  const dieMatchLines: string[] = []
+  if (req.kind === 'card') {
+    try {
+      const { result } = await matchCardDies({ widthMm: req.params.widthMm, heightMm: req.params.heightMm })
+      dieMatchLines.push(...describeDieMatch(result))
+    } catch {
+      // 刀模库不可用不阻断生成
+    }
+  }
+  const toolParams = new URLSearchParams({ template: req.templateId })
+  for (const [k, v] of Object.entries(req.params)) toolParams.set(k, String(v))
+  const warnings = [...input.warnings]
+  let saveProposal: AiActionProposal | null = null
+  if (input.contextOrderId) {
+    const order = await getOrder(input.contextOrderId)
+    if (order) {
+      const match = matchOrderComponent(order.components.items, req.templateId, extractGameHint(input.text))
+      if (match.ok) {
+        const productName = match.item.productName ?? null
+        const componentLabel = `${productName ?? order.title}·${match.item.alias ?? (req.kind === 'card' ? '卡牌' : '盒子')}`
+        saveProposal = {
+          type: 'save_dieline_to_order',
+          title: `保存刀线到订单部件 · ${order.code}`,
+          summary: `把生成的${catalog?.nameZh ?? '刀线'}存入 ${order.code} 的「${componentLabel}」刀模类别`,
+          diff: [
+            { label: '订单部件', before: null, after: `${order.code} · ${componentLabel}` },
+            { label: '刀线', before: null, after: `${doc.finishedSizeLabel}，展开 ${doc.flatSizeLabel}` },
+            { label: '文件', before: null, after: '标注 PDF、生产 PDF、SVG、DXF、component.json（同名走版本链）' },
+          ],
+          adminOnly: false,
+          missing: [],
+          payload: {
+            orderId: order.id,
+            orderCode: order.code,
+            componentId: match.item.id,
+            componentLabel,
+            productName,
+            templateId: req.templateId,
+            params: req.params,
+            originalText: input.text.slice(0, 2000),
+          },
+        }
+      } else {
+        warnings.push(`${match.reason}；刀线已生成，可下载或打开工具微调。`)
+      }
+    }
+  }
+  return emptyReply({
+    intent: 'generate_dieline',
+    message: `已生成${catalog?.nameZh ?? '刀线'}：成品 ${doc.finishedSizeLabel}，展开 ${doc.flatSizeLabel}。`,
+    dieline: {
+      templateId: req.templateId,
+      templateLabel: catalog?.nameZh ?? req.templateId,
+      params: req.params,
+      finishedSizeLabel: doc.finishedSizeLabel,
+      flatSizeLabel: doc.flatSizeLabel,
+      sheetCount: doc.sheets.length,
+      defaultsUsed: req.defaultsUsed,
+      dieMatchLines,
+      toolHref: `/tools/box-3d?${toolParams.toString()}`,
+      saveProposal,
+    },
+    links: [{ href: `/tools/box-3d?${toolParams.toString()}`, label: '打开刀线工具微调' }],
+    contextLabels: input.contextLabels,
+    warnings,
+  })
+}
+
+async function runDashboardAssistantInner(input: {
   text: string
   context?: AssistantContext | null
   activeDraft?: SmartParseResult | null
@@ -191,6 +474,45 @@ export async function runDashboardAssistant(input: {
   }
 
   emit('intent', '正在理解你的需求…')
+  const pageContext = input.context?.pageContext ?? null
+  const contextLabels = await resolveContextLabels(pageContext)
+  // 全覆盖总控第一批：覆盖清单 / 刀线生成 / 订单修改走确定性规则，不依赖模型
+  if (isCoverageQuestion(text)) {
+    const lines = aiCoverage().map(
+      (g) =>
+        `${g.module}：已接通 ${g.connected.map((a) => a.label).join('、') || '无'}` +
+        (g.pending.length ? `；待接通 ${g.pending.map((a) => a.label).join('、')}` : ''),
+    )
+    return emptyReply({
+      intent: 'coverage',
+      message: '自然语言总控覆盖清单（已接通可直接说，待接通会明确告知）：',
+      summaryLines: lines,
+      contextLabels,
+    })
+  }
+  if (isDielineGenerateIntent(text)) {
+    emit('dieline', '正在按刀线引擎生成…')
+    return buildDielineReply({
+      text,
+      contextOrderId: pageContext?.orderId ?? null,
+      contextLabels,
+      warnings: [],
+    })
+  }
+  if (
+    isOrderModificationIntent(text) &&
+    !(input.activeDraft && !pageContext?.orderId && !parseOrderReference(text, input.context?.lastOrders ?? []))
+  ) {
+    emit('plan_update', '正在核对订单现状并生成差异确认卡…')
+    return buildOrderUpdateReply({
+      text,
+      today,
+      contextOrderId: pageContext?.orderId ?? null,
+      lastOrders: input.context?.lastOrders,
+      contextLabels,
+      warnings: [],
+    })
+  }
   let result = classifyIntent(text, today, {
     lastOrderFilter: input.context?.lastOrderFilter ?? null,
     lastOrders: input.context?.lastOrders,
@@ -989,4 +1311,16 @@ export async function runDashboardAssistant(input: {
         warnings,
       })
   }
+}
+
+
+/** 全局入口包装：所有回复带服务端复核后的上下文标签 */
+export async function runDashboardAssistant(
+  input: Parameters<typeof runDashboardAssistantInner>[0],
+): Promise<AssistantReply> {
+  const reply = await runDashboardAssistantInner(input)
+  if (reply.contextLabels.length === 0 && input.context?.pageContext) {
+    reply.contextLabels = await resolveContextLabels(input.context.pageContext)
+  }
+  return reply
 }

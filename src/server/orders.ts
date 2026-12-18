@@ -513,6 +513,69 @@ export async function updateOrder(input: UpdateOrderInput): Promise<UpdateOrderR
   }
 }
 
+export type UpdateOrderMetaResult =
+  | { ok: true }
+  | { ok: false; errors: Array<{ path: string[]; message: string }> }
+
+/**
+ * 非草稿订单的安全字段修改（AI 总控与人工共用）：只允许预计出货/标题/备注/PO，
+ * 不触碰 BOM、套数、金额与状态；终态订单拒绝。套数/部件规格仍走草稿全量编辑。
+ */
+export async function updateOrderMeta(input: {
+  orderId: string
+  expectedShipDate?: string | null
+  title?: string
+  notes?: string | null
+  poNumber?: string | null
+}): Promise<UpdateOrderMetaResult> {
+  await requireUser()
+  const title = input.title?.trim()
+  if (input.title !== undefined && (!title || title.length > 200)) {
+    return { ok: false, errors: [{ path: ['title'], message: '标题不能为空且不超过 200 字' }] }
+  }
+  if (
+    input.expectedShipDate !== undefined &&
+    input.expectedShipDate !== null &&
+    !/^\d{4}-\d{2}-\d{2}$/.test(input.expectedShipDate)
+  ) {
+    return { ok: false, errors: [{ path: ['expectedShipDate'], message: '预计出货日期格式不合法' }] }
+  }
+  try {
+    await withTransaction(async (client) => {
+      const cur = await client.query<{ status: string }>(
+        `SELECT status::text AS status FROM erp.orders WHERE id = $1 FOR UPDATE`,
+        [input.orderId],
+      )
+      if (!cur.rows.length) throw new Error('订单不存在')
+      if (ORDER_TERMINAL_STATUSES.includes(cur.rows[0].status as OrderStatus)) {
+        throw new Error('订单已处于终态（归档/关闭/取消），不能再修改')
+      }
+      await client.query(
+        `UPDATE erp.orders SET
+           expected_ship_date = CASE WHEN $2 THEN $3::date ELSE expected_ship_date END,
+           title = COALESCE($4, title),
+           notes = CASE WHEN $5 THEN $6 ELSE notes END,
+           po_number = CASE WHEN $7 THEN $8 ELSE po_number END,
+           updated_at = now()
+         WHERE id = $1`,
+        [
+          input.orderId,
+          input.expectedShipDate !== undefined,
+          input.expectedShipDate ?? null,
+          title ?? null,
+          input.notes !== undefined,
+          input.notes ?? null,
+          input.poNumber !== undefined,
+          input.poNumber ?? null,
+        ],
+      )
+    })
+    return { ok: true }
+  } catch (e) {
+    return { ok: false, errors: [redactActionError('updateOrderMeta', e)] }
+  }
+}
+
 export type AdvanceOrderStatusResult =
   | { ok: true }
   | { ok: false; errors: Array<{ path: string[]; message: string }> }

@@ -111,6 +111,7 @@ import {
   parseSavedToolState,
   parseUserPresets,
   presetParamsForTemplate,
+  sanitizeTemplateParams,
   TOOL_STATE_STORAGE_KEY,
   USER_PRESETS_STORAGE_KEY,
   type DielineParamsByTemplate,
@@ -855,6 +856,32 @@ export function BoxTool() {
     } finally {
       hydratedRef.current = true
     }
+  }, [])
+
+  // AI 总控刀线生成跳转预填：?template=card&widthMm=63&heightMm=88…（覆盖本地保存状态一次）
+  useEffect(() => {
+    try {
+      const sp = new URLSearchParams(window.location.search)
+      const t = sp.get('template')
+      if (!t || !DIELINE_CATALOG.some((c) => c.id === t)) return
+      const raw: Record<string, number | string | boolean> = {}
+      sp.forEach((v, k) => {
+        if (k === 'template') return
+        const n = Number(v)
+        raw[k] = v !== '' && Number.isFinite(n) ? n : v
+      })
+      const tid = t as V2TemplateId
+      startTransition(() => {
+        setTemplate(tid)
+        setParamsByTemplate((prev) => ({
+          ...prev,
+          [tid]: sanitizeTemplateParams(tid, { ...prev[tid], ...raw }),
+        }))
+      })
+    } catch {
+      /* URL 参数不合法则忽略 */
+    }
+    // 仅挂载时读一次
   }, [])
 
   useEffect(() => {

@@ -6,6 +6,7 @@ import {
   type OrderRefMatch,
 } from './ai-actions'
 import { isDraftPatchIntent } from './mobile-draft-patch'
+import type { AiPageContext } from './ai-control'
 import type { OrderStatus } from './order-status-workflow'
 
 /**
@@ -32,6 +33,9 @@ export type AssistantIntent =
   | 'advance_order_status'
   | 'create_shipment'
   | 'record_payment'
+  | 'update_order'
+  | 'generate_dieline'
+  | 'coverage'
   | 'navigate'
   | 'unknown'
 
@@ -85,6 +89,8 @@ export type AssistantContext = {
   lastOrders?: LastOrderRef[]
   /** 当前存在未确认建单草稿时，用于判断「客户是…/改成3000套」增量修改意图 */
   hasActiveDraft?: boolean
+  /** 全局入口的当前页面上下文（服务端复核订单对象，不只信客户端） */
+  pageContext?: AiPageContext | null
 }
 
 export type IntentResult = {

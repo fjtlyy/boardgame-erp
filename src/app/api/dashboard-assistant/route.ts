@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { logServerError } from '@/lib/server-errors'
 import { getCurrentUser } from '@/server/auth'
 import { runDashboardAssistant } from '@/server/dashboard-assistant'
+import { AiPageContextSchema, parsePageContext } from '@/lib/ai-control'
 
 export const dynamic = 'force-dynamic'
 
@@ -37,6 +38,7 @@ const BodySchema = z.object({
       lastOrderFilter: OrderFilterSchema.nullable(),
       lastOrders: z.array(LastOrderRefSchema).max(20).optional(),
       activeDraft: z.unknown().nullable().optional(),
+      pageContext: AiPageContextSchema.nullable().optional(),
     })
     .nullable()
     .optional(),
@@ -70,6 +72,13 @@ export async function POST(req: NextRequest) {
             }
           : null,
         lastOrders: parsed.data.context.lastOrders,
+        // 页面上下文按 pathname 服务端重推导，不信任客户端 kind/label
+        pageContext: parsed.data.context.pageContext
+          ? {
+              ...parsePageContext(parsed.data.context.pageContext.pathname, {}),
+              filterLabels: parsed.data.context.pageContext.filterLabels.slice(0, 10),
+            }
+          : null,
       }
     : null
 

@@ -6,6 +6,8 @@ import * as React from 'react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
+import { GlobalAssistant } from '@/components/ai-control/GlobalAssistant'
+
 import { AppSidebar } from './app-sidebar'
 import { ModeToggle } from './mode-toggle'
 
@@ -96,6 +98,9 @@ export function DashboardShell({
 
         <div className="flex-1 overflow-x-hidden overflow-y-auto pb-8">{children}</div>
       </div>
+      <React.Suspense fallback={null}>
+        <GlobalAssistant isAdmin={Boolean(isAdmin)} />
+      </React.Suspense>
     </div>
   )
 }

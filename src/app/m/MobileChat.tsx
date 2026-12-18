@@ -134,6 +134,8 @@ const ACTION_TYPE_LABELS: Record<AiActionLogRow['actionType'], string> = {
   advance_order_status: '推进订单状态',
   create_shipment: '登记分批发货',
   record_payment: '登记收付款',
+  update_order: '修改订单',
+  save_dieline_to_order: '保存刀线到订单',
 }
 
 function emptyAssistantReply(message: string, partial: Partial<AssistantReply> = {}): AssistantReply {
@@ -153,6 +155,8 @@ function emptyAssistantReply(message: string, partial: Partial<AssistantReply> =
     links: [],
     examples: [],
     warnings: [],
+    contextLabels: [],
+    dieline: null,
     ...partial,
   }
 }
