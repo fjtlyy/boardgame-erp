@@ -6,6 +6,7 @@ import { Edges, Line, OrbitControls } from '@react-three/drei'
 import * as THREE from 'three'
 
 import { BOX_TYPE_LABELS, type BoxDieline, type CardDieline, type RigidBoxDieline } from '@/lib/box-dieline'
+import type { Dieline3dSpec } from '@/lib/dieline/types'
 
 type Vec3 = [number, number, number]
 
@@ -484,14 +485,244 @@ function CardModel({
 }
 
 
+function V2ModelScene({
+  spec,
+  fold,
+  lid,
+  showEdges,
+  xray,
+  artworkUrl,
+}: {
+  spec: Dieline3dSpec
+  fold: number
+  lid: number
+  showEdges: boolean
+  xray: boolean
+  artworkUrl: string | null
+}) {
+  const artwork = useArtworkTexture(artworkUrl)
+  const op = xray ? 0.52 : 1
+  const wallFold = deg(clamp01(fold / 0.55) * 90)
+  const topFold = deg(clamp01((fold - 0.55) / 0.45) * 90)
+  const openRatio = clamp01(lid)
+
+  if (spec.kind === 'drawer') {
+    const { lengthMm: L, widthMm: W, heightMm: H, boardThicknessMm: t, clearanceMm: cl } = spec
+    const sL = L + 2 * t + cl
+    const sW = W + 2 * t + cl
+    const sH = H + 2 * t + cl
+    const slideZ = openRatio * L * 0.72
+    return (
+      <group>
+        {/* 外套筒 */}
+        <Panel width={sW} height={sL} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} color="#1e3a8a" opacity={op * 0.85} showEdges={showEdges} />
+        <Panel width={sW} height={sL} position={[0, sH, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} color="#2563eb" opacity={op * 0.85} showEdges={showEdges} />
+        <Panel width={sH} height={sL} position={[-sW / 2, sH / 2, 0]} rotation={[-Math.PI / 2, Math.PI / 2, 0]} color="#1d4ed8" opacity={op * 0.85} showEdges={showEdges} />
+        <Panel width={sH} height={sL} position={[sW / 2, sH / 2, 0]} rotation={[-Math.PI / 2, -Math.PI / 2, 0]} color="#1d4ed8" opacity={op * 0.85} showEdges={showEdges} />
+        {/* 内抽屉 */}
+        <group position={[0, t, slideZ]}>
+          <Panel width={W} height={L} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} color="#e2e8f0" opacity={op} showEdges={showEdges} />
+          <Panel width={W} height={H} position={[0, H / 2, L / 2]} color="#cbd5e1" opacity={op} showEdges={showEdges} />
+          <Panel width={W} height={H} position={[0, H / 2, -L / 2]} color="#cbd5e1" opacity={op} showEdges={showEdges} />
+          <Panel width={H} height={L} position={[-W / 2, H / 2, 0]} rotation={[-Math.PI / 2, Math.PI / 2, 0]} color="#cbd5e1" opacity={op} showEdges={showEdges} />
+          <Panel width={H} height={L} position={[W / 2, H / 2, 0]} rotation={[-Math.PI / 2, -Math.PI / 2, 0]} color="#cbd5e1" opacity={op} showEdges={showEdges} />
+        </group>
+      </group>
+    )
+  }
+
+  if (spec.kind === 'book_box') {
+    const { lengthMm: L, widthMm: W, heightMm: H, boardThicknessMm: t, flapMm, hasMagnet } = spec
+    const spineH = H + 2 * t
+    const coverW = W + 2 * t + 3
+    const coverL = L + 2 * t + 2
+    const lidAngle = deg(openRatio * 125)
+    const flapAngle = deg((1 - openRatio) * 90)
+    return (
+      <group>
+        {/* 底层板 + 内盒 */}
+        <Panel width={coverW} height={coverL} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} color="#1e293b" opacity={op} showEdges={showEdges} />
+        <group position={[0, t, 0]}>
+          <Panel width={W} height={H} position={[0, H / 2, L / 2]} color="#f8fafc" opacity={op} showEdges={showEdges} />
+          <Panel width={W} height={H} position={[0, H / 2, -L / 2]} color="#f8fafc" opacity={op} showEdges={showEdges} />
+          <Panel width={L} height={H} position={[W / 2, H / 2, 0]} rotation={[0, Math.PI / 2, 0]} color="#f1f5f9" opacity={op} showEdges={showEdges} />
+          <Panel width={L} height={H} position={[-W / 2, H / 2, 0]} rotation={[0, Math.PI / 2, 0]} color="#f1f5f9" opacity={op} showEdges={showEdges} />
+        </group>
+        {/* 书脊 + 翻盖 + 磁吸舌 */}
+        <group position={[-coverW / 2, spineH / 2, 0]}>
+          <Panel width={spineH} height={coverL} position={[0, 0, 0]} rotation={[-Math.PI / 2, Math.PI / 2, 0]} color="#0f172a" opacity={op} showEdges={showEdges} />
+          <group position={[0, spineH / 2, 0]} rotation={[0, 0, lidAngle]}>
+            <Panel width={coverW} height={coverL} position={[coverW / 2, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} color="#2563eb" opacity={op} showEdges={showEdges} />
+            <group position={[coverW, 0, 0]} rotation={[0, 0, -flapAngle]}>
+              <Panel width={flapMm} height={coverL} position={[flapMm / 2, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} color={hasMagnet ? '#1d4ed8' : '#3b82f6'} opacity={op} showEdges={showEdges} />
+            </group>
+          </group>
+        </group>
+      </group>
+    )
+  }
+
+  if (spec.kind === 'fefco_0201') {
+    const { lengthMm: L, widthMm: W, heightMm: H } = spec
+    const flapH = W / 2
+    return (
+      <group>
+        {/* 四壁围绕 L x W */}
+        <group position={[0, H / 2, 0]}>
+          <Panel width={L} height={H} position={[0, 0, W / 2]} texture={artwork} color="#b45309" opacity={op} showEdges={showEdges} />
+          <Panel width={L} height={H} position={[0, 0, -W / 2]} color="#b45309" opacity={op} showEdges={showEdges} />
+          <Panel width={W} height={H} position={[-L / 2, 0, 0]} rotation={[0, -Math.PI / 2, 0]} color="#d97706" opacity={op} showEdges={showEdges} />
+          <Panel width={W} height={H} position={[L / 2, 0, 0]} rotation={[0, Math.PI / 2, 0]} color="#d97706" opacity={op} showEdges={showEdges} />
+          {/* 顶底摇盖 */}
+          <group position={[0, H / 2, W / 2]} rotation={[-topFold, 0, 0]}>
+            <Panel width={L} height={flapH} position={[0, flapH / 2, 0]} color="#d97706" opacity={op} showEdges={showEdges} />
+          </group>
+          <group position={[0, H / 2, -W / 2]} rotation={[topFold, 0, 0]}>
+            <Panel width={L} height={flapH} position={[0, flapH / 2, 0]} color="#d97706" opacity={op} showEdges={showEdges} />
+          </group>
+          <group position={[0, -H / 2, W / 2]} rotation={[wallFold, 0, 0]}>
+            <Panel width={L} height={flapH} position={[0, -flapH / 2, 0]} color="#92400e" opacity={op} showEdges={showEdges} />
+          </group>
+          <group position={[0, -H / 2, -W / 2]} rotation={[-wallFold, 0, 0]}>
+            <Panel width={L} height={flapH} position={[0, -flapH / 2, 0]} color="#92400e" opacity={op} showEdges={showEdges} />
+          </group>
+        </group>
+      </group>
+    )
+  }
+
+  if (spec.kind === 'board') {
+    const { widthMm: W, heightMm: H, foldType } = spec
+    const cols = foldType === 'flat' ? 1 : foldType === 'six_fold' ? 3 : 2
+    const rows = foldType === 'quad_fold' || foldType === 'six_fold' ? 2 : 1
+    const pw = W / cols
+    const ph = H / rows
+    const angle = deg(fold * 172)
+    return (
+      <group position={[0, 6, 0]}>
+        {Array.from({ length: rows }).map((_, r) =>
+          Array.from({ length: cols }).map((__, c) => {
+            const x = (c - (cols - 1) / 2) * pw
+            const z = (r - (rows - 1) / 2) * ph
+            const foldRotZ = cols > 1 && c === cols - 1 ? angle : cols > 2 && c === 0 ? -angle : 0
+            const foldRotX = rows > 1 && r === 1 ? -angle * 0.45 : 0
+            return (
+              <group key={`${r}-${c}`} position={[x, r * 1.2, z]} rotation={[foldRotX, 0, foldRotZ]}>
+                <Panel width={pw - 1.5} height={ph - 1.5} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} color="#334155" opacity={op} showEdges={showEdges} />
+              </group>
+            )
+          }),
+        )}
+      </group>
+    )
+  }
+
+  if (spec.kind === 'punchboard') {
+    const { sheetWidthMm: sw, sheetHeightMm: sh, marginMm: m, tokenShape, tokenSizeMm: sz, gapMm: g, cols, rows } = spec
+    const step = sz + g
+    return (
+      <group position={[0, 4, 0]}>
+        <Panel width={sw} height={sh} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} color="#475569" opacity={op} showEdges={showEdges} />
+        {Array.from({ length: Math.min(rows, 10) }).map((_, r) =>
+          Array.from({ length: Math.min(cols, 12) }).map((__, c) => {
+            const px = -sw / 2 + m + sz / 2 + c * step
+            const pz = -sh / 2 + m + sz / 2 + r * step
+            return (
+              <mesh key={`${r}-${c}`} position={[px, 1.2, pz]}>
+                {tokenShape === 'circle' ? (
+                  <cylinderGeometry args={[sz / 2 - 0.5, sz / 2 - 0.5, 2, 24]} />
+                ) : tokenShape === 'hex' ? (
+                  <cylinderGeometry args={[sz / Math.sqrt(3), sz / Math.sqrt(3), 2, 6]} />
+                ) : (
+                  <boxGeometry args={[sz - 0.8, 2, sz - 0.8]} />
+                )}
+                <meshStandardMaterial color="#38bdf8" roughness={0.6} transparent={xray} opacity={op} />
+              </mesh>
+            )
+          }),
+        )}
+      </group>
+    )
+  }
+
+  if (spec.kind === 'card_divider') {
+    const { widthMm: W, bodyHeightMm: bh, tabHeightMm: th, tabWidthMm: tw, tabPosition } = spec
+    const tx = tabPosition === 'left' ? -W / 2 + tw / 2 : tabPosition === 'right' ? W / 2 - tw / 2 : 0
+    return (
+      <group position={[0, bh / 2, 0]}>
+        <Panel width={W} height={bh} position={[0, 0, 0]} texture={artwork} color="#0284c7" opacity={op} showEdges={showEdges} />
+        <Panel width={tw} height={th} position={[tx, bh / 2 + th / 2, 0]} color="#38bdf8" opacity={op} showEdges={showEdges} />
+      </group>
+    )
+  }
+
+  if (spec.kind === 'leaflet') {
+    const { panelWidthMm: pw, panelHeightMm: ph, foldType } = spec
+    const count = foldType === 'tri_roll' || foldType === 'tri_z' || foldType === 'gate_fold' ? 3 : 2
+    const a = deg(fold * 135)
+    return (
+      <group position={[0, ph / 2, 0]}>
+        <Panel width={pw} height={ph} position={[0, 0, 0]} texture={artwork} color="#e2e8f0" opacity={op} showEdges={showEdges} />
+        <group position={[pw / 2, 0, 0]} rotation={[0, -a, 0]}>
+          <Panel width={pw} height={ph} position={[pw / 2, 0, 0]} color="#f8fafc" opacity={op} showEdges={showEdges} />
+        </group>
+        {count === 3 && (
+          <group position={[-pw / 2, 0, 0]} rotation={[0, foldType === 'tri_z' ? -a : a, 0]}>
+            <Panel width={foldType === 'gate_fold' ? pw / 2 : pw} height={ph} position={[-(foldType === 'gate_fold' ? pw / 4 : pw / 2), 0, 0]} color="#f1f5f9" opacity={op} showEdges={showEdges} />
+          </group>
+        )}
+      </group>
+    )
+  }
+
+  if (spec.kind === 'belly_band') {
+    const { boxLengthMm: L, boxWidthMm: W, boxHeightMm: H, bandWidthMm: bw } = spec
+    return (
+      <group position={[0, H / 2, 0]}>
+        {/* 虚化盒体参考 */}
+        <mesh>
+          <boxGeometry args={[L, H, W]} />
+          <meshStandardMaterial color="#e2e8f0" transparent opacity={0.35} />
+          {showEdges ? <Edges color="#94a3b8" /> : null}
+        </mesh>
+        {/* 环绕腰封 */}
+        <Panel width={bw} height={W + 1} position={[0, H / 2 + 0.6, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} color="#e11d48" opacity={op} showEdges={showEdges} />
+        <Panel width={bw} height={W + 1} position={[0, -H / 2 - 0.6, 0]} rotation={[-Math.PI / 2, 0, 0]} color="#be123c" opacity={op} showEdges={showEdges} />
+        <Panel width={bw} height={H + 1} position={[0, 0, W / 2 + 0.6]} color="#e11d48" opacity={op} showEdges={showEdges} />
+        <Panel width={bw} height={H + 1} position={[0, 0, -W / 2 - 0.6]} color="#be123c" opacity={op} showEdges={showEdges} />
+      </group>
+    )
+  }
+
+  // hang_tag
+  const { widthMm: W, heightMm: H, holeDiameterMm: hd, holeOffsetTopMm: ht, folded } = spec
+  const foldAngle = folded ? deg(fold * 165) : 0
+  return (
+    <group position={[0, H / 2, 0]}>
+      <Panel width={W} height={H} position={[0, 0, 0]} texture={artwork} color="#f59e0b" opacity={op} showEdges={showEdges} />
+      <mesh position={[0, H / 2 - ht, 0.5]} rotation={[Math.PI / 2, 0, 0]}>
+        <cylinderGeometry args={[hd / 2, hd / 2, 1.2, 20]} />
+        <meshStandardMaterial color="#1e293b" />
+      </mesh>
+      {folded && (
+        <group position={[W / 2, 0, 0]} rotation={[0, -foldAngle, 0]}>
+          <Panel width={W} height={H} position={[W / 2, 0, 0]} color="#fbbf24" opacity={op} showEdges={showEdges} />
+        </group>
+      )}
+    </group>
+  )
+}
+
 export function BoxScene({
   dieline,
   card,
   rigid,
+  v2Preview,
   fold,
   lid,
   showDimensions,
   showEdges,
+  xray = false,
   autoRotate,
   artworkUrl,
   onCanvasReady,
@@ -499,24 +730,57 @@ export function BoxScene({
   dieline: BoxDieline | null
   card: CardDieline | null
   rigid: RigidBoxDieline | null
+  v2Preview?: Dieline3dSpec | null
   fold: number
   lid: number
   showDimensions: boolean
   showEdges: boolean
+  xray?: boolean
   autoRotate: boolean
   artworkUrl: string | null
   onCanvasReady: (canvas: HTMLCanvasElement | null) => void
 }) {
-  const L = dieline?.lengthMm ?? rigid?.lid.lengthMm ?? card?.widthMm ?? 120
-  const W = dieline?.widthMm ?? rigid?.lid.widthMm ?? card?.heightMm ?? 80
-  const H = dieline?.heightMm ?? rigid?.lid.heightMm ?? 12
+  let L = dieline?.lengthMm ?? rigid?.lid.lengthMm ?? card?.widthMm ?? 120
+  let W = dieline?.widthMm ?? rigid?.lid.widthMm ?? card?.heightMm ?? 80
+  let H = dieline?.heightMm ?? rigid?.lid.heightMm ?? 12
+  if (v2Preview) {
+    if ('lengthMm' in v2Preview) {
+      L = v2Preview.lengthMm
+      W = v2Preview.widthMm
+      H = v2Preview.heightMm
+    } else if (v2Preview.kind === 'board') {
+      L = v2Preview.widthMm
+      W = v2Preview.heightMm
+      H = 20
+    } else if (v2Preview.kind === 'punchboard') {
+      L = v2Preview.sheetWidthMm
+      W = v2Preview.sheetHeightMm
+      H = 12
+    } else if (v2Preview.kind === 'card_divider') {
+      L = v2Preview.widthMm
+      W = 12
+      H = v2Preview.bodyHeightMm + v2Preview.tabHeightMm
+    } else if (v2Preview.kind === 'leaflet') {
+      L = v2Preview.panelWidthMm
+      W = 16
+      H = v2Preview.panelHeightMm
+    } else if (v2Preview.kind === 'belly_band') {
+      L = v2Preview.boxLengthMm
+      W = v2Preview.boxWidthMm
+      H = v2Preview.boxHeightMm
+    } else if (v2Preview.kind === 'hang_tag') {
+      L = v2Preview.widthMm
+      W = 12
+      H = v2Preview.heightMm
+    }
+  }
   const maxDim = Math.max(L, W, H)
   const distance = Math.max(2.2, maxDim * 0.026)
   const gap = Math.max(18, maxDim * 0.18)
 
   return (
     <Canvas
-      key={`${dieline?.boxType ?? (rigid ? 'rigid' : 'card')}-${L}-${W}-${H}`}
+      key={`${v2Preview?.kind ?? dieline?.boxType ?? (rigid ? 'rigid' : 'card')}-${L}-${W}-${H}`}
       shadows
       dpr={[1, 1.75]}
       camera={{ position: [distance, distance * 0.72, distance * 1.15], fov: 42, near: 0.05, far: 100 }}
@@ -538,7 +802,16 @@ export function BoxScene({
       />
 
       <group scale={0.01} position={[0, -H * 0.005, 0]}>
-        {dieline ? (
+        {v2Preview ? (
+          <V2ModelScene
+            spec={v2Preview}
+            fold={fold}
+            lid={lid}
+            showEdges={showEdges}
+            xray={xray}
+            artworkUrl={artworkUrl}
+          />
+        ) : dieline ? (
           <BoxModel dieline={dieline} fold={fold} lid={lid} showEdges={showEdges} artworkUrl={artworkUrl} />
         ) : rigid ? (
           <RigidModel rigid={rigid} fold={fold} lidOpen={lid} showEdges={showEdges} artworkUrl={artworkUrl} />

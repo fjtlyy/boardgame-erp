@@ -3,6 +3,7 @@
 import dynamic from 'next/dynamic'
 
 import type { BoxDieline, CardDieline, RigidBoxDieline } from '@/lib/box-dieline'
+import type { Dieline3dSpec } from '@/lib/dieline/types'
 
 const BoxScene = dynamic(() => import('./box-scene').then((module) => module.BoxScene), {
   ssr: false,
@@ -17,10 +18,12 @@ export function BoxView(props: {
   dieline: BoxDieline | null
   card: CardDieline | null
   rigid: RigidBoxDieline | null
+  v2Preview?: Dieline3dSpec | null
   fold: number
   lid: number
   showDimensions: boolean
   showEdges: boolean
+  xray?: boolean
   autoRotate: boolean
   artworkUrl: string | null
   onCanvasReady: (canvas: HTMLCanvasElement | null) => void

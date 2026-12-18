@@ -1,6 +1,6 @@
 # 桌游 ERP（boardgame-erp）
 
-当前版本：**v1.1.1**（2026-12-17 数电发票解析与明细列宽修复，功能清单见 [CHANGELOG.md](CHANGELOG.md)）。
+当前版本：**v1.2.0**（2026-12-18 盒型 3D 预览升级为 HaoChi Die-Line Studio V2，功能清单见 [CHANGELOG.md](CHANGELOG.md)）。
 
 Next.js 16 + PostgreSQL：订单、BOM、拆单、分批发货。
 

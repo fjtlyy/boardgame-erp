@@ -1,0 +1,413 @@
+import type { DielineTemplate } from '@/lib/box-dieline'
+
+/**
+ * HaoChi Die-Line Studio V2 统一结构与几何类型。
+ *
+ * 所有长度单位均为 mm，PDF 导出时严格按 pt = mm * 72 / 25.4 换算；
+ * 2D SVG、1:1 矢量 PDF 与 Three.js 3D 预览共用同一份 DielineDocument。
+ */
+
+export type DielineCategory =
+  | 'cards'
+  | 'packaging'
+  | 'boardgame'
+  | 'publishing'
+  | 'commercial'
+
+export const DIELINE_CATEGORIES: Array<{ id: DielineCategory; label: string }> = [
+  { id: 'packaging', label: '纸盒与包装' },
+  { id: 'cards', label: '卡牌与纸卡' },
+  { id: 'boardgame', label: '桌游配件' },
+  { id: 'publishing', label: '书刊与折页' },
+  { id: 'commercial', label: '商业印刷品' },
+]
+
+export type V2TemplateId =
+  | DielineTemplate
+  | 'drawer'
+  | 'book_box'
+  | 'fefco_0201'
+  | 'board'
+  | 'punchboard'
+  | 'card_divider'
+  | 'leaflet'
+  | 'belly_band'
+  | 'hang_tag'
+
+export type CatalogItem = {
+  id: V2TemplateId
+  category: DielineCategory
+  nameZh: string
+  nameEn: string
+  summary: string
+  defaultSize: string
+  multiPart: boolean
+  has3d: boolean
+  isLegacy: boolean
+  factoryNote: string
+}
+
+export const DIELINE_CATALOG: CatalogItem[] = [
+  {
+    id: 'tuck_end',
+    category: 'packaging',
+    nameZh: '双插盒',
+    nameEn: 'Reverse Tuck Carton',
+    summary: '标准白卡/铜版卡双端插舌折叠盒',
+    defaultSize: '120×80×40 mm',
+    multiPart: false,
+    has3d: true,
+    isLegacy: true,
+    factoryNote: '默认粘口/插舌为报价预览值，量产前请用工厂刀模校准',
+  },
+  {
+    id: 'lock_bottom',
+    category: 'packaging',
+    nameZh: '扣底盒',
+    nameEn: 'Snap Lock Bottom Box',
+    summary: '底部互锁承重白卡盒，适合较重桌游卡组',
+    defaultSize: '120×80×40 mm',
+    multiPart: false,
+    has3d: true,
+    isLegacy: true,
+    factoryNote: '锁底余量建议随克重实测调整',
+  },
+  {
+    id: 'mailer',
+    category: 'packaging',
+    nameZh: '飞机盒',
+    nameEn: 'FEFCO 0427 Mailer',
+    summary: '瓦楞邮寄/快递外箱，免胶带一体折叠成型',
+    defaultSize: '180×120×60 mm',
+    multiPart: false,
+    has3d: true,
+    isLegacy: true,
+    factoryNote: '瓦楞折弯加放需按实际楞型（E/B/C）确认',
+  },
+  {
+    id: 'rigid',
+    category: 'packaging',
+    nameZh: '天地盒',
+    nameEn: 'Rigid Lid & Base Box',
+    summary: '灰板贴面纸天盖+地盒双部件礼盒',
+    defaultSize: '150×100×50 mm',
+    multiPart: true,
+    has3d: true,
+    isLegacy: true,
+    factoryNote: '地盒按灰板厚度与间隙自动推导，包边与灰板切口需工厂确认',
+  },
+  {
+    id: 'drawer',
+    category: 'packaging',
+    nameZh: '抽屉盒',
+    nameEn: 'Rigid Drawer / Sleeve Box',
+    summary: '外套筒 + 内抽屉双部件，可选拇指扣',
+    defaultSize: '140×100×40 mm',
+    multiPart: true,
+    has3d: true,
+    isLegacy: false,
+    factoryNote: '抽拉松紧间隙（默认 1.5 mm）需待工艺确认',
+  },
+  {
+    id: 'book_box',
+    category: 'packaging',
+    nameZh: '书型磁吸盒',
+    nameEn: 'Magnetic Book-Style Box',
+    summary: '书脊翻盖外壳 + 内盒双部件，带磁铁定位圆',
+    defaultSize: '180×130×45 mm',
+    multiPart: true,
+    has3d: true,
+    isLegacy: false,
+    factoryNote: '磁铁埋孔规格与书脊压槽补偿需工厂打样确认',
+  },
+  {
+    id: 'fefco_0201',
+    category: 'packaging',
+    nameZh: 'FEFCO 0201 运输箱',
+    nameEn: 'FEFCO 0201 RSC Carton',
+    summary: '标准开槽瓦楞外箱（带瓦楞压线加放与开槽）',
+    defaultSize: '300×220×180 mm',
+    multiPart: false,
+    has3d: true,
+    isLegacy: false,
+    factoryNote: '制造尺寸按内径+瓦楞厚补偿，开槽宽需匹配模切机刀片',
+  },
+  {
+    id: 'card',
+    category: 'cards',
+    nameZh: '卡牌',
+    nameEn: 'Game Card',
+    summary: '含出血、圆角、安全边距的标准桌游卡牌',
+    defaultSize: '63×88 mm (R3)',
+    multiPart: false,
+    has3d: true,
+    isLegacy: true,
+    factoryNote: 'Poker/Bridge/Tarot/Mini 预设可直接核对现有刀模库',
+  },
+  {
+    id: 'card_divider',
+    category: 'cards',
+    nameZh: '卡牌分隔片',
+    nameEn: 'Card Divider with Tab',
+    summary: '带左/中/右凸耳标签的卡盒索引分隔片',
+    defaultSize: '66×93 mm + 12mm Tab',
+    multiPart: false,
+    has3d: true,
+    isLegacy: false,
+    factoryNote: '确认卡盒内高是否容纳凸耳高度',
+  },
+  {
+    id: 'board',
+    category: 'boardgame',
+    nameZh: '桌游棋板',
+    nameEn: 'Game Board',
+    summary: '平板/对折/四折/六折灰板包边棋板',
+    defaultSize: '420×420 mm（四折）',
+    multiPart: false,
+    has3d: true,
+    isLegacy: false,
+    factoryNote: '四折/六折灰板中缝间隙与背纸搭接需工厂工艺确认',
+  },
+  {
+    id: 'punchboard',
+    category: 'boardgame',
+    nameZh: '模切筹码板',
+    nameEn: 'Token Punchboard',
+    summary: '圆/方/六边形筹码防重叠密排（支持共刀与桥位）',
+    defaultSize: '280×200 mm',
+    multiPart: false,
+    has3d: true,
+    isLegacy: false,
+    factoryNote: '2mm 灰板留缝模切建议刀距 ≥ 2.5 mm，桥位 0.8–1.2 mm',
+  },
+  {
+    id: 'leaflet',
+    category: 'publishing',
+    nameZh: '说明书 / 书册',
+    nameEn: 'Leaflet & Saddle Booklet',
+    summary: '对折/荷包三折/风琴折/门折及骑马钉书册（含爬移）',
+    defaultSize: '120×170 mm',
+    multiPart: false,
+    has3d: true,
+    isLegacy: false,
+    factoryNote: '骑马钉页数须为 4 的倍数；爬移补偿量需印厂按实测纸厚确认',
+  },
+  {
+    id: 'belly_band',
+    category: 'commercial',
+    nameZh: '腰封',
+    nameEn: 'Belly Band',
+    summary: '套在盒/书/卡砖外周的环绕式带压痕腰封',
+    defaultSize: '适配 150×100×50 盒',
+    multiPart: false,
+    has3d: true,
+    isLegacy: false,
+    factoryNote: '过紧易拉皱、过松易滑脱，建议打样实测周长余量',
+  },
+  {
+    id: 'hang_tag',
+    category: 'commercial',
+    nameZh: '吊牌',
+    nameEn: 'Hang Tag',
+    summary: '带挂孔与圆角的单片/对折商业吊牌',
+    defaultSize: '50×90 mm',
+    multiPart: false,
+    has3d: true,
+    isLegacy: false,
+    factoryNote: '挂孔距边缘建议 ≥ 6 mm 以防撕裂',
+  },
+]
+
+export type Point2D = { x: number; y: number }
+export type Segment2D = { from: Point2D; to: Point2D }
+
+export type DielineLayerOptions = {
+  cut: boolean
+  crease: boolean
+  bleed: boolean
+  safe: boolean
+  glue: boolean
+  dimensions: boolean
+}
+
+export const DEFAULT_LAYER_OPTIONS: DielineLayerOptions = {
+  cut: true,
+  crease: true,
+  bleed: true,
+  safe: true,
+  glue: true,
+  dimensions: true,
+}
+
+export type PdfExportMode = 'annotated' | 'production'
+
+export type DielineRoundedRect = {
+  x: number
+  y: number
+  width: number
+  height: number
+  radius: number
+  layer: 'CUT' | 'BLEED' | 'SAFE'
+}
+
+export type DielineCircle = {
+  cx: number
+  cy: number
+  r: number
+  layer: 'CUT' | 'HOLE' | 'MAGNET'
+}
+
+export type DielineRect = {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export type DielineDimension = {
+  from: Point2D
+  to: Point2D
+  label: string
+  orientation: 'horizontal' | 'vertical'
+}
+
+export type DielineTextLabel = {
+  x: number
+  y: number
+  text: string
+  sizeMm?: number
+}
+
+export type DielineSheet = {
+  partCode: string
+  partName: string
+  widthMm: number
+  heightMm: number
+  bleedPolygons: Point2D[][]
+  cutPolygons: Point2D[][]
+  roundedRects: DielineRoundedRect[]
+  circles: DielineCircle[]
+  creases: Segment2D[]
+  perforations: Segment2D[]
+  glueAreas: DielineRect[]
+  nicks: Segment2D[]
+  dimensions: DielineDimension[]
+  labels: DielineTextLabel[]
+}
+
+export type Dieline3dSpec =
+  | {
+      kind: 'drawer'
+      lengthMm: number
+      widthMm: number
+      heightMm: number
+      boardThicknessMm: number
+      clearanceMm: number
+    }
+  | {
+      kind: 'book_box'
+      lengthMm: number
+      widthMm: number
+      heightMm: number
+      boardThicknessMm: number
+      flapMm: number
+      hasMagnet: boolean
+    }
+  | {
+      kind: 'fefco_0201'
+      lengthMm: number
+      widthMm: number
+      heightMm: number
+      fluteThicknessMm: number
+    }
+  | {
+      kind: 'board'
+      widthMm: number
+      heightMm: number
+      foldType: 'flat' | 'bi_fold' | 'quad_fold' | 'six_fold'
+      boardThicknessMm: number
+    }
+  | {
+      kind: 'punchboard'
+      sheetWidthMm: number
+      sheetHeightMm: number
+      boardThicknessMm: number
+      marginMm: number
+      tokenShape: 'circle' | 'square' | 'hex'
+      tokenSizeMm: number
+      gapMm: number
+      cols: number
+      rows: number
+    }
+  | {
+      kind: 'card_divider'
+      widthMm: number
+      bodyHeightMm: number
+      tabHeightMm: number
+      tabWidthMm: number
+      tabPosition: 'left' | 'center' | 'right'
+    }
+  | {
+      kind: 'leaflet'
+      panelWidthMm: number
+      panelHeightMm: number
+      foldType: 'bi_fold' | 'tri_roll' | 'tri_z' | 'gate_fold' | 'saddle_booklet'
+      pages: number
+      paperThicknessMm: number
+    }
+  | {
+      kind: 'belly_band'
+      boxLengthMm: number
+      boxWidthMm: number
+      boxHeightMm: number
+      bandWidthMm: number
+    }
+  | {
+      kind: 'hang_tag'
+      widthMm: number
+      heightMm: number
+      holeDiameterMm: number
+      holeOffsetTopMm: number
+      folded: boolean
+    }
+
+export type DielineDocument = {
+  templateId: V2TemplateId
+  titleZh: string
+  titleEn: string
+  fileBase: string
+  finishedSizeLabel: string
+  flatSizeLabel: string
+  netAreaM2: number
+  sheets: DielineSheet[]
+  warnings: string[]
+  meta: Array<{ label: string; value: string }>
+  preview3d: Dieline3dSpec
+}
+
+export const round2 = (n: number): number => Math.round(n * 100) / 100
+export const pt2 = (x: number, y: number): Point2D => ({ x: round2(x), y: round2(y) })
+export const seg2 = (x1: number, y1: number, x2: number, y2: number): Segment2D => ({
+  from: pt2(x1, y1),
+  to: pt2(x2, y2),
+})
+
+export function rectPolygon(x: number, y: number, w: number, h: number): Point2D[] {
+  return [pt2(x, y), pt2(x + w, y), pt2(x + w, y + h), pt2(x, y + h)]
+}
+
+export function polygonAreaM2(points: Point2D[]): number {
+  let sum = 0
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i]
+    const b = points[(i + 1) % points.length]
+    sum += a.x * b.y - b.x * a.y
+  }
+  return Math.abs(sum) / 2 / 1_000_000
+}
+
+export function assertRange(label: string, val: number, min: number, max: number): void {
+  if (!Number.isFinite(val) || val < min || val > max) {
+    throw new Error(`${label}须在 ${min}–${max} mm 之间`)
+  }
+}
