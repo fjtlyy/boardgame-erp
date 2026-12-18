@@ -483,6 +483,8 @@ export type SmartParseFields = {
   card: SmartCardFields
   box: SmartBoxFields
   manual: SmartManualFields
+  /** 参照产品名：「规格和 POP 一样」中的 POP，无则 null（旧草稿 JSON 可缺省） */
+  referenceProductName?: string | null
   /** 多商品订单的完整结构；单商品时长度为 1 或 0 */
   products: SmartProductFields[]
 }
@@ -504,6 +506,18 @@ export type SmartParseResult = {
   warnings: string[]
   /** 历史补全来源订单号（仅确实借用历史规格时标注） */
   historyOrderCode: string | null
+  /** 逐商品历史引用来源（自身历史优先，参照产品兜底） */
+  historySources?: ProductHistorySource[]
+}
+
+export type ProductHistorySource = {
+  productName: string | null
+  kind: 'own' | 'reference'
+  orderCode: string
+  orderDate: string
+  stale: boolean
+  /** kind='reference' 时的参照产品名 */
+  referenceName?: string | null
 }
 
 export function emptySmartCard(): SmartCardFields {
@@ -566,6 +580,7 @@ export function emptySmartFields(): SmartParseFields {
     card: emptySmartCard(),
     box: emptySmartBox(),
     manual: emptySmartManual(),
+    referenceProductName: null,
     products: [],
   }
 }
@@ -688,6 +703,85 @@ export function extractMultiProductNames(text: string): string[] {
   const quoted = [...t.matchAll(/《([^》]{2,60})》/g)].map((m) => cleanProductName(m[1]))
   const uniqueQuoted = [...new Map(quoted.map((n) => [normalizeProductName(n), n])).values()]
   return uniqueQuoted.length >= 2 ? uniqueQuoted.slice(0, 20) : []
+}
+
+/**
+ * 参照产品提取：「规格和 POP 一样」「跟 POP 一样」「按 POP 的规格」
+ * 「规格同 POP」「same specs as POP」。参照名只取紧邻的词组，
+ * 不把整句吞进来；找不到返回 null。
+ */
+export function extractReferenceProductName(text: string): string | null {
+  const t = text.replace(/，/g, ',').replace(/：/g, ':')
+  const patterns = [
+    /(?:规格|尺寸|工艺|配置)?\s*(?:和|与|跟)\s*[《“"「]?([^\s,，。;；:：、]{1,40}?)[》”"」]?\s*(?:的)?\s*(?:一样|相同|一致)/,
+    /按\s*[《“"「]?([^\s,，。;；:：、]{1,40}?)[》”"」]?\s*(?:的)?\s*(?:规格|尺寸|工艺|配置)/,
+    /(?:规格|尺寸|工艺)\s*(?:同|参照|参考)\s*[《“"「]?([^\s,，。;；:：、]{1,40}?)[》”"」]?(?=[\s,，。;；]|$)/,
+    /same\s+(?:specs?|specifications?)\s+as\s+([A-Za-z0-9][A-Za-z0-9 _-]{0,40}?)(?=[\s,，。;；]|$)/i,
+  ]
+  for (const re of patterns) {
+    const m = t.match(re)
+    if (!m) continue
+    const name = cleanProductName(m[1].replace(/(?:的)?(?:规格|尺寸|工艺|配置)$/, ''))
+    if (
+      name.length >= 1 &&
+      !/^(?:盒子|卡片|卡牌|说明书|尺寸|规格|工艺|印刷|产品|商品|游戏|所有|全部)$/.test(name)
+    ) {
+      return name
+    }
+  }
+  return null
+}
+
+/**
+ * 产品数量列表提取：「OG 9,024 units Expansion: 7,080 units。80s: 8,000 units」
+ * 或中文「甲产品 1000套，乙产品 2000套」。至少 2 项才算列表，
+ * 避免把单商品句式误拆。名称清洗掉句首标签残留。
+ */
+export function extractProductQuantities(
+  text: string,
+): Array<{ name: string; sets: number }> {
+  const t = text.replace(/，/g, ',').replace(/：/g, ':')
+  const found: Array<{ name: string; sets: number }> = []
+  const seen = new Set<string>()
+  const push = (rawName: string, rawSets: string) => {
+    let name = cleanProductName(rawName)
+    // 剥离句首引导语残留（如「创建订单产品数量如下 OG」只剩 OG）
+    name = name
+      .replace(/^.*?(?:数量如下|如下|分别是|分别为|产品有|商品有|游戏有)\s*/i, '')
+      .replace(/^(?:给|为)\s*\S+\s*(?:创建|做|下单).*$/i, '')
+      .trim()
+    const sets = parseNumberToken(rawSets)
+    if (!name || name.length > 40 || !Number.isFinite(sets) || sets <= 0) return
+    if (/^(?:units?|sets?|套|数量|规格|盒子|卡片|卡牌|说明书|订单|产品|商品|游戏)$/i.test(name)) return
+    if (/(?:创建|订单|数量如下|规格|一样)/.test(name) && !/^[A-Za-z0-9 _-]+$/.test(name)) return
+    const key = normalizeProductName(name)
+    if (seen.has(key)) return
+    seen.add(key)
+    found.push({ name, sets })
+  }
+
+  // 英文/数字产品名 + units/sets（可带冒号，千分位逗号）
+  const latinRe =
+    /([A-Za-z][A-Za-z0-9_-]*(?:\s+[A-Za-z0-9][A-Za-z0-9_-]*){0,3})\s*:?\s*(\d[\d,]*)\s*(?:units?|sets?)\b/gi
+  for (const m of t.matchAll(latinRe)) {
+    // 名称里混入引导词时只取最后一段词组（如「如下 OG」→ OG 已由 push 清洗；
+    // 「order OG」类取末词，避免把动词当产品名）
+    const words = m[1].trim().split(/\s+/)
+    const stop = new Set(['order', 'orders', 'product', 'products', 'quantity', 'following', 'as', 'the', 'a', 'an'])
+    while (words.length > 1 && stop.has(words[0].toLowerCase())) words.shift()
+    push(words.join(' '), m[2])
+  }
+
+  // 中文产品名 + 套：按标点分段，段首即产品名
+  if (found.length < 2) {
+    for (const segment of t.split(/[。;；\n,]/)) {
+      const m = segment.match(
+        /^\s*(?:产品|商品|游戏)?\s*([^\s:：]{2,30}?)\s*:?\s*(\d[\d,]*)\s*套/,
+      )
+      if (m) push(m[1], m[2])
+    }
+  }
+  return found.length >= 2 ? found.slice(0, 20) : []
 }
 
 /**
@@ -1038,7 +1132,13 @@ export function parseOrderTextByRules(
     sources.expectedShipDate = '原文'
   }
 
-  // 商品名：多商品优先（分别叫 A 和 B），其次书名号/引号/「产品:」，最后品类词
+  // 参照产品：「规格和 POP 一样」——规格本身不在原文，服务端按历史引用补全
+  fields.referenceProductName = extractReferenceProductName(text)
+  if (fields.referenceProductName) sources.referenceProductName = '原文（参照产品）'
+
+  // 商品名：产品数量列表优先（OG 9,024 units Expansion: 7,080 units…），
+  // 其次多商品（分别叫 A 和 B），其次书名号/引号/「产品:」，最后品类词
+  const productQuantities = extractProductQuantities(text)
   const multiNames = extractMultiProductNames(text)
   const named =
     t.match(/《([^》]{1,60})》/) ??
@@ -1046,7 +1146,9 @@ export function parseOrderTextByRules(
       /(?:游戏名称|产品名称|商品名称|产品|商品|product|item)\s*[:：]\s*([^\n,，。;；]{1,60})/i,
     ) ??
     t.match(/[“"]([^”"]{2,60})[”"]/)
-  if (multiNames.length >= 2) {
+  if (productQuantities.length >= 2) {
+    sources.productName = '原文（产品数量列表）'
+  } else if (multiNames.length >= 2) {
     sources.productName = '原文（多商品）'
   } else if (named) {
     fields.productName = cleanProductName(named[1])
@@ -1060,7 +1162,14 @@ export function parseOrderTextByRules(
   }
 
   // 组装 products：共享规格分发到每个商品，差异规格（卡牌张数/套数）逐商品落
-  const names = multiNames.length >= 2 ? multiNames : fields.productName ? [fields.productName] : []
+  const names =
+    productQuantities.length >= 2
+      ? productQuantities.map((p) => p.name)
+      : multiNames.length >= 2
+        ? multiNames
+        : fields.productName
+          ? [fields.productName]
+          : []
   const eachSets = t.match(/各\s*(\d[\d,]*)\s*(?:套|sets?\b)/i)
   // 逐商品卡牌数量顺序兜底：原文依次出现与商品数相同的「卡牌数量为 N 张」时按序落位
   const quantitySequence = [...t.matchAll(/卡牌数量\s*(?:为|是|:)?\s*(\d+)\s*张/g)].map((m) =>
@@ -1069,11 +1178,17 @@ export function parseOrderTextByRules(
   fields.products = names.map((name, i) => {
     const product: SmartProductFields = {
       name,
-      sets: eachSets ? parseNumberToken(eachSets[1]) : fields.sets,
+      sets:
+        productQuantities.length >= 2
+          ? productQuantities[i].sets
+          : eachSets
+            ? parseNumberToken(eachSets[1])
+            : fields.sets,
       card: { ...fields.card },
       box: { ...fields.box },
       manual: { ...fields.manual },
     }
+    if (productQuantities.length >= 2) sources[`products[${i}].sets`] = '原文（产品数量列表）'
     // 逐商品套数：名称附近的「N套」（非「各N套」共享时）
     if (!eachSets && names.length > 1) {
       const near = t.match(new RegExp(`${escapeRegExp(name)}[^。;\\n]{0,24}?(\\d[\\d,]*)\\s*套`, 'i'))
@@ -1159,6 +1274,7 @@ export const LlmOrderOutputSchema = z.object({
   customerName: NullableString,
   title: NullableString,
   productName: NullableString,
+  referenceProductName: NullableString,
   sets: NullableNumber,
   poNumber: NullableString,
   currency: NullableString,
@@ -1310,6 +1426,7 @@ export function normalizeLlmOrderOutput(raw: unknown): LlmOrderOutput | null {
     customerName: normString(pick(root, ['customerName', 'customer_name', 'customer', 'client', 'clientName', '客户', '客户名'])),
     title: normString(pick(root, ['title', 'orderTitle', '标题'])),
     productName: (() => { const n = normString(pick(root, ['productName', 'product_name', 'gameName', '游戏名称', '产品名', '商品名'])); return n ? cleanProductName(n) : n })(),
+    referenceProductName: (() => { const n = normString(pick(root, ['referenceProductName', 'reference_product_name', 'referenceProduct', 'reference', '参照产品', '参照'])); return n ? cleanProductName(n) : n })(),
     sets: normNumber(pick(root, ['sets', 'setQuantity', 'quantity', 'qty', '套数'])),
     poNumber: normString(pick(root, ['poNumber', 'po_number', 'po', 'poNo', '订单号'])),
     currency: normString(pick(root, ['currency', '币种'])),
@@ -1386,6 +1503,12 @@ export function mergeLlmOutput(
   if (llm.title && !fields.title) {
     fields.title = llm.title
     sources.title = 'AI推断'
+  }
+  if (llm.referenceProductName && !fields.referenceProductName) {
+    if (textHas(llm.referenceProductName)) {
+      fields.referenceProductName = llm.referenceProductName
+      sources.referenceProductName = 'AI推断（原文有出处）'
+    } else drop('参照产品')
   }
   if (llm.totalAmount != null && fields.totalAmount == null) {
     if (numberAppearsInText(llm.totalAmount, originalText)) {
@@ -1634,6 +1757,88 @@ export function desensitizeForLlm(
   return { text: out, replacements }
 }
 
+// ─── 历史引用解析：自身历史优先，参照产品兜底 ─────────────────────────────────
+
+export type SmartHistoryContext = {
+  /** 旧单商品路径的历史卡片（兼容） */
+  legacy?: HistoryProductCard | null
+  /** 逐产品自身历史，key 为 normalizeProductName(产品名) */
+  ownByProductName?: Record<string, HistoryProductCard | null>
+  /** 参照产品历史卡片 */
+  reference?: HistoryProductCard | null
+  referenceName?: string | null
+}
+
+/**
+ * 解析逐产品历史引用（纯函数）：
+ * - 只用同客户历史，绝不借其他客户规格；
+ * - 产品自身精确同名（或别名）命中取同客户最近一次；
+ * - 自身无精确命中时才用参照产品；参照同样只认同客户精确命中；
+ * - 模糊多候选/找不到参照时列候选追问，不乱猜、不静默退回默认规格。
+ */
+export function resolveProductHistoryContext(
+  candidates: HistoryCandidate[],
+  opts: {
+    customerId?: string | null
+    productNames: string[]
+    referenceName?: string | null
+    aliases?: AliasEntry[]
+    now?: Date
+  },
+): { context: SmartHistoryContext; warnings: string[] } {
+  const warnings: string[] = []
+  const context: SmartHistoryContext = {
+    ownByProductName: {},
+    reference: null,
+    referenceName: opts.referenceName ?? null,
+  }
+  if (!opts.customerId) {
+    if (opts.referenceName || opts.productNames.length > 0) {
+      warnings.push('未识别到客户，无法引用该客户的历史规格，请先选择客户后重试')
+    }
+    return { context, warnings }
+  }
+  const sameCustomer = candidates.filter((c) => c.customerId === opts.customerId)
+
+  for (const name of opts.productNames) {
+    if (!name || ['卡牌', '桌游'].includes(name)) continue
+    const match = resolveGameNameMatch(sameCustomer, {
+      name,
+      customerId: opts.customerId,
+      aliases: opts.aliases,
+      now: opts.now,
+    })
+    if (match.kind === 'exact' && match.autoLoad) {
+      context.ownByProductName![normalizeProductName(name)] = match.autoLoad
+    } else if (match.kind === 'fuzzy' && match.candidates.length > 0) {
+      const list = [...new Set(match.candidates.map((c) => c.productName).filter(Boolean))].join('、')
+      warnings.push(`产品「${name}」在该客户历史中有多个相近候选（${list}），请确认是哪一个，未自动引用`)
+    }
+  }
+
+  if (opts.referenceName) {
+    const match = resolveGameNameMatch(sameCustomer, {
+      name: opts.referenceName,
+      customerId: opts.customerId,
+      aliases: opts.aliases,
+      now: opts.now,
+    })
+    if (match.kind === 'exact' && match.autoLoad) {
+      context.reference = match.autoLoad
+    } else if (match.kind === 'fuzzy' && match.candidates.length > 0) {
+      const list = [...new Set(match.candidates.map((c) => c.productName).filter(Boolean))].join('、')
+      warnings.push(
+        `参照产品「${opts.referenceName}」有多个相近候选（${list}），请确认是哪一个，未自动引用参照规格`,
+      )
+    } else {
+      warnings.push(
+        `未找到参照产品「${opts.referenceName}」在该客户的历史订单，请确认参照产品名称或先补规格，未自动套用默认规格冒充`,
+      )
+    }
+  }
+  return { context, warnings }
+}
+
 // ─── 商品草稿组装：原文规格 + 历史补全 + 默认值 ───────────────────────────────
 
 function hasCardSpec(p: SmartProductFields): boolean {
@@ -1770,23 +1975,172 @@ function componentsFromExplicit(
   return components
 }
 
+function isManualComponent(c: { type: string; alias: string | null; values: Record<string, unknown> }): boolean {
+  return (
+    c.type === 'custom' &&
+    (c.alias === '说明书' || c.values.kindLabel === '说明书' || c.values.alias === '说明书')
+  )
+}
+
+function componentSignature(components: HistoryComponent[]): string {
+  return components
+    .map((c) => {
+      const values = { ...c.values }
+      delete values.sku
+      return `${c.type}:${c.alias ?? ''}:${JSON.stringify(values, Object.keys(values).sort())}`
+    })
+    .sort()
+    .join('|')
+}
+
+/**
+ * 把历史整套部件与原文明确规格合并：
+ * 历史为底（盒子/卡片/说明书/其他配件全保留），原文明确字段逐项覆盖，
+ * 原文新增的配件类型追加。默认值不覆盖历史。
+ */
+function mergeHistoryComponents(
+  product: SmartProductFields,
+  history: HistoryProductCard,
+  outSources: Record<string, string>,
+  index: number,
+): SmartComponentDraft[] {
+  const explicit = componentsFromExplicit(product, outSources, index)
+  const merged: SmartComponentDraft[] = cloneHistoryComponents(history.components).map((c) => ({
+    type: c.type,
+    alias: c.alias,
+    values: c.values,
+  }))
+
+  const overlay = (
+    target: SmartComponentDraft,
+    values: Record<string, unknown>,
+    explicitKeys: Array<[string, unknown]>,
+  ) => {
+    for (const [key, val] of explicitKeys) {
+      if (val != null && val !== '') target.values[key] = val
+    }
+    void values
+  }
+
+  // 卡牌：原文有卡牌规格才覆盖对应字段；无则整张用历史
+  if (hasCardSpec(product)) {
+    const explicitCard = explicit.find((c) => c.type === 'card')
+    const target = merged.find((c) => c.type === 'card')
+    if (target && explicitCard) {
+      overlay(target, explicitCard.values, [
+        ['quantity', product.card.quantity],
+        ['sizeMm', product.card.sizeMm],
+        ['paperType', product.card.paperType],
+        ['paperWeight', product.card.paperWeight],
+        ['colorMode', product.card.colorMode],
+        ['finish', product.card.finish],
+        ['roundedCorner', product.card.roundedCorner],
+      ])
+      // 明示覆盖后清掉与历史矛盾的默认来源标注
+      if (product.card.paperType) delete outSources[`products[${index}].card.paperType`]
+      delete outSources[`products[${index}].card.defaults`]
+      if (index === 0) delete outSources['card.defaults']
+    } else if (explicitCard) {
+      merged.unshift(explicitCard)
+    }
+  }
+  // 盒子：同理
+  if (hasBoxSpec(product)) {
+    const explicitBox = explicit.find((c) => c.type === 'box')
+    const target = merged.find((c) => c.type === 'box')
+    if (target && explicitBox) {
+      overlay(target, explicitBox.values, [
+        ['boxType', product.box.boxType],
+        ['outerSizeMm', product.box.outerSizeMm],
+        ['finish', product.box.finish],
+        ['outerPaper', product.box.outerPaper],
+        ['paperWeight', product.box.paperWeight],
+        ['remark', product.box.remark],
+      ])
+      if (product.box.outerPaper) delete outSources[`products[${index}].box.outerPaper`]
+      delete outSources[`products[${index}].box.defaults`]
+      delete outSources[`products[${index}].box.innerCardboard`]
+    } else if (explicitBox) {
+      merged.push(explicitBox)
+    }
+  }
+  // 说明书：历史 custom 说明书为底，明示字段覆盖并同步 extensions
+  if (hasManualSpec(product)) {
+    const explicitManual = explicit.find((c) => isManualComponent(c))
+    const target = merged.find((c) => isManualComponent(c))
+    if (target && explicitManual) {
+      overlay(target, explicitManual.values, [
+        ['quantity', product.manual.quantity],
+        ['sizeMm', product.manual.sizeMm],
+        ['paperType', product.manual.paperType],
+        ['paperWeight', product.manual.paperWeight],
+        ['colorMode', product.manual.colorMode],
+        ['finish', product.manual.finish],
+        ['fold', product.manual.fold],
+        ['remark', product.manual.remark],
+      ])
+      const ext = Array.isArray(target.values.extensions)
+        ? [...(target.values.extensions as Array<Record<string, unknown>>)]
+        : []
+      const setExt = (id: string, name: string, value: string | null) => {
+        if (!value) return
+        const i = ext.findIndex((e) => e.id === id || e.name === name)
+        const node = { id, name, valueType: 'text', value }
+        if (i >= 0) ext[i] = { ...ext[i], ...node }
+        else ext.push(node)
+      }
+      setExt('sizeMm', '尺寸', product.manual.sizeMm ? `${product.manual.sizeMm}mm` : null)
+      setExt('paperType', '纸张', product.manual.paperType)
+      setExt('fold', '折法', product.manual.fold)
+      setExt('colorMode', '印刷', product.manual.colorMode)
+      setExt('finish', '表面工艺', product.manual.finish)
+      setExt('remark', '备注', product.manual.remark)
+      if (ext.length) target.values.extensions = ext
+      if (product.manual.paperType) delete outSources[`products[${index}].manual.paperType`]
+    } else if (explicitManual) {
+      merged.push(explicitManual)
+    }
+  }
+  // 原文明示的其他配件类型（历史没有的）追加
+  for (const c of explicit) {
+    const covered =
+      (c.type === 'card' && hasCardSpec(product)) ||
+      (c.type === 'box' && hasBoxSpec(product)) ||
+      (isManualComponent(c) && hasManualSpec(product))
+    if (!covered) continue
+    const exists =
+      c.type === 'custom'
+        ? merged.some((m) => isManualComponent(m))
+        : merged.some((m) => m.type === c.type)
+    if (!exists) merged.push(c)
+  }
+  return merged
+}
+
 /**
  * 组装全部商品草稿：
- * - 原文明确规格优先，逐商品生成卡牌/盒子/说明书配件；
- * - 历史卡片仅在单商品且有缺失时补缺失字段/缺失配件类型，
- *   已明确的字段与配件绝不被历史（尤其其他客户）覆盖；
- * - 返回 usedHistory 表示确实借用了历史，界面据此才显示跨客户警告。
+ * - 优先级：原文明确规格 > 产品自身历史 > 参照产品历史 > 默认值（标注）；
+ * - 历史整套部件复制（盒子/卡片/说明书/其他配件），只换本次套数，
+ *   不带旧数量/PO/日期/金额；
+ * - 旧单商品调用方传 HistoryProductCard 仍兼容（legacy 语义）；
+ * - 返回 usedHistory/historySources 供界面标注来源与跨客户/过期警告。
  */
 export function buildProductsDraft(
   fields: SmartParseFields,
   sources: Record<string, string>,
-  history: HistoryProductCard | null,
+  history: HistoryProductCard | SmartHistoryContext | null,
 ): {
   products: SmartProductDraft[]
   sources: Record<string, string>
   usedHistory: boolean
+  historySources: ProductHistorySource[]
+  warnings: string[]
 } {
   const outSources = { ...sources }
+  const warnings: string[] = []
+  const ctx: SmartHistoryContext =
+    history && 'components' in history ? { legacy: history } : (history ?? {})
+  const legacy = ctx.legacy ?? null
   const productFields =
     fields.products.length > 0
       ? fields.products
@@ -1800,92 +2154,102 @@ export function buildProductsDraft(
               manual: fields.manual,
             },
           ]
-        : history
+        : legacy
           ? [
               {
-                name: history.productName,
-                sets: history.sets,
+                name: legacy.productName,
+                sets: legacy.sets,
                 card: emptySmartCard(),
                 box: emptySmartBox(),
                 manual: emptySmartManual(),
               },
             ]
           : []
-  if (productFields.length === 0) return { products: [], sources: outSources, usedHistory: false }
+  if (productFields.length === 0) {
+    return { products: [], sources: outSources, usedHistory: false, historySources: [], warnings }
+  }
 
   let usedHistory = false
+  const historySources: ProductHistorySource[] = []
   const products = productFields.map((product, index) => {
-    const sets = product.sets ?? (index === 0 ? history?.sets : null) ?? 1000
+    const own =
+      (product.name ? ctx.ownByProductName?.[normalizeProductName(product.name)] : null) ?? null
+    const reference = ctx.reference ?? null
+    // legacy 仅旧单商品路径；多商品不借 legacy 串规格
+    const legacyForProduct = productFields.length === 1 ? legacy : null
+    const chosen = own ?? reference ?? legacyForProduct
+    const kind: ProductHistorySource['kind'] = own ? 'own' : 'reference'
+
+    const sets =
+      product.sets ?? (index === 0 && legacyForProduct ? legacyForProduct.sets : null) ?? 1000
     if (product.sets == null) {
       outSources[`products[${index}].sets`] =
-        index === 0 && history?.sets ? `历史订单 ${history.orderCode}` : '默认值（1000套，请确认）'
-      if (index === 0 && history?.sets) usedHistory = true
+        index === 0 && legacyForProduct?.sets
+          ? `历史订单 ${legacyForProduct.orderCode}`
+          : '默认值（1000套，请确认）'
+      if (index === 0 && legacyForProduct?.sets) usedHistory = true
     }
-    let components = componentsFromExplicit(product, outSources, index)
 
-    // 历史只补：单商品、且原文缺配件类型或卡牌关键字段时
-    if (history && productFields.length === 1) {
-      const explicitTypes = new Set(components.map((c) => c.type))
-      const cardMissingKey =
-        !product.card.sizeMm || product.card.quantity == null || !product.card.paperType
-      if (cardMissingKey || history.components.some((c) => !explicitTypes.has(c.type))) {
-        const merged: SmartComponentDraft[] = []
-        for (const hc of history.components) {
-          const explicit = components.find((c) => c.type === hc.type)
-          if (!explicit) {
-            // 原文没提的配件类型才借历史（如只说卡牌、历史带盒子）
-            if (hc.type === 'custom' && hasManualSpec(product)) continue
-            const values = { ...hc.values }
-            delete values.sku
-            merged.push({ type: hc.type, alias: hc.alias, values })
-            usedHistory = true
-          } else if (hc.type === 'card') {
-            // 卡牌只补缺失字段，原文明确值保留
-            const values = { ...explicit.values }
-            let borrowed = false
-            for (const key of ['quantity', 'sizeMm', 'paperType', 'paperWeight', 'finish', 'colorMode']) {
-              const explicitVal =
-                key === 'quantity'
-                  ? product.card.quantity
-                  : key === 'sizeMm'
-                    ? product.card.sizeMm
-                    : key === 'paperType'
-                      ? product.card.paperType
-                      : key === 'paperWeight'
-                        ? product.card.paperWeight
-                        : key === 'finish'
-                          ? product.card.finish
-                          : product.card.colorMode
-              if (explicitVal == null && hc.values[key] != null) {
-                values[key] = hc.values[key]
-                borrowed = true
-              }
-            }
-            if (borrowed) usedHistory = true
-            merged.push({ ...explicit, values })
-          } else {
-            merged.push(explicit)
-          }
+    // 原文规格已完整覆盖历史全部配件类型与关键字段时不借历史，
+    // 避免明确规格被历史（尤其其他客户）污染；缺任何一块才整套引用补齐。
+    const needsHistory =
+      chosen != null &&
+      chosen.components.some((hc) => {
+        if (hc.type === 'card') {
+          return !hasCardSpec(product) || !product.card.sizeMm || product.card.quantity == null || !product.card.paperType
         }
-        for (const c of components) {
-          if (!merged.some((m) => m.type === c.type)) merged.push(c)
-        }
-        components = merged
-        if (usedHistory) outSources.components = `缺失规格参考历史订单 ${history.orderCode}`
+        if (hc.type === 'box') return !hasBoxSpec(product) || !product.box.outerSizeMm
+        if (isManualComponent(hc)) return !hasManualSpec(product) || !product.manual.sizeMm
+        return true
+      })
+
+    let components: SmartComponentDraft[]
+    if (chosen && needsHistory) {
+      components = mergeHistoryComponents(product, chosen, outSources, index)
+      usedHistory = true
+      const label =
+        kind === 'own'
+          ? `自身历史订单 ${chosen.orderCode}（${chosen.productName ?? product.name ?? ''}）`
+          : reference && chosen === reference
+            ? `参照产品 ${ctx.referenceName ?? chosen.productName ?? ''} 历史订单 ${chosen.orderCode}`
+            : `历史订单 ${chosen.orderCode}`
+      outSources[`products[${index}].history`] = label
+      if (index === 0) outSources.components = `规格引用${label}`
+      historySources.push({
+        productName: product.name,
+        kind,
+        orderCode: chosen.orderCode,
+        orderDate: chosen.orderDate,
+        stale: chosen.stale,
+        referenceName: kind === 'reference' ? (ctx.referenceName ?? null) : null,
+      })
+      // 自身历史与参照不一致时以自身为准并标出差异供核对
+      if (own && reference && componentSignature(own.components) !== componentSignature(reference.components)) {
+        outSources[`products[${index}].history`] =
+          `${label}；与参照 ${ctx.referenceName ?? reference.productName ?? ''} 规格不同，已按自身历史，请核对`
+        warnings.push(
+          `产品「${product.name ?? index + 1}」自身历史规格与参照 ${ctx.referenceName ?? ''} 不同，已按自身历史（${own.orderCode}），请核对`,
+        )
       }
+    } else {
+      components = componentsFromExplicit(product, outSources, index)
     }
 
-    return { name: product.name ?? (index === 0 ? history?.productName ?? null : null), sets, components }
+    return {
+      name: product.name ?? (index === 0 ? legacyForProduct?.productName ?? null : null),
+      sets,
+      components,
+    }
   })
 
-  return { products, sources: outSources, usedHistory }
+  return { products, sources: outSources, usedHistory, historySources, warnings }
 }
 
 /** 兼容旧调用方：单商品草稿 */
 export function buildProductDraft(
   fields: SmartParseFields,
   sources: Record<string, string>,
-  history: HistoryProductCard | null,
+  history: HistoryProductCard | SmartHistoryContext | null,
 ): { product: SmartParseResult['product']; sources: Record<string, string> } {
   const { products, sources: out } = buildProductsDraft(fields, sources, history)
   return { product: products[0] ?? null, sources: out }

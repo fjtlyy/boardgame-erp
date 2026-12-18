@@ -931,6 +931,11 @@ function ReplyCard({
                   {prod.components.map((c) => componentSummary(c)).join(' + ')}
                 </span>
               ) : null}
+              {reply.draft?.sources[`products[${i}].history`] ? (
+                <span className="block text-xs text-amber-700 dark:text-amber-400">
+                  规格来源：{reply.draft?.sources[`products[${i}].history`]}
+                </span>
+              ) : null}
             </li>
           ))}
         </ul>
@@ -1147,6 +1152,11 @@ function ImportPreviewCard({
                   {prod.components.length > 0 ? (
                     <span className="block text-xs text-muted-foreground">
                       {prod.components.map((c) => componentSummary(c)).join(' + ')}
+                    </span>
+                  ) : null}
+                  {preview.draft?.sources[`products[${i}].history`] ? (
+                    <span className="block text-xs text-amber-700 dark:text-amber-400">
+                      规格来源：{preview.draft?.sources[`products[${i}].history`]}
                     </span>
                   ) : null}
                 </li>

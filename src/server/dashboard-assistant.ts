@@ -601,7 +601,7 @@ async function runDashboardAssistantInner(input: {
       const draft = await parseSmartOrderEntry({ text })
       const f = draft.fields
       const productSummary = (draft.products?.length ? draft.products : draft.product ? [draft.product] : [])
-        .map((prod) => {
+        .map((prod, prodIndex) => {
           const comps = prod.components
             .map((c) => {
               const v = c.values
@@ -610,18 +610,24 @@ async function runDashboardAssistantInner(input: {
                 typeof v.sizeMm === 'string' ? v.sizeMm : null,
                 typeof v.outerSizeMm === 'string' ? v.outerSizeMm : null,
                 typeof v.quantity === 'number' ? `×${v.quantity}` : null,
+                typeof v.finish === 'string' ? v.finish : null,
               ].filter(Boolean)
               return bits.join(' ')
             })
             .join(' + ')
-          return `${prod.name ?? '未命名商品'} ${prod.sets.toLocaleString()} 套${comps ? `（${comps}）` : ''}`
+          const historyLabel = draft.sources[`products[${prodIndex}].history`]
+          return `${prod.name ?? '未命名商品'} ${prod.sets.toLocaleString()} 套${comps ? `（${comps}）` : ''}${historyLabel ? `〔${historyLabel}〕` : ''}`
         })
         .join('；')
       const parts = [
         f.customerNameHint ? `客户 ${f.customerNameHint}` : '客户未识别',
         productSummary || null,
         f.expectedShipDate ? `预计出货 ${f.expectedShipDate}` : null,
-        draft.historyOrderCode ? `缺失规格参考历史订单 ${draft.historyOrderCode}` : null,
+        draft.historySources?.length
+          ? `规格来源：${draft.historySources.map((h) => `${h.productName ?? ''}←${h.kind === 'own' ? '自身历史' : `参照 ${h.referenceName ?? ''}`} ${h.orderCode}`).join('；')}`
+          : draft.historyOrderCode
+            ? `缺失规格参考历史订单 ${draft.historyOrderCode}`
+            : null,
       ].filter(Boolean)
       return emptyReply({
         intent: result.intent,

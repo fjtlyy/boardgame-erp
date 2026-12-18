@@ -9,6 +9,8 @@ import {
   mergeLlmOutput,
   parseOrderTextByRules,
   rankHistoryProducts,
+  resolveProductHistoryContext,
+  type SmartHistoryContext,
   resolveGameNameMatch,
   type AliasEntry,
   type CustomerRef,
@@ -254,8 +256,8 @@ function llmConfigFromEnv(): LlmConfig | null {
 }
 
 const LLM_SYSTEM_PROMPT = `你是桌游/卡牌印刷 ERP 的订单信息抽取助手。从用户文本（一句话、合同或邮件片段）中抽取订单字段，只输出 JSON，不要解释。
-结构：{"customerName":string|null,"title":string|null,"poNumber":string|null,"currency":string|null,"totalAmount":number|null,"expectedShipDate":"YYYY-MM-DD"|null,"products":[{"name":string,"sets":number|null,"card":{"quantity":number|null,"sizeMm":string|null,"paperType":string|null,"paperWeight":number|null,"colorMode":"4c-4c"|"4c-1c"|"4c-0c"|"1c-1c"|null,"finish":string|null,"roundedCorner":boolean|null},"box":{"boxType":string|null,"outerSizeMm":string|null,"finish":string|null,"outerPaper":string|null,"paperWeight":number|null,"remark":string|null},"manual":{"quantity":number|null,"sizeMm":string|null,"paperType":string|null,"paperWeight":number|null,"colorMode":string|null,"finish":string|null,"fold":string|null,"remark":string|null}}]}
-多商品示例：原文说两个产品各1000套、共享盒子与卡牌尺寸、卡牌张数不同、都有说明书时，products 必须输出两个元素，共享规格复制到每个商品，差异张数分别填写，说明书填 manual，不要合并成一个商品。
+结构：{"customerName":string|null,"title":string|null,"referenceProductName":string|null,"poNumber":string|null,"currency":string|null,"totalAmount":number|null,"expectedShipDate":"YYYY-MM-DD"|null,"products":[{"name":string,"sets":number|null,"card":{"quantity":number|null,"sizeMm":string|null,"paperType":string|null,"paperWeight":number|null,"colorMode":"4c-4c"|"4c-1c"|"4c-0c"|"1c-1c"|null,"finish":string|null,"roundedCorner":boolean|null},"box":{"boxType":string|null,"outerSizeMm":string|null,"finish":string|null,"outerPaper":string|null,"paperWeight":number|null,"remark":string|null},"manual":{"quantity":number|null,"sizeMm":string|null,"paperType":string|null,"paperWeight":number|null,"colorMode":string|null,"finish":string|null,"fold":string|null,"remark":string|null}}]}
+多商品示例：原文说两个产品各1000套、共享盒子与卡牌尺寸、卡牌张数不同、都有说明书时，products 必须输出两个元素，共享规格复制到每个商品，差异张数分别填写，说明书填 manual，不要合并成一个商品。产品数量列表（如 OG 9,024 units Expansion: 7,080 units）逐个输出 products 及各自 sets。原文说「规格和 POP 一样」时把 POP 填 referenceProductName，规格字段填 null 不要猜，服务端会按该客户历史引用盒子/卡片/说明书完整规格。
 商品 name 只填名称本身，不要带「游戏名称：」「分别叫」等标签或标点。盒子/卡牌/说明书规格按各自段落归属，不要把盒子尺寸填给卡牌。规则：只抽取原文明确出现的信息，原文没有的一律填 null，绝不猜测金额、数量、日期；客户名可能已被替换为「客户A」等代号，原样返回代号即可。`
 
 async function callLlm(cfg: LlmConfig, desensitizedText: string): Promise<unknown> {
@@ -334,32 +336,56 @@ export async function parseSmartOrderEntry(input: {
     warnings.push('未配置大模型（LLM_API_BASE_URL/LLM_MODEL），当前为规则解析')
   }
 
-  // 3) 历史同类商品只补缺失规格：原文规格已明确（含多商品）时不借历史，
-  // 更不借其他客户规格覆盖明确值；单商品缺规格时同客户优先，
-  // 跨客户仅在商品名非品类词且确实借用时才警告。
-  let history: HistoryProductCard | null = null
+  // 3) 历史引用：每产品先查自身历史（同客户精确同名整套部件），
+  // 查不到才用参照产品（「规格和 POP 一样」）；明示规格优先、默认值最后。
+  // 旧单商品无自身/参照命中时保留原同类补缺路径（含跨客户警告）。
+  let context: SmartHistoryContext | null = null
+  let legacy: HistoryProductCard | null = null
+  const productNames = fields.products.map((p) => p.name ?? '').filter(Boolean)
+  if (fields.customerId && (productNames.length > 0 || fields.referenceProductName)) {
+    const candidates = await fetchHistoryCandidates(fields.customerId)
+    const resolved = resolveProductHistoryContext(candidates, {
+      customerId: fields.customerId,
+      productNames,
+      referenceName: fields.referenceProductName,
+      aliases,
+    })
+    context = resolved.context
+    warnings.push(...resolved.warnings)
+  } else if (fields.referenceProductName) {
+    warnings.push(
+      `已识别参照产品「${fields.referenceProductName}」，但未识别到客户，无法引用该客户历史规格，请先选择客户`,
+    )
+  }
+
+  const hasResolvedHistory =
+    !!context?.reference ||
+    Object.values(context?.ownByProductName ?? {}).some(Boolean)
   const keyword = fields.productName ?? ''
   const genericName = !keyword || ['卡牌', '桌游'].includes(keyword)
-  if (!smartSpecsExplicit(fields) && fields.products.length <= 1 && (keyword || fields.customerId)) {
+  if (!hasResolvedHistory && !smartSpecsExplicit(fields) && fields.products.length <= 1 && (keyword || fields.customerId)) {
     const cards = await searchHistoryProducts({
       customerId: fields.customerId,
       keyword,
       limit: 5,
     })
-    history =
+    legacy =
       cards.find((c) => c.sameCustomer) ?? (!genericName ? (cards[0] ?? null) : null)
+    if (legacy) context = { ...(context ?? {}), legacy }
   }
 
-  const { products, sources: finalSources, usedHistory } = buildProductsDraft(
-    fields,
-    sources,
-    history,
-  )
-  if (history && usedHistory && !history.sameCustomer) {
-    warnings.push(`缺失规格参考了其他客户的历史订单 ${history.orderCode}，请核对是否适用`)
+  const { products, sources: finalSources, usedHistory, historySources, warnings: buildWarnings } =
+    buildProductsDraft(fields, sources, context)
+  warnings.push(...buildWarnings)
+  if (legacy && usedHistory && !legacy.sameCustomer) {
+    warnings.push(`缺失规格参考了其他客户的历史订单 ${legacy.orderCode}，请核对是否适用`)
   }
-  if (history && usedHistory && history.stale) {
-    warnings.push(`历史订单 ${history.orderCode} 超过 6 个月，价格可能已变动`)
+  const staleCodes = [...new Set(historySources.filter((h) => h.stale).map((h) => h.orderCode))]
+  for (const code of staleCodes) {
+    warnings.push(`历史订单 ${code} 超过 6 个月，规格/价格可能已变动，金额未带入请确认`)
+  }
+  if (legacy && usedHistory && legacy.stale && !staleCodes.includes(legacy.orderCode)) {
+    warnings.push(`历史订单 ${legacy.orderCode} 超过 6 个月，价格可能已变动`)
   }
   if (!fields.customerId && !warnings.some((w) => w.includes('客户'))) {
     warnings.push('未识别到客户，请手动选择')
@@ -372,6 +398,7 @@ export async function parseSmartOrderEntry(input: {
     products,
     sources: finalSources,
     warnings,
-    historyOrderCode: usedHistory ? (history?.orderCode ?? null) : null,
+    historyOrderCode: usedHistory ? (historySources[0]?.orderCode ?? legacy?.orderCode ?? null) : null,
+    historySources,
   }
 }
