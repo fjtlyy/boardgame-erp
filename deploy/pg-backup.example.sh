@@ -1,24 +1,14 @@
 #!/usr/bin/env bash
-# 示例：每日 cron 备份（crontab: 0 2 * * * /opt/erp/deploy/pg-backup.example.sh）
-# 修改 BACKUP_DIR / DATABASE_URL / 保留天数后使用。
-
+# 每日 cron 备份入口（crontab: 0 2 * * * /opt/erp/deploy/pg-backup.example.sh）
+# 实际逻辑在同目录 backup-db.sh：校验、保留策略、异地同步都在那里。
+# install-pg-backup.sh 会把两个脚本一起装到 /usr/local/bin。
 set -euo pipefail
-BACKUP_DIR="${BACKUP_DIR:-/var/backups/erp-pg}"
-RETAIN_DAYS="${RETAIN_DAYS:-7}"
-mkdir -p "$BACKUP_DIR"
-
-# 从环境文件读取（与 Next 共用），或在此处 export DATABASE_URL=...
-# shellcheck source=/dev/null
-[[ -f /etc/erp.env ]] && source /etc/erp.env
-
-if [[ -z "${DATABASE_URL:-}" ]]; then
-  echo "DATABASE_URL not set" >&2
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+if [[ -f "$SCRIPT_DIR/backup-db.sh" ]]; then
+  exec bash "$SCRIPT_DIR/backup-db.sh" "$@"
+elif [[ -x /usr/local/bin/erp-backup-db ]]; then
+  exec /usr/local/bin/erp-backup-db "$@"
+else
+  echo "找不到 backup-db.sh（应在同目录或 /usr/local/bin/erp-backup-db）" >&2
   exit 1
 fi
-
-STAMP="$(date +%Y%m%d-%H%M%S)"
-FILE="$BACKUP_DIR/erp-${STAMP}.dump"
-pg_dump --dbname="$DATABASE_URL" -Fc -f "$FILE"
-echo "Wrote $FILE"
-
-find "$BACKUP_DIR" -name 'erp-*.dump' -mtime "+${RETAIN_DAYS}" -delete 2>/dev/null || true

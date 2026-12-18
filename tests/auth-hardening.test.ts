@@ -81,6 +81,7 @@ function userRow(extra: Record<string, unknown> = {}) {
     role: 'staff',
     password_hash: PASSWORD_HASH,
     locked_until: null,
+    active: true,
     ...extra,
   }
 }

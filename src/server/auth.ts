@@ -66,8 +66,9 @@ export async function loginAction(username: string, password: string) {
     role: string
     password_hash: string
     locked_until: string | null
+    active: boolean
   }>(
-    `SELECT id, username, role, password_hash, locked_until::text AS locked_until
+    `SELECT id, username, role, password_hash, locked_until::text AS locked_until, active
      FROM erp.users WHERE username = $1 LIMIT 1`,
     [u],
   )
@@ -82,6 +83,10 @@ export async function loginAction(username: string, password: string) {
   const isLocked = Number.isFinite(lockedUntilMs) && lockedUntilMs > Date.now()
 
   const ok = await bcrypt.compare(password, row.password_hash)
+  if (!row.active) {
+    // 停用账号与密码错误同口径，不暴露账号状态
+    return { ok: false as const, error: 'INVALID_CREDENTIALS' as const }
+  }
   if (isLocked) {
     // 锁定期间即使密码正确也拒绝；不更新计数，锁定到期自动解除
     return { ok: false as const, error: 'ACCOUNT_LOCKED' as const }
@@ -169,12 +174,12 @@ export async function getCurrentUser(): Promise<SessionUser | null> {
   }
   if (typeof id !== 'string' || !id) return null
 
-  // 查库确认用户仍存在，username / role 以数据库为准：
-  // 删用户、改角色后旧 token 立即按新状态生效，不再信任 token 里的旧声明。
+  // 查库确认用户仍存在且未停用，username / role 以数据库为准：
+  // 删用户、停用、改角色后旧 token 立即按新状态生效，不再信任 token 里的旧声明。
   // 代价是每次调用多一次主键查询（内网低并发可接受）；
   // middleware 只验签名不查库（edge 无 DB 连接），真正的拦截靠这里和各入口的 requireUser。
   const r = await query<{ id: string; username: string; role: string }>(
-    'SELECT id, username, role FROM erp.users WHERE id = $1 LIMIT 1',
+    'SELECT id, username, role FROM erp.users WHERE id = $1 AND active LIMIT 1',
     [id],
   )
   const row = r.rows[0]

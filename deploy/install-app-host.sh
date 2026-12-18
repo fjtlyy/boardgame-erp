@@ -18,7 +18,11 @@
 #   3. rsync 当前 checkout 到 APP_DIR（保留 .next / node_modules / 已有 .env*）
 #   4. pnpm install --frozen-lockfile && pnpm build
 #   5. 首次：生成 /etc/erp.env（随机 SESSION_SECRET / INITIAL_ADMIN_PASSWORD）；之后保留
-#   6. 首次：pnpm db:migrate && pnpm db:seed；之后只 pnpm db:migrate（避免覆盖管理员密码）
+#   6. 非首次：迁移前自动备份（deploy/backup-db.sh，校验通过才继续；失败中止部署）
+#      首次：pnpm db:migrate && pnpm db:seed；之后只 pnpm db:migrate
+#      备份目录 BACKUP_DIR（默认 /var/backups/erp-pg）；异地目标在 /etc/erp.env 里
+#      配 BACKUP_RSYNC_TARGET / BACKUP_RCLONE_TARGET，未配只告警不阻断。
+#      确需跳过备份：SKIP_PRE_MIGRATE_BACKUP=1（无回滚位，慎用）
 #   7. 安装 / 刷新 /etc/systemd/system/erp.service，重启服务
 
 set -euo pipefail
@@ -145,9 +149,29 @@ else
   step "5) $ENV_FILE 已存在，保留"
 fi
 
+if [[ $first_install -eq 0 ]]; then
+  step "5b) 迁移前备份（失败则中止部署，不跑迁移）"
+  if [[ "${SKIP_PRE_MIGRATE_BACKUP:-0}" == "1" ]]; then
+    echo "WARNING: SKIP_PRE_MIGRATE_BACKUP=1，本次部署无迁移前备份、无回滚位" >&2
+  else
+    command -v pg_dump >/dev/null 2>&1 && command -v pg_restore >/dev/null 2>&1 \
+      || apt-get install -y postgresql-client
+    BACKUP_DIR="${BACKUP_DIR:-/var/backups/erp-pg}"
+    mkdir -p "$BACKUP_DIR"
+    chown "$APP_USER:$APP_USER" "$BACKUP_DIR"
+    # 以 APP_USER 运行：ENV_FILE 只有它可读，备份文件归属一致。
+    # backup-db.sh 自行从 ENV_FILE 读 DATABASE_URL 与异地配置。
+    if ! sudo -iu "$APP_USER" -- bash -lc \
+      "BACKUP_LABEL=pre-migrate BACKUP_DIR='$BACKUP_DIR' ENV_FILE='$ENV_FILE' bash '$APP_DIR/deploy/backup-db.sh'"; then
+      err "迁移前备份失败，部署中止：未跑迁移、未重启服务，旧版本继续运行。修好备份后重跑本脚本"
+    fi
+  fi
+fi
+
 step "6) 数据库迁移$( [[ $first_install -eq 1 ]] && echo " + 种子" )"
 if [[ $first_install -eq 1 ]]; then
-  sudo -iu "$APP_USER" -- bash -lc "cd '$APP_DIR' && set -a && source '$ENV_FILE' && set +a && pnpm db:migrate && pnpm db:seed"
+  # SEED_CONFIRM=1：首次安装显式确认生产 seed（之后手工 db:seed 需同样显式确认）
+  sudo -iu "$APP_USER" -- bash -lc "cd '$APP_DIR' && set -a && source '$ENV_FILE' && set +a && pnpm db:migrate && SEED_CONFIRM=1 pnpm db:seed"
 else
   sudo -iu "$APP_USER" -- bash -lc "cd '$APP_DIR' && set -a && source '$ENV_FILE' && set +a && pnpm db:migrate"
 fi

@@ -125,9 +125,9 @@ describe('ILIKE 通配符转义', () => {
 })
 
 describe('演示 seed 开关', () => {
-  it('未设置时：非生产允许，生产跳过', () => {
-    expect(isDemoSeedAllowed(undefined, 'development')).toBe(true)
-    expect(isDemoSeedAllowed(undefined, undefined)).toBe(true)
+  it('未设置时一律不写演示数据（与 NODE_ENV 无关，安全默认）', () => {
+    expect(isDemoSeedAllowed(undefined, 'development')).toBe(false)
+    expect(isDemoSeedAllowed(undefined, undefined)).toBe(false)
     expect(isDemoSeedAllowed(undefined, 'production')).toBe(false)
     expect(isDemoSeedAllowed('', 'production')).toBe(false)
   })
@@ -139,9 +139,9 @@ describe('演示 seed 开关', () => {
     expect(isDemoSeedAllowed('false', 'development')).toBe(false)
   })
 
-  it('乱写值不算显式开关，回落到环境判断', () => {
+  it('乱写值不算显式开关，一律不写', () => {
     expect(isDemoSeedAllowed('yes', 'production')).toBe(false)
-    expect(isDemoSeedAllowed('yes', 'development')).toBe(true)
+    expect(isDemoSeedAllowed('yes', 'development')).toBe(false)
   })
 
   it('只有 demo 文件受开关影响，字典与管理员种子不受影响', () => {

@@ -8,7 +8,7 @@ Next.js 16 + PostgreSQL：订单、BOM、拆单、分批发货。
 
 1. 复制环境变量：`cp .env.example .env.local`，填写 `DATABASE_URL`、`SESSION_SECRET`（≥32 字符）、`INITIAL_ADMIN_PASSWORD`（用于 `db:seed` 创建管理员 `fjt`）。
 2. 安装依赖：`pnpm install`
-3. 数据库：`pnpm db:migrate` → `pnpm db:seed`（本地默认含字典初始值 + 演示数据 + 初始管理员；生产环境默认跳过演示数据，字典与管理员照常写入，见下）
+3. 数据库：`pnpm db:migrate` → `pnpm db:seed`（字典初始值 + 初始管理员；演示数据仅显式 `SEED_DEMO=1` 才写入，见下）
 4. 启动：`pnpm dev`
 
 - 单元测试（Vitest，无 DB）：`pnpm test`
@@ -39,10 +39,10 @@ Next.js 16 + PostgreSQL：订单、BOM、拆单、分批发货。
 
 ```bash
 pnpm db:migrate
-pnpm db:seed   # 需要 INITIAL_ADMIN_PASSWORD；会 upsert 管理员 fjt
+pnpm db:seed   # 首次需要 INITIAL_ADMIN_PASSWORD 创建管理员 fjt；重跑不重置密码
 ```
 
-字典初始值（`db/seeds/0000_dictionary.sql`：纸型/工艺等通用默认值）与管理员种子在所有环境都写入。演示 seed（`db/seeds/0001_demo.sql`：假客户/假供应商）默认**仅非生产环境**写入；`NODE_ENV=production` 时 `db:seed` 自动跳过它、只写字典与管理员，避免部署脚本首次 seed 把演示数据写进正式库。字典与演示数据均为 `ON CONFLICT DO NOTHING`，重跑 `db:seed` 幂等。确需在生产写入演示数据时显式 `SEED_DEMO=1 pnpm db:seed`（慎用）；本地也不想要演示数据可设 `SEED_DEMO=0`。
+字典初始值（`db/seeds/0000_dictionary.sql`：纸型/工艺等通用默认值）与管理员种子在所有环境都写入；管理员种子仅首次创建，重跑 `db:seed` **不重置密码**。演示 seed（`db/seeds/0001_demo.sql`：假客户/假供应商）**仅显式 `SEED_DEMO=1` 才写入**，与 `NODE_ENV` 无关（未设环境变量也不写，防手工误跑进正式库）；本地想要演示数据用 `SEED_DEMO=1 pnpm db:seed`。生产环境手工 seed 还需显式确认：`SEED_CONFIRM=1 pnpm db:seed`（部署脚本首次安装会自动带上）。seed 启动会打印目标库（host:port/dbname），先核对再让它跑。
 
 **禁止**在生产环境执行带 `--reset` 的迁移（`NODE_ENV=production` 时脚本会拒绝 `DROP SCHEMA`）。
 
@@ -107,7 +107,7 @@ docker run --env-file erp.env -p 3000:3000 boardgame-erp
 sudo DB_USER=erp_app DB_NAME=postgres deploy/install-pg-backup.sh
 ```
 
-脚本会把 [`deploy/pg-backup.example.sh`](deploy/pg-backup.example.sh) 装到 `/usr/local/bin/erp-backup`，写 `/etc/erp-backup.env`（mode 600）和 `/etc/cron.d/erp-backup`（每天 02:00），输出到 `/var/backups/erp-pg/`，保留 7 天（改 `RETAIN_DAYS`）。务必另起一台机器跑一次 `pg_restore` 演练。
+脚本会把备份脚本装到 `/usr/local/bin/`，写 `/etc/erp-backup.env`（mode 600）和 `/etc/cron.d/erp-backup`（每天 02:00），输出到 `/var/backups/erp-pg/`，保留 14 天且至少 3 份。部署脚本跑迁移前也会自动备份（失败中止部署）。异地同步、恢复演练、真恢复步骤见 [`docs/backup-restore.md`](docs/backup-restore.md)——未配异地目标时备份只在本机，日志会明确告警。
 
 ---
 
@@ -119,7 +119,7 @@ sudo DB_USER=erp_app DB_NAME=postgres deploy/install-pg-backup.sh
 2. **注册与限流**：自助注册默认关闭（`ALLOW_PUBLIC_REGISTER=1` 才开放）；登录已内置失败锁定（5 次失败锁 15 分钟）；跨账号喷洒仍建议在 nginx 或网关对登录、导出等接口做 `limit_req`，`/api/*` 视情况加 CSRF 或仅允许同源。
 3. **HTTPS + HSTS**：nginx / Caddy + Let’s Encrypt，设置 `ENABLE_HSTS=1`。
 4. **审计**：新增 `erp.audit_log` 表，记录关键写操作。
-5. **CI**：已提供 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)（lint、typecheck、`pnpm test`、build）。数据库集成测试仍用 `pnpm test:*` 在预发布环境执行。
+5. **CI**：已提供 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)（lint、typecheck、`pnpm test`、build，另有空库迁移+seed 冒烟 job）。数据库集成测试仍用 `pnpm test:*` 在预发布环境执行。
 
 ## 技术栈
 
