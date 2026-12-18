@@ -130,3 +130,28 @@
     font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
   }
 }
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 12mm 14mm;
+  }
+
+  .contract-print-sheet {
+    width: 100%;
+    border-collapse: collapse;
+  }
+
+  .contract-print-sheet > thead {
+    display: table-header-group;
+  }
+
+  .contract-print-sheet > tfoot {
+    display: table-footer-group;
+  }
+
+  .contract-print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}

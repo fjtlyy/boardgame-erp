@@ -1,28 +1,42 @@
 import 'server-only'
 
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+
 import {
   AlignmentType,
+  BorderStyle,
   Document,
+  Footer,
+  Header,
   HeadingLevel,
+  ImageRun,
   Packer,
+  PageNumber,
   Paragraph,
   Table,
   TableCell,
   TableRow,
   TextRun,
+  VerticalAlign,
   WidthType,
 } from 'docx'
 
 import type { ComponentsBom } from '@/config/accessoryConfig'
 import type { ComponentItem } from '@/config/accessory-types'
 import {
+  EXPORT_SUPPLY_CONTRACT_BRAND,
   EXPORT_SUPPLY_CONTRACT_CLAUSES,
   EXPORT_SUPPLY_CONTRACT_DEMAND_SIDE_CONTACT,
   EXPORT_SUPPLY_CONTRACT_DEMAND_SIDE_NAME,
   EXPORT_SUPPLY_CONTRACT_INTRO,
   EXPORT_SUPPLY_CONTRACT_TITLE,
 } from '@/lib/export-supply-contract-boilerplate'
-import { accessorySpecFirstImageUrl, accessorySpecPlainText } from '@/lib/accessory-spec-summary'
+import {
+  accessorySpecFirstImageUrl,
+  isBoxAccessoryComponent,
+  subcontractAccessorySpecPlainText,
+} from '@/lib/accessory-spec-summary'
 import { query } from '@/lib/db'
 import { requireUser } from '@/server/auth'
 
@@ -124,6 +138,34 @@ function isFullProductGroupAllocated(bom: ComponentsBom, group: string, subCompo
   return groupItems.every((x) => subComponentIds.has(x.id))
 }
 
+function resolveBoxImageUrl(
+  it: ComponentItem,
+  boxFileImageByComponentId: ReadonlyMap<string, string>,
+): string | null {
+  const vals = (it.values ?? {}) as Record<string, unknown>
+  if (!isBoxAccessoryComponent({
+    type: it.type,
+    kindCode: (it as { kindCode?: string | null }).kindCode ?? null,
+    alias: it.alias ?? null,
+    values: vals,
+  })) {
+    return null
+  }
+  return accessorySpecFirstImageUrl(vals) ?? boxFileImageByComponentId.get(it.id) ?? null
+}
+
+function resolveGroupBoxImageUrl(
+  bom: ComponentsBom,
+  group: string,
+  boxFileImageByComponentId: ReadonlyMap<string, string>,
+): string | null {
+  for (const it of bomItemsInProductGroup(bom, group)) {
+    const img = resolveBoxImageUrl(it, boxFileImageByComponentId)
+    if (img) return img
+  }
+  return null
+}
+
 function buildFullProductSpecBlock(bom: ComponentsBom, group: string): string {
   const groupItems = bomItemsInProductGroup(bom, group)
   const parts: string[] = []
@@ -133,10 +175,10 @@ function buildFullProductSpecBlock(bom: ComponentsBom, group: string): string {
     const alias =
       it.alias ??
       (typeof vals.alias === 'string' && vals.alias.trim() ? vals.alias : `配件${i + 1}`)
-    const spec = accessorySpecPlainText(it.type, vals)
-    parts.push(`配件${i + 1}：${alias}\n${spec}`)
+    const spec = subcontractAccessorySpecPlainText(it.type, vals)
+    parts.push(`${alias}：${spec}`)
   }
-  return parts.join('\n\n').trim() || '—'
+  return parts.join('\n').trim() || '—'
 }
 
 /** 商品组内「产品-配件」连接符（与展示用商品名中的连字符一致） */
@@ -146,6 +188,7 @@ function buildProductLabelAndSpec(
   bom: ComponentsBom,
   it: ComponentItem,
   subComponentIds: Set<string>,
+  boxFileImageByComponentId: ReadonlyMap<string, string>,
 ): { alias: string; productLabel: string; specText: string; imageUrl: string | null } {
   const vals = (it.values ?? {}) as Record<string, unknown>
   const alias =
@@ -164,7 +207,7 @@ function buildProductLabelAndSpec(
   } else if (nInGroup === 1) {
     productLabel = pn
   } else if (fullGroupInSub) {
-    // 例：产品名称「大世界」— 规格列展示该商品下全部配件说明
+    // 例：产品名称「大世界」— 规格列展示该商品下全部配件精简说明
     productLabel = pn
   } else {
     // 例：产品名称「大世界-基础卡牌盒」— 规格列仅本配件
@@ -173,20 +216,25 @@ function buildProductLabelAndSpec(
 
   let specText: string
   if (!group) {
-    specText = `${alias}：${accessorySpecPlainText(it.type, vals)}`
+    specText = `${alias}：${subcontractAccessorySpecPlainText(it.type, vals)}`
   } else if (nInGroup === 1) {
-    specText = `${alias}：${accessorySpecPlainText(it.type, vals)}`
+    specText = `${alias}：${subcontractAccessorySpecPlainText(it.type, vals)}`
   } else if (fullGroupInSub) {
     specText = buildFullProductSpecBlock(bom, group)
   } else {
-    specText = `${alias}：${accessorySpecPlainText(it.type, vals)}`
+    specText = `${alias}：${subcontractAccessorySpecPlainText(it.type, vals)}`
   }
+
+  const imageUrl =
+    group && fullGroupInSub
+      ? resolveGroupBoxImageUrl(bom, group, boxFileImageByComponentId)
+      : resolveBoxImageUrl(it, boxFileImageByComponentId)
 
   return {
     alias,
     productLabel,
     specText,
-    imageUrl: accessorySpecFirstImageUrl(vals),
+    imageUrl,
   }
 }
 
@@ -194,6 +242,7 @@ function resolveComponentMeta(
   components: ComponentsBom,
   componentId: string,
   subComponentIds: Set<string>,
+  boxFileImageByComponentId: ReadonlyMap<string, string>,
 ): {
   alias: string
   type: string
@@ -223,7 +272,12 @@ function resolveComponentMeta(
         ? it.quantity
         : 1
   const sku = typeof vals.sku === 'string' && vals.sku.trim() ? vals.sku.trim() : null
-  const { alias, productLabel, specText, imageUrl } = buildProductLabelAndSpec(components, it, subComponentIds)
+  const { alias, productLabel, specText, imageUrl } = buildProductLabelAndSpec(
+    components,
+    it,
+    subComponentIds,
+    boxFileImageByComponentId,
+  )
   return {
     alias,
     type: it.type,
@@ -270,11 +324,9 @@ function collapseFullProductGroupPrintLines(
         lineTotalIncTax != null && allocatedSets > 0
           ? Math.round((lineTotalIncTax / allocatedSets) * 100) / 100
           : null
-      const imageUrl = groupLines.find((l) => l.imageUrl)?.imageUrl ?? first.imageUrl
 
       out.push({
         ...first,
-        imageUrl,
         allocatedSets,
         unitPriceIncTax,
         lineTotalIncTax,
@@ -346,10 +398,37 @@ export async function getSubContractPrintModel(id: string): Promise<SubContractP
     [id],
   )
 
+  const boxFileImageByComponentId = new Map<string, string>()
+  try {
+    const fileRes = await query<{ id: string; component_id: string }>(
+      `SELECT id, component_id
+       FROM erp.order_files
+       WHERE order_id = $1
+         AND is_current = true
+         AND deleted_at IS NULL
+         AND component_id IS NOT NULL
+         AND mime_type LIKE 'image/%'
+       ORDER BY (CASE category WHEN 'sample_photo' THEN 0 WHEN 'artwork' THEN 1 ELSE 2 END), created_at DESC`,
+      [row.order_id],
+    )
+    for (const f of fileRes.rows) {
+      if (!boxFileImageByComponentId.has(f.component_id)) {
+        boxFileImageByComponentId.set(f.component_id, `/api/order-files/${f.id}/download`)
+      }
+    }
+  } catch {
+    // 兼容未跑 0040 component_id 迁移的环境
+  }
+
   const bom = row.components as ComponentsBom
   const subComponentIds = new Set(items.rows.map((r) => r.component_id))
   const rawLines = items.rows.map((r) => {
-    const meta = resolveComponentMeta(bom, r.component_id, subComponentIds)
+    const meta = resolveComponentMeta(
+      bom,
+      r.component_id,
+      subComponentIds,
+      boxFileImageByComponentId,
+    )
     const per = meta.perSetQty > 0 ? meta.perSetQty : 1
     const sets = Math.floor(r.allocated_quantity / per)
     const storedUnit =
@@ -473,9 +552,14 @@ export function formatContractMoney(currency: string, value: number | null): str
 }
 
 function cellPara(text: string, bold = false) {
-  const t = text === '' ? '\u00a0' : text
+  const lines = (text === '' ? '\u00a0' : text).split('\n')
   return new TableCell({
-    children: [new Paragraph({ children: [new TextRun({ text: t, bold })] })],
+    children: lines.map(
+      (line) =>
+        new Paragraph({
+          children: [new TextRun({ text: line === '' ? '\u00a0' : line, bold })],
+        }),
+    ),
   })
 }
 
@@ -494,6 +578,246 @@ function partyCellChildren(label: string, p: SubContractPartyBlock, signedAt: st
     new Paragraph({ text: '签字盖章：________________' }),
     new Paragraph({ text: `日期：${signedAt}` }),
   ]
+}
+
+let cachedLogoBuffer: Buffer | null | undefined
+
+function loadHaochiLogoBuffer(): Buffer | null {
+  if (cachedLogoBuffer !== undefined) return cachedLogoBuffer
+  try {
+    const logoPath = path.join(process.cwd(), 'public', EXPORT_SUPPLY_CONTRACT_BRAND.logoFileName)
+    cachedLogoBuffer = readFileSync(logoPath)
+  } catch {
+    cachedLogoBuffer = null
+  }
+  return cachedLogoBuffer
+}
+
+const NO_BORDER = { style: BorderStyle.NONE, size: 0, color: 'auto' } as const
+
+const NO_TABLE_BORDERS = {
+  top: NO_BORDER,
+  bottom: NO_BORDER,
+  left: NO_BORDER,
+  right: NO_BORDER,
+  insideHorizontal: NO_BORDER,
+  insideVertical: NO_BORDER,
+} as const
+
+function buildSubContractDocxHeader(model: SubContractPrintModel): Header {
+  const logoBuffer = loadHaochiLogoBuffer()
+  const headerBottomBorder = {
+    top: NO_BORDER,
+    left: NO_BORDER,
+    right: NO_BORDER,
+    bottom: {
+      style: BorderStyle.SINGLE,
+      size: 12,
+      color: EXPORT_SUPPLY_CONTRACT_BRAND.primaryHex,
+    },
+  } as const
+  const cellMargins = { top: 0, bottom: 100, left: 0, right: 0 } as const
+
+  const nameCell = new TableCell({
+    width: { size: logoBuffer ? 54 : 62, type: WidthType.PERCENTAGE },
+    verticalAlign: VerticalAlign.CENTER,
+    borders: headerBottomBorder,
+    margins: cellMargins,
+    children: [
+      new Paragraph({
+        spacing: { after: 30 },
+        children: [
+          new TextRun({
+            text: EXPORT_SUPPLY_CONTRACT_BRAND.nameCn,
+            bold: true,
+            size: 22,
+            color: EXPORT_SUPPLY_CONTRACT_BRAND.primaryHex,
+          }),
+        ],
+      }),
+      new Paragraph({
+        children: [
+          new TextRun({
+            text: EXPORT_SUPPLY_CONTRACT_BRAND.nameEn,
+            size: 15,
+            color: EXPORT_SUPPLY_CONTRACT_BRAND.mutedHex,
+          }),
+        ],
+      }),
+    ],
+  })
+
+  const metaCell = new TableCell({
+    width: { size: logoBuffer ? 36 : 38, type: WidthType.PERCENTAGE },
+    verticalAlign: VerticalAlign.CENTER,
+    borders: headerBottomBorder,
+    margins: cellMargins,
+    children: [
+      new Paragraph({
+        alignment: AlignmentType.RIGHT,
+        spacing: { after: 20 },
+        children: [
+          new TextRun({
+            text: EXPORT_SUPPLY_CONTRACT_BRAND.docTypeEn,
+            bold: true,
+            size: 15,
+            color: EXPORT_SUPPLY_CONTRACT_BRAND.primaryHex,
+          }),
+        ],
+      }),
+      new Paragraph({
+        alignment: AlignmentType.RIGHT,
+        spacing: { after: 20 },
+        children: [
+          new TextRun({
+            text: `合同编号：${model.code}`,
+            size: 16,
+            color: '334155',
+          }),
+        ],
+      }),
+      new Paragraph({
+        alignment: AlignmentType.RIGHT,
+        children: [
+          new TextRun({
+            text: `关联订单：${model.orderCode}`,
+            size: 15,
+            color: EXPORT_SUPPLY_CONTRACT_BRAND.mutedHex,
+          }),
+        ],
+      }),
+    ],
+  })
+
+  const cells: TableCell[] = []
+  if (logoBuffer) {
+    cells.push(
+      new TableCell({
+        width: { size: 10, type: WidthType.PERCENTAGE },
+        verticalAlign: VerticalAlign.CENTER,
+        borders: headerBottomBorder,
+        margins: cellMargins,
+        children: [
+          new Paragraph({
+            children: [
+              new ImageRun({
+                type: 'png',
+                data: logoBuffer,
+                transformation: { width: 40, height: 40 },
+              }),
+            ],
+          }),
+        ],
+      }),
+    )
+  }
+  cells.push(nameCell, metaCell)
+
+  return new Header({
+    children: [
+      new Table({
+        width: { size: 100, type: WidthType.PERCENTAGE },
+        borders: NO_TABLE_BORDERS,
+        rows: [new TableRow({ children: cells })],
+      }),
+    ],
+  })
+}
+
+function buildSubContractDocxFooter(): Footer {
+  const footerTopBorder = {
+    top: {
+      style: BorderStyle.SINGLE,
+      size: 6,
+      color: EXPORT_SUPPLY_CONTRACT_BRAND.borderHex,
+    },
+    bottom: NO_BORDER,
+    left: NO_BORDER,
+    right: NO_BORDER,
+  } as const
+  const cellMargins = { top: 80, bottom: 0, left: 0, right: 0 } as const
+
+  return new Footer({
+    children: [
+      new Table({
+        width: { size: 100, type: WidthType.PERCENTAGE },
+        borders: NO_TABLE_BORDERS,
+        rows: [
+          new TableRow({
+            children: [
+              new TableCell({
+                width: { size: 78, type: WidthType.PERCENTAGE },
+                verticalAlign: VerticalAlign.CENTER,
+                borders: footerTopBorder,
+                margins: cellMargins,
+                children: [
+                  new Paragraph({
+                    spacing: { after: 20 },
+                    children: [
+                      new TextRun({
+                        text: `官网：${EXPORT_SUPPLY_CONTRACT_BRAND.web}  |  邮箱：${EXPORT_SUPPLY_CONTRACT_BRAND.email}  |  电话：${EXPORT_SUPPLY_CONTRACT_BRAND.phone}`,
+                        size: 15,
+                        color: EXPORT_SUPPLY_CONTRACT_BRAND.mutedHex,
+                      }),
+                    ],
+                  }),
+                  new Paragraph({
+                    children: [
+                      new TextRun({
+                        text: `${EXPORT_SUPPLY_CONTRACT_BRAND.footerNotice} · ${EXPORT_SUPPLY_CONTRACT_BRAND.nameCn}`,
+                        size: 14,
+                        color: EXPORT_SUPPLY_CONTRACT_BRAND.subtleHex,
+                      }),
+                    ],
+                  }),
+                ],
+              }),
+              new TableCell({
+                width: { size: 22, type: WidthType.PERCENTAGE },
+                verticalAlign: VerticalAlign.CENTER,
+                borders: footerTopBorder,
+                margins: cellMargins,
+                children: [
+                  new Paragraph({
+                    alignment: AlignmentType.RIGHT,
+                    children: [
+                      new TextRun({
+                        text: '第 ',
+                        size: 15,
+                        color: EXPORT_SUPPLY_CONTRACT_BRAND.mutedHex,
+                      }),
+                      new TextRun({
+                        children: [PageNumber.CURRENT],
+                        bold: true,
+                        size: 15,
+                        color: EXPORT_SUPPLY_CONTRACT_BRAND.primaryHex,
+                      }),
+                      new TextRun({
+                        text: ' 页 / 共 ',
+                        size: 15,
+                        color: EXPORT_SUPPLY_CONTRACT_BRAND.mutedHex,
+                      }),
+                      new TextRun({
+                        children: [PageNumber.TOTAL_PAGES],
+                        bold: true,
+                        size: 15,
+                        color: EXPORT_SUPPLY_CONTRACT_BRAND.primaryHex,
+                      }),
+                      new TextRun({
+                        text: ' 页',
+                        size: 15,
+                        color: EXPORT_SUPPLY_CONTRACT_BRAND.mutedHex,
+                      }),
+                    ],
+                  }),
+                ],
+              }),
+            ],
+          }),
+        ],
+      }),
+    ],
+  })
 }
 
 export async function buildSubContractDocxBuffer(model: SubContractPrintModel): Promise<Buffer> {
@@ -549,7 +873,24 @@ export async function buildSubContractDocxBuffer(model: SubContractPrintModel): 
   const doc = new Document({
     sections: [
       {
-        properties: {},
+        headers: {
+          default: buildSubContractDocxHeader(model),
+        },
+        footers: {
+          default: buildSubContractDocxFooter(),
+        },
+        properties: {
+          page: {
+            margin: {
+              top: 1500,
+              bottom: 1300,
+              left: 1134,
+              right: 1134,
+              header: 500,
+              footer: 500,
+            },
+          },
+        },
         children: [
           new Paragraph({
             text: EXPORT_SUPPLY_CONTRACT_TITLE,

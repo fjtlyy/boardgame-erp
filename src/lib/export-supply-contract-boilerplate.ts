@@ -1,9 +1,30 @@
 /** 《出口产品供需合同》固定条款与导语（子合同打印 / DOCX 共用） */
 
+import { HAOCHI_COMPANY } from '@/lib/dieline-pdf'
+
 export const EXPORT_SUPPLY_CONTRACT_TITLE = '出口产品供需合同'
 
 export const EXPORT_SUPPLY_CONTRACT_DEMAND_SIDE_NAME = '宁波皓驰进出口贸易有限公司'
 export const EXPORT_SUPPLY_CONTRACT_DEMAND_SIDE_CONTACT = '毛女士'
+
+export const EXPORT_SUPPLY_CONTRACT_BRAND = {
+  nameCn: EXPORT_SUPPLY_CONTRACT_DEMAND_SIDE_NAME,
+  nameEn: HAOCHI_COMPANY.company,
+  shortBrand: HAOCHI_COMPANY.brand,
+  email: HAOCHI_COMPANY.email,
+  phone: HAOCHI_COMPANY.phone,
+  web: HAOCHI_COMPANY.web,
+  logoPublicPath: '/haochi-logo.png',
+  logoFileName: 'haochi-logo.png',
+  primaryHex: '232C57',
+  primaryCss: '#232C57',
+  mutedHex: '5A657D',
+  mutedCss: '#5A657D',
+  subtleHex: '7A869A',
+  borderHex: 'CBD5E1',
+  docTypeEn: 'EXPORT SUPPLY CONTRACT',
+  footerNotice: '本合同一式两份，供需双方签字盖章后生效 · 商业机密，妥善保管',
+} as const
 
 export const EXPORT_SUPPLY_CONTRACT_INTRO =
   '供、需双方本着平等互利、协商一致的原则，同意签订本合同，共同信守下列条款。'

@@ -1,5 +1,6 @@
 import { getAccessoryDef } from '@/config/accessoryConfig'
 import type { ExtensionAttrNode } from '@/config/accessory-extensions-schema'
+import { resolveComponentKind } from '@/lib/component-kind'
 
 /** 合同/导出用：配件规格纯文本（与 AccessorySpecsInline 口径一致，不含 SKU/alias） */
 export function accessorySpecPlainText(accessoryCode: string, values: Record<string, unknown>): string {
@@ -139,4 +140,146 @@ function flattenKVs(nodes: ExtensionAttrNode[]): Array<{ k: string; v: string }>
     out.push(...flattenKVs(children))
   }
   return out
+}
+
+function formatSelectFieldValue(accessoryCode: string, fieldId: string, val: unknown): string | null {
+  if (val === undefined || val === null || val === '') return null
+  const def = getAccessoryDef(accessoryCode)
+  if (def) {
+    for (const section of def.sections) {
+      const f = section.fields.find((item) => item.id === fieldId)
+      if (f && f.kind === 'select') {
+        if (Array.isArray(val)) {
+          const mapped = val
+            .map((x) => f.options.find((o) => o.value === x)?.label ?? String(x))
+            .filter(Boolean)
+            .join('，')
+          return mapped || null
+        }
+        return f.options.find((o) => o.value === val)?.label ?? String(val)
+      }
+    }
+  }
+  return typeof val === 'string' ? val.trim() || null : String(val)
+}
+
+function pushUniqueText(list: string[], value: unknown) {
+  if (value === undefined || value === null || value === false) return
+  const text = String(value).trim()
+  if (!text) return
+  if (!list.includes(text)) list.push(text)
+}
+
+function collectExtensionLeaves(nodes: ExtensionAttrNode[]): Array<{ k: string; v: string }> {
+  const out: Array<{ k: string; v: string }> = []
+  for (const n of nodes) {
+    if (n.valueType === 'image') continue
+    const name = (n.name ?? '').trim()
+    const val = n.value
+    const valueNonempty =
+      val !== undefined && val !== null && !(typeof val === 'string' && val.trim() === '')
+    const children = Array.isArray(n.children) ? n.children : []
+    if (name && valueNonempty) {
+      out.push({ k: name, v: String(val).trim() })
+    }
+    if (children.length > 0) {
+      out.push(...collectExtensionLeaves(children))
+    }
+  }
+  return out
+}
+
+/**
+ * 子合同「产品名称、规格」列专用精简口径：
+ * 只输出最多 1 个尺寸（外尺寸优先，否则尺寸，不输出内尺寸）、纸张克重、印刷要求、表面处理。
+ */
+export function subcontractAccessorySpecPlainText(
+  accessoryCode: string,
+  values: Record<string, unknown>,
+): string {
+  const extLeaves = Array.isArray(values.extensions)
+    ? collectExtensionLeaves(values.extensions as ExtensionAttrNode[])
+    : []
+
+  // 1. 仅 1 个尺寸（外尺寸优先，其次尺寸，排除内尺寸）
+  let sizePart: string | null = null
+  const outerSize = typeof values.outerSizeMm === 'string' ? values.outerSizeMm.trim() : ''
+  const sizeMm = typeof values.sizeMm === 'string' ? values.sizeMm.trim() : ''
+  if (outerSize) {
+    sizePart = `外尺寸：${outerSize}`
+  } else if (sizeMm) {
+    sizePart = `尺寸：${sizeMm}`
+  } else {
+    const extOuter = extLeaves.find((kv) => /外尺寸|成品尺寸|外径/i.test(kv.k))
+    if (extOuter) {
+      sizePart = `外尺寸：${extOuter.v}`
+    } else {
+      const extSize = extLeaves.find(
+        (kv) => /尺寸|规格尺寸|展开尺寸|size/i.test(kv.k) && !/内尺寸|内径|圆角/i.test(kv.k),
+      )
+      if (extSize) sizePart = `尺寸：${extSize.v}`
+    }
+  }
+
+  // 2. 纸张克重
+  const paperParts: string[] = []
+  pushUniqueText(paperParts, values.outerPaper)
+  pushUniqueText(paperParts, values.innerCardboard)
+  const paperType = typeof values.paperType === 'string' ? values.paperType.trim() : ''
+  pushUniqueText(paperParts, paperType)
+  if (typeof values.paperWeight === 'number' && Number.isFinite(values.paperWeight) && values.paperWeight > 0) {
+    const weightStr = `${values.paperWeight}g`
+    if (!paperType || !/\d+\s*g/i.test(paperType)) {
+      pushUniqueText(paperParts, weightStr)
+    }
+  }
+  for (const kv of extLeaves) {
+    if (/纸张|纸质|用纸|克重|外纸|内纸|芯纸|灰板|内页纸|封面纸|面纸|底纸|paper|gsm/i.test(kv.k)) {
+      pushUniqueText(paperParts, kv.v)
+    }
+  }
+
+  // 3. 印刷要求
+  const printParts: string[] = []
+  pushUniqueText(printParts, formatSelectFieldValue(accessoryCode, 'colorMode', values.colorMode))
+  pushUniqueText(printParts, formatSelectFieldValue(accessoryCode, 'tinPrintMethod', values.tinPrintMethod))
+  for (const kv of extLeaves) {
+    if (/印刷|印色|颜色|专色|彩印|四色|单黑|双面|单面|print|color/i.test(kv.k)) {
+      pushUniqueText(printParts, kv.v)
+    }
+  }
+
+  // 4. 表面处理
+  const finishParts: string[] = []
+  pushUniqueText(finishParts, values.finish)
+  for (const kv of extLeaves) {
+    if (/表面|覆膜|过油|上光|亮膜|哑膜|触感膜|uv|烫金|烫银|压纹|击凸|击凹|finish|lamination|varnish|coating/i.test(kv.k)) {
+      pushUniqueText(finishParts, kv.v)
+    }
+  }
+
+  const out: string[] = []
+  if (sizePart) out.push(sizePart)
+  if (paperParts.length > 0) out.push(`纸张克重：${paperParts.join(' / ')}`)
+  if (printParts.length > 0) out.push(`印刷要求：${printParts.join(' / ')}`)
+  if (finishParts.length > 0) out.push(`表面处理：${finishParts.join(' / ')}`)
+
+  return out.join('；') || '—'
+}
+
+/** 判定配件是否属于「盒子」（支持标准 type='box' 及自定义 kindCode='box'） */
+export function isBoxAccessoryComponent(item: {
+  type?: string | null
+  kindCode?: string | null
+  alias?: string | null
+  values?: Record<string, unknown> | null
+}): boolean {
+  return (
+    resolveComponentKind({
+      type: item.type ?? null,
+      kindCode: item.kindCode ?? null,
+      alias: item.alias ?? null,
+      values: item.values ?? {},
+    }).kindCode === 'box'
+  )
 }

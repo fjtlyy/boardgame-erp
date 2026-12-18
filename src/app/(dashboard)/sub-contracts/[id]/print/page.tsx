@@ -2,6 +2,7 @@ import Link from 'next/link'
 import { notFound } from 'next/navigation'
 
 import {
+  EXPORT_SUPPLY_CONTRACT_BRAND,
   EXPORT_SUPPLY_CONTRACT_CLAUSES,
   EXPORT_SUPPLY_CONTRACT_INTRO,
   EXPORT_SUPPLY_CONTRACT_TITLE,
@@ -27,7 +28,7 @@ export default async function SubContractPrintPage({ params }: { params: Promise
       : null)
 
   return (
-    <main className="contract-print mx-auto max-w-[210mm] px-6 py-8 text-[13px] leading-relaxed text-black print:max-w-none print:px-10 print:py-6 print:text-[12px]">
+    <main className="contract-print mx-auto max-w-[210mm] px-6 py-8 text-[13px] leading-relaxed text-black print:max-w-none print:p-0 print:text-[12px]">
       <PrintButton />
       <div className="print:hidden mb-4 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
         <Link href={`/orders/${model.orderId}`} className="hover:underline">
@@ -37,7 +38,59 @@ export default async function SubContractPrintPage({ params }: { params: Promise
         <span>打印时选择「另存为 PDF」即可导出；Word 版见「导出 DOCX」。</span>
       </div>
 
-      <header className="mb-5">
+      <table className="contract-print-sheet w-full border-collapse">
+        <thead>
+          <tr>
+            <td className="p-0 pb-5 align-top">
+              <div
+                className="flex flex-col gap-3 border-b-2 pb-3 sm:flex-row sm:items-center sm:justify-between"
+                style={{ borderColor: EXPORT_SUPPLY_CONTRACT_BRAND.primaryCss }}
+              >
+                <div className="flex items-center gap-3">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={EXPORT_SUPPLY_CONTRACT_BRAND.logoPublicPath}
+                    alt={EXPORT_SUPPLY_CONTRACT_BRAND.nameCn}
+                    className="h-11 w-11 shrink-0 object-contain print:h-10 print:w-10"
+                  />
+                  <div>
+                    <div
+                      className="text-[16px] font-bold tracking-wide print:text-[14px]"
+                      style={{ color: EXPORT_SUPPLY_CONTRACT_BRAND.primaryCss }}
+                    >
+                      {EXPORT_SUPPLY_CONTRACT_BRAND.nameCn}
+                    </div>
+                    <div
+                      className="text-[10.5px] print:text-[9.5px]"
+                      style={{ color: EXPORT_SUPPLY_CONTRACT_BRAND.mutedCss }}
+                    >
+                      {EXPORT_SUPPLY_CONTRACT_BRAND.nameEn}
+                    </div>
+                  </div>
+                </div>
+                <div className="text-left sm:text-right">
+                  <div
+                    className="text-[10px] font-semibold tracking-[0.14em]"
+                    style={{ color: EXPORT_SUPPLY_CONTRACT_BRAND.primaryCss }}
+                  >
+                    {EXPORT_SUPPLY_CONTRACT_BRAND.docTypeEn}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[11px] text-neutral-700">
+                    合同编号：{model.code}
+                  </div>
+                  <div className="font-mono text-[10.5px] text-neutral-500">
+                    关联订单：{model.orderCode}
+                  </div>
+                </div>
+              </div>
+            </td>
+          </tr>
+        </thead>
+
+        <tbody>
+          <tr>
+            <td className="p-0 align-top">
+              <header className="mb-5">
         <h1 className="text-center text-[22px] font-bold tracking-wide print:text-[20px]">
           {EXPORT_SUPPLY_CONTRACT_TITLE}
         </h1>
@@ -168,7 +221,7 @@ export default async function SubContractPrintPage({ params }: { params: Promise
         )}
       </section>
 
-      <footer className="border-t border-black pt-4 print:pt-3">
+      <section className="contract-print-avoid-break border-t border-black pt-4 print:pt-3">
         <p className="mb-3 text-center text-[12px] text-muted-foreground print:hidden">签章栏（打印后手写或盖章）</p>
         <div className="grid grid-cols-1 gap-8 sm:grid-cols-2 sm:gap-12">
           <div className="space-y-2 text-[13px]">
@@ -196,7 +249,39 @@ export default async function SubContractPrintPage({ params }: { params: Promise
             <p>日期：{model.signedAt}</p>
           </div>
         </div>
-      </footer>
+      </section>
+            </td>
+          </tr>
+        </tbody>
+
+        <tfoot>
+          <tr>
+            <td className="p-0 pt-6 align-bottom">
+              <div className="border-t border-slate-300 pt-2.5">
+                <div
+                  className="flex flex-col gap-1 text-[10.5px] sm:flex-row sm:items-center sm:justify-between print:text-[9.5px]"
+                  style={{ color: EXPORT_SUPPLY_CONTRACT_BRAND.mutedCss }}
+                >
+                  <div>
+                    官网：{EXPORT_SUPPLY_CONTRACT_BRAND.web} &nbsp;|&nbsp; 邮箱：
+                    {EXPORT_SUPPLY_CONTRACT_BRAND.email} &nbsp;|&nbsp; 电话：
+                    {EXPORT_SUPPLY_CONTRACT_BRAND.phone}
+                  </div>
+                  <div
+                    className="font-medium"
+                    style={{ color: EXPORT_SUPPLY_CONTRACT_BRAND.primaryCss }}
+                  >
+                    {EXPORT_SUPPLY_CONTRACT_BRAND.nameCn}
+                  </div>
+                </div>
+                <div className="mt-1 text-[10px] text-neutral-500 print:text-[9px]">
+                  {EXPORT_SUPPLY_CONTRACT_BRAND.footerNotice}
+                </div>
+              </div>
+            </td>
+          </tr>
+        </tfoot>
+      </table>
     </main>
   )
 }
