@@ -649,6 +649,40 @@ export async function updateIncomingInvoice(
         [id],
       )
       if (!headLock.rows[0]) return null
+      // 已有核销/退税关联时复核（第 5 批）：调低总额/税额、改供应商、
+      // 改种类/状态不得使既有核销或抵扣超限失效
+      const usage = await client.query<{ paid: string; linked_tax: string }>(
+        `SELECT
+           COALESCE((SELECT SUM(al.amount_cents) FROM erp.payment_allocations al
+                     JOIN erp.payments p ON p.id = al.payment_id
+                     WHERE al.incoming_invoice_id = $1 AND p.deleted_at IS NULL), 0)::text AS paid,
+           COALESCE((SELECT SUM(ABS(l.allocated_tax_cents)) FROM erp.tax_rebate_invoice_links l
+                     JOIN erp.tax_rebate_records r ON r.id = l.record_id
+                     WHERE l.incoming_invoice_id = $1 AND r.deleted_at IS NULL), 0)::text AS linked_tax`,
+        [id],
+      )
+      const paidCents = Number(usage.rows[0].paid)
+      const linkedTaxCents = Number(usage.rows[0].linked_tax)
+      if (paidCents > 0) {
+        if (Math.abs(input.totalCents) < paidCents) {
+          throw new Error(
+            `发票价税合计不能低于已核销付款 ${(paidCents / 100).toFixed(2)}，请先调整核销`,
+          )
+        }
+        if ((v.associations.supplierId ?? null) !== (before.supplierId ?? null)) {
+          throw new Error('该发票已有付款核销，不能更换关联供应商；请先调整核销')
+        }
+      }
+      if (linkedTaxCents > 0) {
+        if (input.invoiceKind !== 'special' || v.status !== 'confirmed') {
+          throw new Error('该发票已关联退税抵扣，不能改种类或状态；请先解除退税关联')
+        }
+        if (Math.abs(input.taxCents) < linkedTaxCents) {
+          throw new Error(
+            `发票税额不能低于已分配抵扣税额 ${(linkedTaxCents / 100).toFixed(2)}，请先调整退税关联`,
+          )
+        }
+      }
       const r = await client.query(
         `UPDATE erp.incoming_invoices SET
            invoice_number=$2, invoice_type=$3, invoice_kind=$4, status=$5,
@@ -867,6 +901,19 @@ export async function deleteIncomingInvoice(id: string, actorId: string): Promis
       [id],
     )
     if (!cur.rows[0]) return false
+    const usage = await client.query<{ paid: string; linked: string }>(
+      `SELECT
+         COALESCE((SELECT SUM(al.amount_cents) FROM erp.payment_allocations al
+                   JOIN erp.payments p ON p.id = al.payment_id
+                   WHERE al.incoming_invoice_id = $1 AND p.deleted_at IS NULL), 0)::text AS paid,
+         (SELECT COUNT(*) FROM erp.tax_rebate_invoice_links l
+          JOIN erp.tax_rebate_records r ON r.id = l.record_id
+          WHERE l.incoming_invoice_id = $1 AND r.deleted_at IS NULL)::text AS linked`,
+      [id],
+    )
+    if (Number(usage.rows[0].paid) > 0 || Number(usage.rows[0].linked) > 0) {
+      throw new Error('该发票已有付款核销或退税关联，不能删除；请先调整核销/解除关联')
+    }
     await client.query(
       `UPDATE erp.incoming_invoices
        SET deleted_at = now(), deleted_by = $2, updated_by = $2

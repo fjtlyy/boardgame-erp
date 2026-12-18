@@ -13,8 +13,15 @@ import {
   type ProfitReportRow,
   type QuoteEstimate,
 } from '@/lib/quote-profit'
+import {
+  pickExchangeRateAsOf,
+  type ExchangeRateSnapshot,
+} from '@/lib/exchange-rate-snapshot'
 import { normalizeProductName } from '@/lib/smart-order-entry'
+import { formatShanghaiDate } from '@/lib/exchange-rate-sync'
 import { recordEntityAudit } from './entity-audit'
+import { quoteComponentsToOrderInput } from '@/lib/quote-convert'
+import { insertOrderInTx } from './order-create-core'
 
 /**
  * 报价成本与利润测算服务端编排。全部入口仅管理员（路由/页面层校验，
@@ -45,6 +52,40 @@ export async function listExchangeRates(): Promise<ExchangeRate[]> {
     rateDate: row.rate_date,
     note: row.note ?? null,
   }))
+}
+
+/**
+ * 按业务日期取汇率快照（第 5 批）：rate_date <= 业务日期的最近一条。
+ * 补录历史单据不再冻结今天的汇率；业务日期前无汇率返回 null 不静默拿未来值。
+ */
+export async function getExchangeRateAsOf(
+  currency: string,
+  businessDate: string,
+): Promise<ExchangeRateSnapshot | null> {
+  if (currency === 'CNY') return pickExchangeRateAsOf([], currency, businessDate)
+  const r = await query<{
+    currency: string
+    rate_to_cny: string
+    rate_date: string
+    note: string | null
+  }>(
+    `SELECT currency, rate_to_cny::text, rate_date::text, note
+       FROM erp.exchange_rates
+      WHERE currency = $1 AND rate_date <= $2::date
+      ORDER BY rate_date DESC
+      LIMIT 1`,
+    [currency, businessDate],
+  )
+  return pickExchangeRateAsOf(
+    r.rows.map((row) => ({
+      currency: row.currency,
+      rateToCny: Number(row.rate_to_cny),
+      rateDate: row.rate_date,
+      note: row.note ?? null,
+    })),
+    currency,
+    businessDate,
+  )
 }
 
 export const exchangeRateSchema = z.object({
@@ -449,14 +490,20 @@ export async function saveQuote(
   input: z.infer<typeof saveQuoteSchema>,
   userId: string,
 ): Promise<{ id: string; code: string }> {
+  // 报价保存时落汇率快照（第 5 批），事后可复现测算口径
+  const rateSnapshot = await getExchangeRateAsOf(
+    input.currency,
+    formatShanghaiDate(),
+  )
   return withTransaction(async (client) => {
   const r = await client.query<{ id: string; code: string }>(
     `INSERT INTO erp.quotes
        (code, customer_id, customer_name, game_name, sets, currency,
         estimated_unit_cost_cents, estimated_total_cost_cents,
         quote_unit_price_cents, quote_total_cents, target_margin,
-        valid_until, components, reference, notes, created_by)
-     VALUES ('', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13::jsonb, $14, $15)
+        valid_until, components, reference, notes, created_by,
+        rate_to_cny, exchange_rate_date, exchange_rate_source)
+     VALUES ('', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13::jsonb, $14, $15, $16, $17, $18)
      RETURNING id, code`,
     [
       input.customerId ?? null,
@@ -476,6 +523,9 @@ export async function saveQuote(
       JSON.stringify(input.reference ?? {}),
       input.notes ?? null,
       userId,
+      rateSnapshot?.rateToCny ?? null,
+      rateSnapshot?.exchangeRateDate ?? null,
+      rateSnapshot?.exchangeRateSource ?? null,
     ],
   )
   await recordEntityAudit(client, {
@@ -501,6 +551,9 @@ export async function saveQuote(
       validUntil: input.validUntil ?? null,
       status: 'draft',
       notes: input.notes ?? null,
+      rateToCny: rateSnapshot?.rateToCny ?? null,
+      exchangeRateDate: rateSnapshot?.exchangeRateDate ?? null,
+      exchangeRateSource: rateSnapshot?.exchangeRateSource ?? null,
       components: input.components ?? [],
     },
   })
@@ -607,7 +660,11 @@ export async function updateQuoteStatus(
   })
 }
 
-/** 报价转订单：建草稿订单带入客户/标题/币种/总金额/配件快照，报价标记 converted。 */
+/**
+ * 报价转订单（第 5 批）：走正常建单核心 insertOrderInTx，组件校验、
+ * 组内一致性、kindCode 盖章、计划供应商、商品库学习、审计与手工建单
+ * 同口径，不再直插 orders 绕过校验。已过期报价拒绝转单。
+ */
 export async function convertQuoteToOrder(
   quoteId: string,
   userId: string,
@@ -628,27 +685,45 @@ export async function convertQuoteToOrder(
     const quote = qr.rows[0]
     if (!quote) throw new Error('报价不存在')
     if (quote.converted_order_id) throw new Error('该报价已转订单')
+    if (quote.status === 'expired') {
+      throw new Error('该报价已过期，请重新报价后再转订单')
+    }
     if (!quote.customer_id) throw new Error('报价未关联客户，请先在报价中选择客户再转订单')
 
-    const items = Array.isArray(quote.components) ? quote.components : []
-    const or = await client.query<{ id: string; code: string }>(
-      `INSERT INTO erp.orders
-         (code, customer_id, title, status, components, currency, total_amount, notes, created_by)
-       VALUES ('', $1, $2, 'draft', $3::jsonb, $4, $5, $6, $7)
-       RETURNING id, code`,
-      [
-        quote.customer_id,
-        quote.game_name,
-        JSON.stringify({ items }),
-        quote.currency,
-        quote.quote_total_cents === null ? null : Number(quote.quote_total_cents) / 100,
-        `由报价 ${quote.code} 转入（${quote.sets} 套）`,
-        userId,
-      ],
+    const { components, placeholder } = quoteComponentsToOrderInput(
+      quote.components,
+      quote.game_name,
+      quote.sets,
     )
+    const created = await insertOrderInTx(
+      client,
+      userId,
+      {
+        customerId: quote.customer_id,
+        title: quote.game_name,
+        currency: quote.currency,
+        totalAmount:
+          quote.quote_total_cents === null
+            ? null
+            : Number(quote.quote_total_cents) / 100,
+        notes:
+          `由报价 ${quote.code} 转入（${quote.sets} 套）` +
+          (placeholder ? '；报价未录配件，已生成占位配件，请补齐规格' : ''),
+        components,
+      },
+      {
+        skipLearning: placeholder,
+        auditExtra: { fromQuoteCode: quote.code, sets: quote.sets, placeholder },
+      },
+    )
+    if (!created.ok) {
+      throw new Error(
+        `报价配件不合规，无法转订单：${created.errors.map((e) => e.message).join('；')}`,
+      )
+    }
     await client.query(
       `UPDATE erp.quotes SET status = 'converted', converted_order_id = $2 WHERE id = $1`,
-      [quoteId, or.rows[0].id],
+      [quoteId, created.orderId],
     )
     await recordEntityAudit(client, {
       entityType: 'quote',
@@ -656,7 +731,7 @@ export async function convertQuoteToOrder(
       entityLabel: `${quote.code} ${quote.game_name}`,
       action: 'convert',
       actorId: userId,
-      orderId: or.rows[0].id,
+      orderId: created.orderId,
       customerId: quote.customer_id,
       before: {
         status: quote.status,
@@ -668,37 +743,16 @@ export async function convertQuoteToOrder(
       },
       after: {
         status: 'converted',
-        convertedOrderId: or.rows[0].id,
-        convertedOrderCode: or.rows[0].code,
+        convertedOrderId: created.orderId,
+        convertedOrderCode: created.orderCode,
         sets: quote.sets,
         currency: quote.currency,
         quoteTotalCents:
           quote.quote_total_cents === null ? null : Number(quote.quote_total_cents),
+        placeholder,
       },
     })
-    await recordEntityAudit(client, {
-      entityType: 'order',
-      entityId: or.rows[0].id,
-      entityLabel: `${or.rows[0].code} ${quote.game_name}`,
-      action: 'create',
-      actorId: userId,
-      orderId: or.rows[0].id,
-      customerId: quote.customer_id,
-      before: null,
-      after: {
-        code: or.rows[0].code,
-        title: quote.game_name,
-        customerId: quote.customer_id,
-        currency: quote.currency,
-        totalAmount:
-          quote.quote_total_cents === null ? null : Number(quote.quote_total_cents) / 100,
-        status: 'draft',
-        fromQuoteCode: quote.code,
-        sets: quote.sets,
-        components: { items },
-      },
-    })
-    return { orderId: or.rows[0].id, orderCode: or.rows[0].code }
+    return { orderId: created.orderId, orderCode: created.orderCode }
   })
 }
 

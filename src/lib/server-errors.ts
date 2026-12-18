@@ -2,6 +2,7 @@ import 'server-only'
 
 import { randomUUID } from 'node:crypto'
 
+import { dbConstraintMessage } from './db-error-messages'
 import { logger } from './logger'
 
 /**
@@ -40,6 +41,11 @@ export function redactActionError(
 ): { path: string[]; message: string } {
   if (!isDbError(e) && e instanceof Error && e.message) {
     return { path: [], message: e.message }
+  }
+  // 已知结构一致性约束/触发器错误：给中文业务提示而非脱敏兜底（第 5 批）
+  const constraintMessage = dbConstraintMessage(e)
+  if (constraintMessage) {
+    return { path: [], message: constraintMessage }
   }
   const requestId = logServerError(context, e)
   return { path: [], message: genericActionError(requestId) }

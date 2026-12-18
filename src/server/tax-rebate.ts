@@ -18,7 +18,7 @@ import {
   type RebateUrgency,
 } from '@/lib/tax-rebate'
 import { todayShanghai } from '@/server/ar-ap'
-import { listExchangeRates } from '@/server/quote-profit'
+import { getExchangeRateAsOf, listExchangeRates } from '@/server/quote-profit'
 import { recordEntityAudit } from './entity-audit'
 
 /**
@@ -484,11 +484,7 @@ export async function createRebateFromDeclaration(
   declarationId: string,
   userId: string,
 ): Promise<{ id: string }> {
-  const [settings, rates, exchangeRates] = await Promise.all([
-    loadSettings(),
-    loadRates(),
-    listExchangeRates(),
-  ])
+  const [settings, rates] = await Promise.all([loadSettings(), loadRates()])
   return withTransaction(async (client) => {
     const decl = await client.query<{
       id: string; shipment_id: string; order_id: string; contract_no: string | null
@@ -525,10 +521,12 @@ export async function createRebateFromDeclaration(
     const rateSource = matched
       ? `HS 维护表（${matched.hsCode}）`
       : '全局默认（请按实际商品税率核对）'
-    const rateToCny =
-      d.currency === 'CNY'
-        ? 1
-        : (exchangeRates.find((r) => r.currency === d.currency)?.rateToCny ?? null)
+    // 汇率按出口日期取快照（第 5 批），不再冻结生成当下的最新汇率
+    const exportDate = d.document_date ?? d.ship_date
+    const rateSnapshot = exportDate
+      ? await getExchangeRateAsOf(d.currency, exportDate)
+      : null
+    const rateToCny = rateSnapshot?.rateToCny ?? null
     const amountCents = d.total_amount_cents === null ? null : Number(d.total_amount_cents)
     const cnyCents = exportCnyCents(amountCents, rateToCny)
 
@@ -536,13 +534,16 @@ export async function createRebateFromDeclaration(
       `INSERT INTO erp.tax_rebate_records
          (customs_declaration_id, shipment_id, order_id, export_date, contract_no,
           hs_code, export_amount_cents, currency, rate_to_cny, export_cny_cents,
-          rebate_rate, rebate_rate_source, status, created_by, updated_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'pending',$13,$13)
+          rebate_rate, rebate_rate_source, status, created_by, updated_by,
+          exchange_rate_date, exchange_rate_source)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'pending',$13,$13,$14,$15)
        RETURNING id`,
       [
-        d.id, d.shipment_id, d.order_id, d.document_date ?? d.ship_date, d.contract_no,
+        d.id, d.shipment_id, d.order_id, exportDate, d.contract_no,
         hsCode, amountCents, d.currency, rateToCny, cnyCents,
         rebateRate, rateSource, userId,
+        rateSnapshot?.exchangeRateDate ?? null,
+        rateSnapshot?.exchangeRateSource ?? null,
       ],
     )
     const id = ins.rows[0].id
@@ -566,6 +567,8 @@ export async function createRebateFromDeclaration(
         exportAmountCents: amountCents,
         currency: d.currency,
         rateToCny,
+        exchangeRateDate: rateSnapshot?.exchangeRateDate ?? null,
+        exchangeRateSource: rateSnapshot?.exchangeRateSource ?? null,
         exportCnyCents: cnyCents,
         rebateRate,
         rebateRateSource: rateSource,
@@ -591,6 +594,7 @@ export async function updateRebateRecord(
       contract_no: string | null; hs_code: string | null
       export_amount_cents: string | null; currency: string
       rate_to_cny: string | null; export_cny_cents: string | null
+      exchange_rate_date: string | null; exchange_rate_source: string | null
       deductible_tax_cents: string | null; estimated_rebate_cents: string | null
       declared_on: string | null; reviewed_on: string | null; received_on: string | null
       received_amount_cents: string | null; agent_fee_cents: string; note: string | null
@@ -598,6 +602,7 @@ export async function updateRebateRecord(
       `SELECT status, deleted_at::text AS deleted_at, rebate_rate::text, rebate_rate_source,
               order_id, customs_no, export_date::text AS export_date, contract_no, hs_code,
               export_amount_cents::text, currency, rate_to_cny::text,
+              exchange_rate_date::text AS exchange_rate_date, exchange_rate_source,
               export_cny_cents::text, deductible_tax_cents::text,
               estimated_rebate_cents::text, declared_on::text AS declared_on,
               reviewed_on::text AS reviewed_on, received_on::text AS received_on,
@@ -688,6 +693,27 @@ export async function updateRebateRecord(
     if (errors.length > 0) throw new TaxRebateValidationError(errors)
 
     const rateToCny = input.currency === 'CNY' ? 1 : input.rateToCny
+    // 汇率快照（第 5 批）：汇率/币种/出口日期未变保留旧日期来源；
+    // 改动则标手动填写（CNY 固定 1），不冒充维护汇率
+    const prevRateToCny = prev.rate_to_cny === null ? null : Number(prev.rate_to_cny)
+    const rateUnchanged =
+      prev.currency === input.currency &&
+      prev.export_date === input.exportDate &&
+      prevRateToCny !== null &&
+      rateToCny !== null &&
+      Math.abs(prevRateToCny - rateToCny) < 1e-9
+    const exchangeRateDate = rateUnchanged
+      ? prev.exchange_rate_date
+      : rateToCny === null
+        ? null
+        : input.exportDate
+    const exchangeRateSource = rateUnchanged
+      ? prev.exchange_rate_source
+      : rateToCny === null
+        ? null
+        : input.currency === 'CNY'
+          ? 'cny'
+          : 'manual'
     const cnyCents = exportCnyCents(input.exportAmountCents, rateToCny)
     const deductible = input.invoiceLinks.reduce((s, l) => s + l.allocatedTaxCents, 0)
     const estimated = estimateRebateCents({
@@ -707,7 +733,8 @@ export async function updateRebateRecord(
          rebate_rate=$10, rebate_rate_source=$21, deductible_tax_cents=$11,
          estimated_rebate_cents=$12,
          status=$13, declared_on=$14, reviewed_on=$15, received_on=$16,
-         received_amount_cents=$17, agent_fee_cents=$18, note=$19, updated_by=$20
+         received_amount_cents=$17, agent_fee_cents=$18, note=$19, updated_by=$20,
+         exchange_rate_date=$22, exchange_rate_source=$23
        WHERE id=$1`,
       [
         id, input.customsNo, input.exportDate, input.contractNo,
@@ -716,6 +743,7 @@ export async function updateRebateRecord(
         input.rebateRate, deductible, estimated, input.status,
         input.declaredOn, input.reviewedOn, input.receivedOn,
         input.receivedAmountCents, input.agentFeeCents, input.note, userId, rateSource,
+        exchangeRateDate, exchangeRateSource,
       ],
     )
     const beforeLinks = await client.query<{
@@ -761,6 +789,8 @@ export async function updateRebateRecord(
         exportAmountCents: num(prev.export_amount_cents),
         currency: prev.currency,
         rateToCny: num(prev.rate_to_cny),
+        exchangeRateDate: prev.exchange_rate_date,
+        exchangeRateSource: prev.exchange_rate_source,
         exportCnyCents: num(prev.export_cny_cents),
         rebateRate: num(prev.rebate_rate),
         deductibleTaxCents: num(prev.deductible_tax_cents),
@@ -785,6 +815,8 @@ export async function updateRebateRecord(
         exportAmountCents: input.exportAmountCents,
         currency: input.currency,
         rateToCny,
+        exchangeRateDate,
+        exchangeRateSource,
         exportCnyCents: cnyCents,
         rebateRate: input.rebateRate,
         deductibleTaxCents: deductible,

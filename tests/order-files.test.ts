@@ -175,7 +175,9 @@ describe('迁移与权限静态核查', () => {
     expect(server).toContain('randomUUID()')
     const orders = readFileSync(join(root, 'src/server/orders.ts'), 'utf8')
     expect(orders).toContain('carryFileIds')
-    expect(orders).toContain('attachCarryReferencesInTx(client')
+    // 建单核心抽到 order-create-core.ts（第 5 批与报价转单共用）
+    const core = readFileSync(join(root, 'src/server/order-create-core.ts'), 'utf8')
+    expect(core).toContain('attachCarryReferencesInTx(client')
   })
 
   it('搜索转义 ILIKE 通配符', () => {

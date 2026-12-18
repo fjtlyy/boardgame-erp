@@ -306,7 +306,11 @@ describe('子合同修改并发与订单状态', () => {
       }
       if (sql.includes('FROM erp.orders')) return { rows: [{ status: 'confirmed' }] }
       if (sql.includes('FROM erp.sub_contracts WHERE id = $1 FOR UPDATE')) {
-        return { rows: [{ order_id: ORDER_ID, status: 'draft' }] }
+        return { rows: [{ order_id: ORDER_ID, status: 'draft', supplier_id: SUPPLIER_ID, currency: 'USD', amount: null }] }
+      }
+      // 第 5 批：已有核销复核查询，mock 无核销
+      if (sql.includes('FROM erp.payment_allocations')) {
+        return { rows: [{ cents: '0' }] }
       }
       return { rows: [] }
     })

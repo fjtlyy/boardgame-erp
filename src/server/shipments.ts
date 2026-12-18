@@ -116,7 +116,9 @@ export async function createShipment(input: NewShipmentInput): Promise<CreateShi
            CASE
              WHEN (
                SELECT COALESCE(SUM(si.quantity), 0)
-               FROM erp.shipment_items si WHERE si.order_id = $1
+               FROM erp.shipment_items si
+               JOIN erp.shipments sh ON sh.id = si.shipment_id
+               WHERE si.order_id = $1 AND sh.status <> 'cancelled'
              ) >= total_quantity
                THEN 'fully_shipped_awaiting_payment'::erp.order_status
              ELSE 'partially_shipped'::erp.order_status
@@ -268,9 +270,11 @@ async function recalcOrderShipmentStatus(
     code: string; title: string; customer_id: string
   }>(
     `SELECT o.code, o.title, o.customer_id, o.status::text AS status,
-            COALESCE((SELECT SUM(si.quantity) FROM erp.shipment_items si WHERE si.order_id = o.id), 0)::int AS shipped,
+            COALESCE((SELECT SUM(si.quantity) FROM erp.shipment_items si
+                      JOIN erp.shipments sh ON sh.id = si.shipment_id
+                      WHERE si.order_id = o.id AND sh.status <> 'cancelled'), 0)::int AS shipped,
             o.total_quantity AS total,
-            (SELECT COUNT(*) FROM erp.shipments s WHERE s.order_id = o.id)::int AS batches
+            (SELECT COUNT(*) FROM erp.shipments s WHERE s.order_id = o.id AND s.status <> 'cancelled')::int AS batches
      FROM erp.orders o WHERE o.id = $1`,
     [orderId],
   )

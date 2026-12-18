@@ -221,6 +221,29 @@ export async function updateSubContractDraft(input: UpdateSubContractInput): Pro
         throw new Error('订单与子合同不匹配')
       }
 
+      // 已有付款核销时：改供应商/币种或金额调到低于已核销会造成超核销（第 5 批）
+      const allocPaid = await client.query<{ cents: string }>(
+        `SELECT COALESCE(SUM(al.amount_cents), 0)::text AS cents
+         FROM erp.payment_allocations al
+         JOIN erp.payments p ON p.id = al.payment_id
+         WHERE al.sub_contract_id = $1 AND p.deleted_at IS NULL`,
+        [data.subContractId],
+      )
+      const paidCents = Number(allocPaid.rows[0].cents)
+      if (paidCents > 0) {
+        if (data.supplierId !== cur.rows[0].supplier_id) {
+          throw new Error('该子合同已有付款核销，不能更换供应商；请先调整核销')
+        }
+        if ((data.currency ?? 'USD') !== cur.rows[0].currency) {
+          throw new Error('该子合同已有付款核销，不能变更币种；请先调整核销')
+        }
+        if (data.amount == null || Math.round(data.amount * 100) < paidCents) {
+          throw new Error(
+            `子合同金额不能低于已核销付款 ${(paidCents / 100).toFixed(2)}，请先调整核销`,
+          )
+        }
+      }
+
       const beforeItems = await client.query<{
         component_id: string; allocated_quantity: number
         unit_price_inc_tax: string | null; notes: string | null

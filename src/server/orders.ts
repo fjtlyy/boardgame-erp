@@ -1,20 +1,9 @@
 'use server'
 
-import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 
-import { collectExtensionDictionaryTouches } from '@/config/accessory-extensions-schema'
-import {
-  getAccessoryDef,
-  getAccessorySchema,
-  validateBom,
-  type ComponentItem,
-  type ComponentsBom,
-} from '@/config/accessoryConfig'
-import type { DatalistField } from '@/config/accessory-types'
-import { generateAccessorySku } from '@/lib/accessory-sku'
+import type { ComponentsBom } from '@/config/accessoryConfig'
 import { accessoryLastValuesKey } from '@/lib/accessory-last-values-key'
-import { resolveComponentKind } from '@/lib/component-kind'
 import { optionalDateString } from '@/lib/date-input'
 import {
   ORDER_AWAITING_SHIPMENT_STATUSES,
@@ -25,14 +14,9 @@ import { query, withTransaction } from '@/lib/db'
 import {
   currencyCodeSchema,
   orderAmountBelowAllocatedError,
-  validateProductGroupConsistency,
 } from '@/lib/db-audit-batch1'
 import { redactActionError } from '@/lib/server-errors'
-import {
-  componentLabelFromValues,
-  sortBomItemsWithinProducts,
-  sortComponentsByAccessoryOrder,
-} from '@/lib/sort-components'
+import { sortBomItemsWithinProducts } from '@/lib/sort-components'
 
 import {
   type OrderStatus,
@@ -40,15 +24,19 @@ import {
   ORDER_STATUS_LABELS,
 } from '@/lib/order-status-workflow'
 
-import {
-  touchProductIdentityInTx,
-  type ProductTemplateComponent,
-} from './products'
+import { touchProductIdentityInTx } from './products'
 import { touchAccessoryLastValuesInTx } from './accessory-last-values'
 import { requireUser } from './auth'
 import { recordEntityAudit } from './entity-audit'
-import { attachCarryReferencesInTx, OrderFileError } from './order-files'
+import { OrderFileError } from './order-files'
 import { getDeliveryReminderSettings } from './dashboard'
+import {
+  assertPlannedSuppliersExist,
+  bomPiecesForComponentItem,
+  insertOrderInTx,
+  orderAuditFields,
+  prepareOrderItemsFromInput,
+} from './order-create-core'
 
 export type { OrderStatus } from '@/lib/order-status-workflow'
 
@@ -171,242 +159,7 @@ const UpdateOrderSchema = NewOrderSchema.extend({
 
 export type UpdateOrderInput = z.input<typeof UpdateOrderSchema>
 
-type PreparedOrderItems =
-  | {
-      ok: true
-      itemsWithIds: ComponentItem[]
-      dictEntries: Array<{ groupKey: string; value: string }>
-      groupBuckets: Map<string, { name: string; sets: number | null; components: ProductTemplateComponent[] }>
-    }
-  | { ok: false; errors: Array<{ path: string[]; message: string }> }
-
-function prepareOrderItemsFromInput(
-  components: z.infer<typeof NewOrderSchema>['components'],
-): PreparedOrderItems {
-  const itemsWithIds: ComponentItem[] = []
-  const errors: Array<{ path: string[]; message: string }> = []
-  const dictEntries: Array<{ groupKey: string; value: string }> = []
-  const groupBuckets = new Map<
-    string,
-    { name: string; sets: number | null; components: ProductTemplateComponent[] }
-  >()
-
-  // 配件 id 重复会让发货/分配触发器与分配视图匹配到任意一行、数量口径错乱，
-  // 与拆单/发货入口一致：直接拒绝（不静默去重，避免掩盖客户端数据错误）。
-  const groupErrors = validateProductGroupConsistency(components)
-  if (groupErrors.length > 0) {
-    return {
-      ok: false,
-      errors: groupErrors.map((message) => ({ path: ['components'], message })),
-    }
-  }
-
-  const seenComponentIds = new Set<string>()
-  for (let i = 0; i < components.length; i++) {
-    const cid = components[i].id
-    if (!cid) continue
-    if (seenComponentIds.has(cid)) {
-      errors.push({
-        path: ['components', String(i), 'id'],
-        message: `配件 id 重复: ${cid}`,
-      })
-    }
-    seenComponentIds.add(cid)
-  }
-  if (errors.length > 0) return { ok: false, errors }
-
-  for (let i = 0; i < components.length; i++) {
-    const raw = components[i]
-    const def = getAccessoryDef(raw.type)
-    if (!def) {
-      errors.push({ path: ['components', String(i), 'type'], message: `未知配件: ${raw.type}` })
-      continue
-    }
-    const schema = getAccessorySchema(raw.type)
-    const r = schema.safeParse(raw.values)
-    if (!r.success) {
-      for (const issue of r.error.issues) {
-        errors.push({
-          path: ['components', String(i), 'values', ...issue.path.map(String)],
-          message: issue.message,
-        })
-      }
-      continue
-    }
-    let values = { ...(r.data as Record<string, unknown>) }
-    const skuMissing =
-      values.sku === undefined ||
-      values.sku === null ||
-      (typeof values.sku === 'string' && values.sku.trim() === '')
-    if (skuMissing) {
-      values = { ...values, sku: generateAccessorySku() }
-    }
-    const quantity = typeof values.quantity === 'number' ? values.quantity : undefined
-    const alias = (raw.alias?.trim() || (values.alias as string | undefined)) ?? null
-    const productGroup = raw.productGroup?.trim() || undefined
-    const productName = raw.productName?.trim() || null
-    const productSets = typeof raw.productSets === 'number' ? raw.productSets : undefined
-    const id = raw.id ?? randomUUID()
-
-    // kind_code 服务端重算盖章：客户端传的码只作参考，受控清单外按 kindLabel 映射，
-    // 未知保留 custom（不猜），kindLabel 原写法保留作显示名。
-    const kindCode = resolveComponentKind({
-      type: raw.type,
-      kindCode: raw.kindCode ?? null,
-      alias,
-      values,
-    }).kindCode
-    itemsWithIds.push({
-      id,
-      type: raw.type,
-      kindCode,
-      alias: alias ?? undefined,
-      values,
-      quantity,
-      productGroup,
-      productName,
-      productSets,
-      supplierId: raw.supplierId ?? null,
-    })
-
-    for (const section of def.sections) {
-      for (const f of section.fields) {
-        if (f.kind === 'datalist') {
-          const dl = f as DatalistField
-          const v = values[dl.id]
-          if (typeof v === 'string' && v.trim()) {
-            dictEntries.push({ groupKey: dl.dictKey, value: v })
-          }
-        }
-      }
-    }
-
-    for (const e of collectExtensionDictionaryTouches(values.extensions)) {
-      dictEntries.push(e)
-    }
-
-    if (productName) {
-      dictEntries.push({ groupKey: 'product_name', value: productName })
-      if (productGroup) {
-        const bucket = groupBuckets.get(productGroup) ?? {
-          name: productName,
-          sets: productSets ?? null,
-          components: [],
-        }
-        bucket.components.push({ accessoryCode: raw.type, kindCode, alias, values })
-        groupBuckets.set(productGroup, bucket)
-      }
-    }
-  }
-
-  if (errors.length > 0) return { ok: false, errors }
-
-  const sortedItems = sortBomItemsWithinProducts(itemsWithIds)
-  for (const bucket of groupBuckets.values()) {
-    bucket.components = sortComponentsByAccessoryOrder(bucket.components, (c) => ({
-      type: c.accessoryCode,
-      label: componentLabelFromValues(
-        typeof c.values?.alias === 'string' ? c.values.alias : null,
-        c.values,
-      ),
-    }))
-  }
-
-  const bomCheck = validateBom({ items: sortedItems })
-  if (!bomCheck.ok) {
-    return {
-      ok: false,
-      errors: bomCheck.errors.map((e) => ({
-        path: ['components', String(e.itemIndex), ...e.path],
-        message: e.message,
-      })),
-    }
-  }
-
-  return { ok: true, itemsWithIds: sortedItems, dictEntries, groupBuckets }
-}
-
-function bomPiecesForComponentItem(it: ComponentItem): number {
-  const sets = it.productSets ?? 1
-  const per =
-    typeof it.quantity === 'number'
-      ? it.quantity
-      : typeof it.values?.quantity === 'number'
-        ? (it.values.quantity as number)
-        : 0
-  return per * sets
-}
-
-
-type TxClient = Parameters<Parameters<typeof withTransaction>[0]>[0]
-
-/** BOM 摘要：components 大 JSON 入审计会被截断，套数/商品名靠此摘要保证可见 */
-function componentsSummary(items: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
-  const byProduct = new Map<string, { productName: string | null; productSets: number | null; componentCount: number; types: string[] }>()
-  for (const it of items) {
-    const name = typeof it.productName === 'string' ? it.productName : null
-    const key = `${name ?? ''}::${typeof it.productGroup === 'string' ? it.productGroup : ''}`
-    const entry = byProduct.get(key) ?? {
-      productName: name,
-      productSets: typeof it.productSets === 'number' ? it.productSets : null,
-      componentCount: 0,
-      types: [],
-    }
-    entry.componentCount += 1
-    if (typeof it.type === 'string') entry.types.push(it.type)
-    byProduct.set(key, entry)
-  }
-  return [...byProduct.values()]
-}
-
-function orderAuditFields(row: {
-  code?: string | null
-  title?: string | null
-  customerId?: string | null
-  poNumber?: string | null
-  currency?: string | null
-  totalAmount?: number | string | null
-  expectedShipDate?: string | null
-  notes?: string | null
-  status?: string | null
-  components?: unknown
-}): Record<string, unknown> {
-  const items =
-    row.components && typeof row.components === 'object' && Array.isArray((row.components as { items?: unknown }).items)
-      ? ((row.components as { items: Array<Record<string, unknown>> }).items)
-      : []
-  return {
-    code: row.code ?? null,
-    title: row.title ?? null,
-    customerId: row.customerId ?? null,
-    poNumber: row.poNumber ?? null,
-    currency: row.currency ?? null,
-    totalAmount: row.totalAmount === null || row.totalAmount === undefined ? null : Number(row.totalAmount),
-    expectedShipDate: row.expectedShipDate ?? null,
-    notes: row.notes ?? null,
-    status: row.status ?? null,
-    components: row.components ?? null,
-    componentsSummary: componentsSummary(items),
-  }
-}
-
-/** 计划供应商 supplierId 必须指向真实供应商，防悬空引用静默入库。 */
-async function assertPlannedSuppliersExist(
-  client: TxClient,
-  items: ComponentItem[],
-): Promise<void> {
-  const ids = [...new Set(items.map((it) => it.supplierId).filter(Boolean))] as string[]
-  if (ids.length === 0) return
-  const r = await client.query<{ id: string }>(
-    `SELECT id FROM erp.suppliers WHERE id = ANY($1::uuid[])`,
-    [ids],
-  )
-  if (r.rows.length !== ids.length) {
-    throw new Error('计划供应商不存在，请重新选择供应商后再保存')
-  }
-}
-
-// ─── Create order（事务） ───────────────────────────────────────────────────
+// ─── Create order（事务，核心在 order-create-core.ts 与报价转单共用）──────
 export type CreateOrderResult =
   | { ok: true; orderId: string; orderCode: string }
   | { ok: false; errors: Array<{ path: string[]; message: string }> }
@@ -423,106 +176,10 @@ export async function createOrder(input: NewOrderInput): Promise<CreateOrderResu
       })),
     }
   }
-  const data = parsed.data
-
-  const prep = prepareOrderItemsFromInput(data.components)
-  if (!prep.ok) return { ok: false, errors: prep.errors }
-  const { itemsWithIds, dictEntries, groupBuckets } = prep
-
-  // ── 2) 单事务写入 ──
   try {
-    const result = await withTransaction(async (client) => {
-      await assertPlannedSuppliersExist(client, itemsWithIds)
-      const ins = await client.query<{ id: string; code: string }>(
-        `INSERT INTO erp.orders (customer_id, title, po_number, currency, total_amount, expected_ship_date, notes, components, created_by)
-         VALUES ($1, $2, $3, COALESCE($4, 'USD'), $5, $6, $7, $8::jsonb, $9)
-         RETURNING id, code`,
-        [
-          data.customerId,
-          data.title,
-          data.poNumber ?? null,
-          data.currency ?? null,
-          data.totalAmount ?? null,
-          data.expectedShipDate ?? null,
-          data.notes ?? null,
-          JSON.stringify({ items: itemsWithIds }),
-          user.id,
-        ],
-      )
-
-      // 字典 upsert（同事务）
-      const seen = new Set<string>()
-      for (const e of dictEntries) {
-        const k = `${e.groupKey}::${e.value.trim()}`
-        if (seen.has(k)) continue
-        seen.add(k)
-        await client.query(`SELECT erp.dictionary_touch($1, $2, NULL)`, [
-          e.groupKey,
-          e.value.trim(),
-        ])
-      }
-
-      // 商品身份 upsert（同事务，按客户维度存，避免串客户）。
-      // DB 审计第 4 批起 product_templates 退役停写：erp.products 是唯一
-      // 商品身份与部件集来源，消除三写漂移与通用模板串客户。
-      for (const bucket of groupBuckets.values()) {
-        await touchProductIdentityInTx(
-          client,
-          data.customerId,
-          bucket.name,
-          bucket.components,
-          ins.rows[0].id,
-          user.id,
-        )
-      }
-
-      // 记录每个配件的最近一次填写值（用于下次选类型/种类自动带出，按客户维度）
-      // 最近值键按 kind_code：card/box 原键，custom 已知种类 kind:<code>，未知 custom:<kindLabel>
-      for (const it of itemsWithIds) {
-        await touchAccessoryLastValuesInTx(
-          client,
-          accessoryLastValuesKey(it.type, it.values, it.kindCode),
-          it.values,
-          data.customerId,
-        )
-      }
-
-      // 返单文件引用与建单同事务：带入失败整单回滚，不留半成品
-      if (data.carryFileIds && data.carryFileIds.length > 0) {
-        await attachCarryReferencesInTx(client, {
-          newOrderId: ins.rows[0].id,
-          sourceOrderId: data.carryFromOrderId ?? null,
-          fileIds: data.carryFileIds,
-          actorId: user.id,
-        })
-      }
-
-      await recordEntityAudit(client, {
-        entityType: 'order',
-        entityId: ins.rows[0].id,
-        entityLabel: `${ins.rows[0].code} ${data.title}`,
-        action: 'create',
-        actorId: user.id,
-        orderId: ins.rows[0].id,
-        customerId: data.customerId,
-        before: null,
-        after: orderAuditFields({
-          code: ins.rows[0].code,
-          title: data.title,
-          customerId: data.customerId,
-          poNumber: data.poNumber ?? null,
-          currency: data.currency ?? 'USD',
-          totalAmount: data.totalAmount ?? null,
-          expectedShipDate: data.expectedShipDate ?? null,
-          notes: data.notes ?? null,
-          status: 'draft',
-          components: { items: itemsWithIds },
-        }),
-      })
-
-      return ins.rows[0]
-    })
-    return { ok: true, orderId: result.id, orderCode: result.code }
+    return await withTransaction((client) =>
+      insertOrderInTx(client, user.id, parsed.data),
+    )
   } catch (e) {
     if (e instanceof OrderFileError) {
       return { ok: false, errors: [{ path: ['carryFileIds'], message: e.message }] }
@@ -593,8 +250,11 @@ export async function updateOrder(input: UpdateOrderInput): Promise<UpdateOrderR
       if (amountError) throw new Error(amountError)
 
       const allocRows = await client.query<{ component_id: string; qty: string }>(
-        `SELECT component_id, SUM(allocated_quantity)::text AS qty
-         FROM erp.sub_contract_items WHERE order_id = $1 GROUP BY component_id`,
+        `SELECT sci.component_id, SUM(sci.allocated_quantity)::text AS qty
+         FROM erp.sub_contract_items sci
+         JOIN erp.sub_contracts sc ON sc.id = sci.sub_contract_id
+         WHERE sci.order_id = $1 AND sc.status <> 'cancelled'
+         GROUP BY sci.component_id`,
         [data.orderId],
       )
       for (const row of allocRows.rows) {

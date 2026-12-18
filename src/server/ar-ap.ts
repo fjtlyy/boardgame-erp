@@ -19,7 +19,8 @@ import {
 } from '@/lib/ar-ap'
 import { arApTruncationWarnings, currencyCodeSchema } from '@/lib/db-audit-batch1'
 import { query, withTransaction } from '@/lib/db'
-import { listExchangeRates } from '@/server/quote-profit'
+import { manualExchangeRateSnapshot } from '@/lib/exchange-rate-snapshot'
+import { getExchangeRateAsOf, listExchangeRates } from '@/server/quote-profit'
 import { recordEntityAudit } from './entity-audit'
 
 /**
@@ -519,6 +520,7 @@ function paymentAuditFields(input: {
   direction: string; customerId?: string | null; supplierId?: string | null
   amountCents: number; currency: string; rateToCny?: number | string | null
   amountCnyCents?: number | string | null; paidOn: string; method: string
+  exchangeRateDate?: string | null; exchangeRateSource?: string | null
   referenceNo?: string | null; note?: string | null
   allocations: Array<{ targetKind: string; targetId: string; amountCents: number }>
 }): Record<string, unknown> {
@@ -534,6 +536,8 @@ function paymentAuditFields(input: {
         ? null
         : Number(input.amountCnyCents),
     paidOn: input.paidOn,
+    exchangeRateDate: input.exchangeRateDate ?? null,
+    exchangeRateSource: input.exchangeRateSource ?? null,
     method: input.method,
     referenceNo: input.referenceNo ?? null,
     note: input.note ?? null,
@@ -643,19 +647,51 @@ async function loadTargets(
   return targets
 }
 
-async function resolveRate(input: PaymentInput): Promise<{
+type PrevRateSnapshot = {
+  rateToCny: number | null
+  exchangeRateDate: string | null
+  exchangeRateSource: string | null
+  currency: string
+  paidOn: string
+}
+
+/**
+ * 汇率快照解析（第 5 批）：按收付日期取汇率，不再冻结最新汇率。
+ * 编辑时汇率/币种/日期未变则保留旧快照日期与来源，不改写历史口径。
+ */
+async function resolveRate(
+  input: PaymentInput,
+  prev?: PrevRateSnapshot | null,
+): Promise<{
   rateToCny: number | null
   amountCnyCents: number | null
+  exchangeRateDate: string | null
+  exchangeRateSource: string | null
 }> {
-  if (input.currency === 'CNY') return { rateToCny: 1, amountCnyCents: input.amountCents }
-  let rate = input.rateToCny ?? null
-  if (!rate) {
-    const rates = await listExchangeRates()
-    rate = rates.find((r) => r.currency === input.currency)?.rateToCny ?? null
+  const unchanged =
+    prev != null &&
+    prev.currency === input.currency &&
+    prev.paidOn === input.paidOn &&
+    prev.rateToCny !== null &&
+    input.rateToCny != null &&
+    Math.abs(prev.rateToCny - input.rateToCny) < 1e-9
+  if (unchanged) {
+    return {
+      rateToCny: prev.rateToCny,
+      amountCnyCents: Math.round(input.amountCents * (prev.rateToCny as number)),
+      exchangeRateDate: prev.exchangeRateDate,
+      exchangeRateSource: prev.exchangeRateSource,
+    }
   }
+  const snapshot =
+    input.currency !== 'CNY' && input.rateToCny
+      ? manualExchangeRateSnapshot(input.rateToCny, input.paidOn)
+      : await getExchangeRateAsOf(input.currency, input.paidOn)
   return {
-    rateToCny: rate,
-    amountCnyCents: rate ? Math.round(input.amountCents * rate) : null,
+    rateToCny: snapshot?.rateToCny ?? null,
+    amountCnyCents: snapshot ? Math.round(input.amountCents * snapshot.rateToCny) : null,
+    exchangeRateDate: snapshot?.exchangeRateDate ?? null,
+    exchangeRateSource: snapshot?.exchangeRateSource ?? null,
   }
 }
 
@@ -678,13 +714,14 @@ export async function savePayment(
   existingId?: string,
 ): Promise<{ id: string }> {
   validatePartyAndDate(input)
-  const { rateToCny, amountCnyCents } = await resolveRate(input)
   return withTransaction(async (client) => {
     let beforePayment: Record<string, unknown> | null = null
+    let prevRate: PrevRateSnapshot | null = null
     if (existingId) {
       const cur = await client.query(
         `SELECT id, direction, customer_id, supplier_id, amount_cents::text AS amount_cents,
                 currency, rate_to_cny::text AS rate_to_cny,
+                exchange_rate_date::text AS exchange_rate_date, exchange_rate_source,
                 amount_cny_cents::text AS amount_cny_cents, paid_on::text AS paid_on,
                 method, reference_no, note, deleted_at
          FROM erp.payments WHERE id = $1 FOR UPDATE`,
@@ -703,6 +740,13 @@ export async function savePayment(
         [existingId],
       )
       const row = cur.rows[0]
+      prevRate = {
+        rateToCny: row.rate_to_cny === null ? null : Number(row.rate_to_cny),
+        exchangeRateDate: row.exchange_rate_date ?? null,
+        exchangeRateSource: row.exchange_rate_source ?? null,
+        currency: row.currency,
+        paidOn: row.paid_on,
+      }
       beforePayment = paymentAuditFields({
         direction: row.direction,
         customerId: row.customer_id,
@@ -710,6 +754,8 @@ export async function savePayment(
         amountCents: Number(row.amount_cents),
         currency: row.currency,
         rateToCny: row.rate_to_cny,
+        exchangeRateDate: row.exchange_rate_date ?? null,
+        exchangeRateSource: row.exchange_rate_source ?? null,
         amountCnyCents: row.amount_cny_cents,
         paidOn: row.paid_on,
         method: row.method,
@@ -722,6 +768,8 @@ export async function savePayment(
         })),
       })
     }
+    const { rateToCny, amountCnyCents, exchangeRateDate, exchangeRateSource } =
+      await resolveRate(input, prevRate)
     const targets = await loadTargets(client, input, existingId ?? null)
     const errors = validateAllocations({
       paymentAmountCents: input.amountCents,
@@ -736,12 +784,14 @@ export async function savePayment(
       await client.query(
         `UPDATE erp.payments SET direction=$2, customer_id=$3, supplier_id=$4,
            amount_cents=$5, currency=$6, rate_to_cny=$7, amount_cny_cents=$8,
-           paid_on=$9, method=$10, reference_no=$11, note=$12, updated_by=$13
+           paid_on=$9, method=$10, reference_no=$11, note=$12, updated_by=$13,
+           exchange_rate_date=$14, exchange_rate_source=$15
          WHERE id=$1`,
         [
           existingId, input.direction, input.customerId ?? null, input.supplierId ?? null,
           input.amountCents, input.currency, rateToCny, amountCnyCents,
           input.paidOn, input.method, input.referenceNo ?? null, input.note ?? null, userId,
+          exchangeRateDate, exchangeRateSource,
         ],
       )
       await client.query(`DELETE FROM erp.payment_allocations WHERE payment_id = $1`, [existingId])
@@ -750,12 +800,13 @@ export async function savePayment(
         `INSERT INTO erp.payments
            (direction, customer_id, supplier_id, amount_cents, currency,
             rate_to_cny, amount_cny_cents, paid_on, method, reference_no, note,
-            created_by, updated_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12) RETURNING id`,
+            created_by, updated_by, exchange_rate_date, exchange_rate_source)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12,$13,$14) RETURNING id`,
         [
           input.direction, input.customerId ?? null, input.supplierId ?? null,
           input.amountCents, input.currency, rateToCny, amountCnyCents,
           input.paidOn, input.method, input.referenceNo ?? null, input.note ?? null, userId,
+          exchangeRateDate, exchangeRateSource,
         ],
       )
       id = r.rows[0].id as string
@@ -796,7 +847,7 @@ export async function savePayment(
       orderId: singleOrderAllocationId(input.allocations),
       customerId: input.customerId ?? null,
       before: beforePayment,
-      after: paymentAuditFields({ ...input, rateToCny, amountCnyCents }),
+      after: paymentAuditFields({ ...input, rateToCny, amountCnyCents, exchangeRateDate, exchangeRateSource }),
     })
     return { id: id as string }
   })

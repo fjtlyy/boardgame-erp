@@ -8,6 +8,8 @@
  *      ——管理员确认后走 renameCustomerProduct / mergeCustomerProducts
  *   4. 未知部件种类（kind_code=custom 的自由文本清单，人工归类后补映射）
  *   5. 模板归档与商品库不一致（0050 后模板应全部 retired，客户模板应已合并）
+ *   6. 结构一致性（0051）：冗余 FK 归属不一致、NOT VALID 未验证约束、
+ *      核销往来单位不一致、报关附件跨订单、汇率快照缺失
  */
 import { config as loadEnv } from 'dotenv'
 import { Client } from 'pg'
@@ -127,6 +129,72 @@ async function main() {
   } catch {
     console.log('\n模板归档：无法核对（迁移 0050 可能未部署）')
   }
+  // 6. 结构一致性（0051）：只报告不自动修，清理后重跑 0051 补验证约束
+  const structural: Array<[string, string]> = [
+    ['子合同配件归属不一致', `SELECT COUNT(*)::text AS n FROM erp.sub_contract_items sci
+       JOIN erp.sub_contracts sc ON sc.id = sci.sub_contract_id
+       WHERE sc.order_id <> sci.order_id`],
+    ['发货明细归属不一致', `SELECT COUNT(*)::text AS n FROM erp.shipment_items si
+       JOIN erp.shipments sh ON sh.id = si.shipment_id
+       WHERE sh.order_id <> si.order_id`],
+    ['报关单归属不一致', `SELECT COUNT(*)::text AS n FROM erp.customs_declarations d
+       JOIN erp.shipments sh ON sh.id = d.shipment_id
+       WHERE sh.order_id <> d.order_id`],
+    ['进项发票批次归属不一致', `SELECT COUNT(*)::text AS n FROM erp.incoming_invoices i
+       JOIN erp.shipments sh ON sh.id = i.shipment_id
+       WHERE i.order_id IS NOT NULL AND sh.order_id <> i.order_id`],
+    ['退税记录归属不一致', `SELECT COUNT(*)::text AS n FROM erp.tax_rebate_records r
+       JOIN erp.customs_declarations d ON d.id = r.customs_declaration_id
+       JOIN erp.shipments sh ON sh.id = r.shipment_id
+       WHERE d.order_id <> r.order_id OR d.shipment_id <> r.shipment_id
+          OR sh.order_id <> r.order_id`],
+    ['核销往来单位不一致', `SELECT COUNT(*)::text AS n FROM erp.payment_allocations a
+       JOIN erp.payments p ON p.id = a.payment_id
+       LEFT JOIN erp.orders o ON o.id = a.order_id
+       LEFT JOIN erp.sub_contracts sc ON sc.id = a.sub_contract_id
+       LEFT JOIN erp.incoming_invoices i ON i.id = a.incoming_invoice_id
+       WHERE (a.order_id IS NOT NULL AND (p.direction <> 'in' OR o.customer_id IS DISTINCT FROM p.customer_id))
+          OR (a.sub_contract_id IS NOT NULL AND (p.direction <> 'out' OR sc.supplier_id IS DISTINCT FROM p.supplier_id))
+          OR (a.incoming_invoice_id IS NOT NULL AND (p.direction <> 'out'
+              OR (i.supplier_id IS NOT NULL AND i.supplier_id IS DISTINCT FROM p.supplier_id)))`],
+    ['报关附件跨订单', `SELECT COUNT(*)::text AS n FROM erp.customs_declaration_attachments a
+       JOIN erp.customs_declarations d ON d.id = a.declaration_id
+       JOIN erp.order_files f ON f.id = a.order_file_id
+       WHERE d.order_id <> f.order_id`],
+  ]
+  console.log('\n结构一致性（0051，均为 0 才算干净）：')
+  for (const [label, sql] of structural) {
+    try {
+      const r = await query<{ n: string }>(sql)
+      console.log(`  ${label}：${r.rows[0].n}${r.rows[0].n !== '0' ? ' ⚠ 需人工清理后重跑 0051' : ''}`)
+    } catch {
+      console.log(`  ${label}：无法核对（表结构可能未部署）`)
+    }
+  }
+  try {
+    const nv = await query<{ conname: string; tbl: string }>(
+      `SELECT conname, conrelid::regclass::text AS tbl FROM pg_constraint
+        WHERE connamespace = 'erp'::regnamespace AND NOT convalidated
+        ORDER BY tbl, conname`,
+    )
+    console.log(`  未验证约束（NOT VALID）：${nv.rows.length} 个`)
+    for (const r of nv.rows) console.log(`    ${r.tbl} · ${r.conname}（存量有违规行，清理后重跑对应迁移）`)
+    const snap = await query<{ payments: string; rebates: string }>(
+      `SELECT
+         (SELECT COUNT(*) FROM erp.payments
+           WHERE currency <> 'CNY' AND rate_to_cny IS NOT NULL
+             AND exchange_rate_source IS NULL)::text AS payments,
+         (SELECT COUNT(*) FROM erp.tax_rebate_records
+           WHERE currency <> 'CNY' AND rate_to_cny IS NOT NULL
+             AND exchange_rate_source IS NULL)::text AS rebates`,
+    )
+    console.log(
+      `  汇率快照来源未知（历史行）：收付款 ${snap.rows[0].payments} 笔，退税 ${snap.rows[0].rebates} 笔（新写入已带日期/来源）`,
+    )
+  } catch {
+    console.log('  未验证约束/汇率快照：无法核对（迁移 0051 可能未部署）')
+  }
+
 }
 
 main()
