@@ -75,11 +75,13 @@ import { dielineDocToPdf, dielinePdfPreflight } from '@/lib/dieline/pdf-v2'
 import { exportDielineProjectPack } from '@/lib/dieline/project-export'
 import {
   DIELINE_PROJECTS_STORAGE_KEY,
+  changedProjects,
   duplicateDielineProject,
   exportDielineProjectJson,
   importDielineProjectJson,
   MAX_DIELINE_PROJECTS,
   MAX_PROJECT_COMPONENTS,
+  mergeDatabaseProjects,
   moveProjectComponent,
   parseDielineProjects,
   projectComponentSummary,
@@ -89,8 +91,14 @@ import {
 import {
   DEFAULT_TEMPLATE_PARAMS,
   defaultParamsByTemplate,
+  duplicatePreset,
+  exportPresetCollectionJson,
   exportPresetJson,
-  importPresetJson,
+  filterAndSortPresets,
+  importPresetCollectionJson,
+  mergePresetCollections,
+  renamePreset,
+  uniquePresetName,
   LEGACY_TOOL_STATE_STORAGE_KEY,
   MAX_USER_PRESETS,
   parseSavedToolState,
@@ -761,12 +769,20 @@ export function BoxTool() {
   const [componentNotes, setComponentNotes] = useState('')
   const [projectMsg, setProjectMsg] = useState<string | null>(null)
   const [projectExporting, setProjectExporting] = useState(false)
+  const [projectDbStatus, setProjectDbStatus] = useState('正在连接 ERP 数据库…')
+  const [projectDbMigrated, setProjectDbMigrated] = useState(false)
+  const [projectDbAdmin, setProjectDbAdmin] = useState(false)
+  const [projectSyncing, setProjectSyncing] = useState(false)
   const [calibrationProfiles, setCalibrationProfiles] = useState<DielineCalibrationProfile[]>([])
   const [activeCalibrationId, setActiveCalibrationId] = useState(BUILTIN_CALIBRATION_PROFILE.id)
   const [calibrationMsg, setCalibrationMsg] = useState<string | null>(null)
   const [presets, setPresets] = useState<DielineUserPreset[]>([])
   const [presetName, setPresetName] = useState('')
   const [presetMsg, setPresetMsg] = useState<string | null>(null)
+  const [presetSearch, setPresetSearch] = useState('')
+  const [presetSort, setPresetSort] = useState<'updated' | 'name' | 'template'>('updated')
+  const [renamingPresetId, setRenamingPresetId] = useState<string | null>(null)
+  const [renamingPresetName, setRenamingPresetName] = useState('')
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const animationRef = useRef<number | null>(null)
@@ -774,6 +790,8 @@ export function BoxTool() {
   const projectImportRef = useRef<HTMLInputElement>(null)
   const calibrationImportRef = useRef<HTMLInputElement>(null)
   const hydratedRef = useRef(false)
+  const projectsRef = useRef<DielineProject[]>([])
+  const projectSyncQueueRef = useRef<Promise<void>>(Promise.resolve())
 
   useEffect(() => {
     try {
@@ -820,6 +838,55 @@ export function BoxTool() {
       /* 忽略 */
     } finally {
       hydratedRef.current = true
+    }
+  }, [])
+
+  useEffect(() => {
+    projectsRef.current = projects
+  }, [projects])
+
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      try {
+        const response = await fetch('/api/dieline-projects', { cache: 'no-store' })
+        const data = (await response.json()) as {
+          ok?: boolean
+          projects?: DielineProject[]
+          migrated?: boolean
+          isAdmin?: boolean
+          error?: string
+        }
+        if (cancelled) return
+        if (!response.ok || !data.ok) throw new Error(data.error || '数据库项目读取失败')
+        setProjectDbAdmin(Boolean(data.isAdmin))
+        setProjectDbMigrated(Boolean(data.migrated))
+        if (!data.migrated) {
+          setProjectDbStatus('数据库迁移 0041 尚未部署，当前仅浏览器本地保存')
+          return
+        }
+        const merged = mergeDatabaseProjects(projectsRef.current, data.projects ?? [])
+        projectsRef.current = merged
+        setProjects(merged)
+        try {
+          localStorage.setItem(DIELINE_PROJECTS_STORAGE_KEY, JSON.stringify(merged))
+        } catch {
+          /* 忽略 */
+        }
+        const localOnly = merged.filter((project) => !project.dbRevision).length
+        setProjectDbStatus(
+          `已连接 ERP 数据库：${data.projects?.length ?? 0} 个数据库项目${localOnly ? `，${localOnly} 个本地项目待上传` : ''}`,
+        )
+      } catch (error) {
+        if (!cancelled) {
+          setProjectDbStatus(
+            `ERP 数据库暂不可用，继续本地保存：${error instanceof Error ? error.message : '读取失败'}`,
+          )
+        }
+      }
+    })()
+    return () => {
+      cancelled = true
     }
   }, [])
 
@@ -1661,13 +1728,111 @@ export function BoxTool() {
   const activeProject = projects.find((project) => project.id === activeProjectId) ?? null
   const activeProjectSummary = activeProject ? projectComponentSummary(activeProject) : null
 
-  function persistProjects(next: DielineProject[]) {
+  function writeProjectsLocal(next: DielineProject[]) {
+    projectsRef.current = next
     setProjects(next)
     try {
       localStorage.setItem(DIELINE_PROJECTS_STORAGE_KEY, JSON.stringify(next))
     } catch {
       setProjectMsg('项目已保存在当前会话（浏览器本地存储受限）')
     }
+  }
+
+  async function syncProjectToDatabase(project: DielineProject): Promise<boolean> {
+    if (!projectDbMigrated) return false
+    setProjectSyncing(true)
+    try {
+      const response = await fetch('/api/dieline-projects', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project }),
+      })
+      const data = (await response.json()) as {
+        ok?: boolean
+        project?: DielineProject
+        error?: string
+      }
+      if (!response.ok || !data.ok || !data.project) {
+        throw new Error(data.error || '数据库保存失败')
+      }
+      const saved = data.project
+      const next = projectsRef.current.map((item) =>
+        item.id === saved.id
+          ? {
+              ...item,
+              dbRevision: saved.dbRevision,
+              dbUpdatedAt: saved.dbUpdatedAt,
+              updatedByName: saved.updatedByName,
+            }
+          : item,
+      )
+      writeProjectsLocal(next)
+      setProjectDbStatus(`已保存到 ERP 数据库：${saved.name}（版本 ${saved.dbRevision}）`)
+      return true
+    } catch (error) {
+      setProjectDbStatus(
+        `数据库保存失败，已保留本地副本：${error instanceof Error ? error.message : '未知错误'}`,
+      )
+      return false
+    } finally {
+      setProjectSyncing(false)
+    }
+  }
+
+  function queueProjectSync(project: DielineProject) {
+    projectSyncQueueRef.current = projectSyncQueueRef.current.then(async () => {
+      const latest = projectsRef.current.find((item) => item.id === project.id) ?? project
+      await syncProjectToDatabase(latest)
+    })
+  }
+
+  function persistProjects(next: DielineProject[], sync = true) {
+    const changed = sync ? changedProjects(projectsRef.current, next) : []
+    writeProjectsLocal(next)
+    for (const project of changed) queueProjectSync(project)
+  }
+
+  async function refreshProjectsFromDatabase() {
+    setProjectSyncing(true)
+    try {
+      const response = await fetch('/api/dieline-projects', { cache: 'no-store' })
+      const data = (await response.json()) as {
+        ok?: boolean
+        projects?: DielineProject[]
+        migrated?: boolean
+        isAdmin?: boolean
+        error?: string
+      }
+      if (!response.ok || !data.ok) throw new Error(data.error || '数据库项目读取失败')
+      setProjectDbAdmin(Boolean(data.isAdmin))
+      setProjectDbMigrated(Boolean(data.migrated))
+      if (!data.migrated) {
+        setProjectDbStatus('数据库迁移 0041 尚未部署，当前仅浏览器本地保存')
+        return
+      }
+      const merged = mergeDatabaseProjects(projectsRef.current, data.projects ?? [])
+      writeProjectsLocal(merged)
+      setProjectDbStatus(`已从 ERP 数据库刷新：${data.projects?.length ?? 0} 个项目`)
+    } catch (error) {
+      setProjectDbStatus(
+        `数据库刷新失败：${error instanceof Error ? error.message : '读取失败'}`,
+      )
+    } finally {
+      setProjectSyncing(false)
+    }
+  }
+
+  async function uploadLocalProjects() {
+    const localOnly = projectsRef.current.filter((project) => !project.dbRevision)
+    if (!localOnly.length) {
+      setProjectDbStatus('没有待上传的本地项目')
+      return
+    }
+    let uploaded = 0
+    for (const project of localOnly) {
+      if (await syncProjectToDatabase(project)) uploaded += 1
+    }
+    setProjectDbStatus(`本地项目上传完成：成功 ${uploaded}/${localOnly.length} 个`)
   }
 
   function createProject(initialComponents: DielineProjectComponent[] = []): DielineProject | null {
@@ -1717,10 +1882,25 @@ export function BoxTool() {
     setProjectMsg(`已打开项目「${project.name}」，共 ${project.components.length} 个部件`)
   }
 
-  function deleteProject(project: DielineProject) {
+  async function deleteProject(project: DielineProject) {
     if (!window.confirm(`确定删除项目「${project.name}」及其 ${project.components.length} 个部件吗？`)) return
+    if (project.dbRevision) {
+      if (!projectDbAdmin) {
+        setProjectMsg('数据库项目仅管理员可删除；当前账号未删除本地副本')
+        return
+      }
+      const response = await fetch(
+        `/api/dieline-projects?id=${encodeURIComponent(project.id)}`,
+        { method: 'DELETE' },
+      )
+      const data = (await response.json()) as { ok?: boolean; error?: string }
+      if (!response.ok || !data.ok) {
+        setProjectMsg(data.error || '数据库项目删除失败，本地副本已保留')
+        return
+      }
+    }
     const next = projects.filter((item) => item.id !== project.id)
-    persistProjects(next)
+    persistProjects(next, false)
     if (activeProjectId === project.id) {
       setActiveProjectId(next[0]?.id ?? null)
       setProjectName(next[0]?.name ?? '')
@@ -1871,12 +2051,73 @@ export function BoxTool() {
     persistProjects(projects.map((project) => (project.id === updated.id ? updated : project)))
   }
 
+
+  function persistPresets(next: DielineUserPreset[]) {
+    setPresets(next)
+    try {
+      localStorage.setItem(USER_PRESETS_STORAGE_KEY, JSON.stringify(next))
+    } catch {
+      setPresetMsg('预设已保存在当前会话（本地存储受限）')
+    }
+  }
+
+  function duplicateUserPreset(preset: DielineUserPreset) {
+    if (presets.length >= MAX_USER_PRESETS) {
+      setPresetMsg(`预设已达上限 ${MAX_USER_PRESETS} 个，请先删除旧预设`)
+      return
+    }
+    const copy = duplicatePreset(
+      preset,
+      presets,
+      new Date().toISOString().slice(0, 10),
+      `${preset.templateId}-${Date.now()}`,
+    )
+    persistPresets([copy, ...presets])
+    setPresetMsg(`已复制预设「${preset.name}」为「${copy.name}」`)
+  }
+
+  function startRenamePreset(preset: DielineUserPreset) {
+    setRenamingPresetId(preset.id)
+    setRenamingPresetName(preset.name)
+  }
+
+  function confirmRenamePreset(preset: DielineUserPreset) {
+    if (!renamingPresetName.trim()) {
+      setPresetMsg('预设名称不能为空')
+      return
+    }
+    const renamed = renamePreset(
+      preset,
+      renamingPresetName,
+      presets,
+      new Date().toISOString().slice(0, 10),
+    )
+    persistPresets(presets.map((item) => (item.id === preset.id ? renamed : item)))
+    setRenamingPresetId(null)
+    setPresetMsg(`预设已重命名为「${renamed.name}」`)
+  }
+
+  function updatePresetFromCurrent(preset: DielineUserPreset) {
+    if (preset.templateId !== template) {
+      setPresetMsg('只能用当前模板参数更新同模板预设，请先加载该预设')
+      return
+    }
+    if (!window.confirm(`确定用当前参数覆盖预设「${preset.name}」吗？`)) return
+    const updated = {
+      ...preset,
+      params: { ...params },
+      updatedAt: new Date().toISOString().slice(0, 10),
+    }
+    persistPresets(presets.map((item) => (item.id === preset.id ? updated : item)))
+    setPresetMsg(`已用当前参数更新预设「${preset.name}」`)
+  }
+
   function saveUserPreset() {
     if (presets.length >= MAX_USER_PRESETS) {
       setPresetMsg(`预设已达上限 ${MAX_USER_PRESETS} 个，请先删除旧预设`)
       return
     }
-    const name = presetName.trim() || `${currentCatalog.nameZh} 预设`
+    const name = uniquePresetName(presetName.trim() || `${currentCatalog.nameZh} 预设`, presets)
     const nextPreset: DielineUserPreset = {
       schemaVersion: 2,
       id: `${template}-${Date.now()}`,
@@ -2111,7 +2352,7 @@ export function BoxTool() {
             <CardTitle className="flex items-center justify-between text-base">
               <span>项目级保存</span>
               <span className="text-xs font-normal text-muted-foreground">
-                {projects.length} 个项目 · 浏览器本地保存
+                {projects.length} 个项目 · ERP 数据库 + 本地副本
               </span>
             </CardTitle>
           </CardHeader>
@@ -2144,6 +2385,27 @@ export function BoxTool() {
               onChange={(event) => setProjectNotes(event.target.value)}
               placeholder="项目备注（客户/版本/工艺说明）"
             />
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <span>{projectDbStatus}</span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={projectSyncing}
+                onClick={refreshProjectsFromDatabase}
+              >
+                从数据库刷新
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={projectSyncing || !projectDbMigrated}
+                onClick={uploadLocalProjects}
+              >
+                上传本地项目
+              </Button>
+            </div>
             {projects.length > 0 ? (
               <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
                 {projects.map((project) => (
@@ -2154,7 +2416,7 @@ export function BoxTool() {
                     variant={project.id === activeProjectId ? 'default' : 'outline'}
                     onClick={() => loadProject(project)}
                   >
-                    {project.name}（{project.components.length}）
+                    {project.name}（{project.components.length}）{project.dbRevision ? ` · DB v${project.dbRevision}` : ' · 本地'}
                   </Button>
                 ))}
               </div>
@@ -2220,9 +2482,15 @@ export function BoxTool() {
                   setProjectMsg(`项目已达上限 ${MAX_DIELINE_PROJECTS} 个，请先删除旧项目`)
                   return
                 }
-                const imported = projects.some((project) => project.id === result.project.id)
-                  ? { ...result.project, id: `project-${Date.now()}` }
-                  : result.project
+                const importedBase = {
+                  ...result.project,
+                  dbRevision: undefined,
+                  dbUpdatedAt: undefined,
+                  updatedByName: undefined,
+                }
+                const imported = projects.some((project) => project.id === importedBase.id)
+                  ? { ...importedBase, id: `project-${Date.now()}` }
+                  : importedBase
                 persistProjects([imported, ...projects])
                 loadProject(imported)
               }}
@@ -2979,29 +3247,34 @@ export function BoxTool() {
                 className="hidden"
                 onChange={(e) => {
                   const file = e.target.files?.[0]
+                  e.target.value = ''
                   if (!file) return
                   void file.text().then((raw) => {
-                    const res = importPresetJson(raw)
+                    const res = importPresetCollectionJson(raw)
                     if (!res.ok) {
                       setPresetMsg(res.error)
                       return
                     }
-                    const next = [res.preset, ...presets.filter((p) => p.id !== res.preset.id)]
-                    if (next.length > MAX_USER_PRESETS) {
-                      setPresetMsg(`预设已达上限 ${MAX_USER_PRESETS} 个，请先删除旧预设`)
+                    const merged = mergePresetCollections(
+                      presets,
+                      res.presets,
+                      new Date().toISOString().slice(0, 10),
+                      (preset, index) => `${preset.templateId}-import-${Date.now()}-${index}`,
+                    )
+                    if (!merged.imported.length) {
+                      setPresetMsg(`预设已达上限 ${MAX_USER_PRESETS} 个，未导入新预设`)
                       return
                     }
-                    setPresets(next)
-                    try {
-                      localStorage.setItem(USER_PRESETS_STORAGE_KEY, JSON.stringify(next))
-                    } catch { /* 忽略 */ }
-                    applyPreset(res.preset)
+                    persistPresets(merged.presets)
+                    if (merged.imported.length === 1) applyPreset(merged.imported[0])
+                    setPresetMsg(
+                      `已导入 ${merged.imported.length} 个预设${merged.skipped ? `，因上限跳过 ${merged.skipped} 个` : ''}；重名预设已自动改名`,
+                    )
                   })
-                  e.target.value = ''
                 }}
               />
               <Button type="button" size="sm" variant="outline" onClick={() => presetImportRef.current?.click()}>
-                <Upload className="mr-1 size-3.5" /> 导入 JSON
+                <Upload className="mr-1 size-3.5" /> 导入预设/集合
               </Button>
             </CardTitle>
           </CardHeader>
@@ -3016,37 +3289,114 @@ export function BoxTool() {
                 保存预设
               </Button>
             </div>
+            <div className="flex flex-wrap gap-2">
+              <Input
+                value={presetSearch}
+                onChange={(e) => setPresetSearch(e.target.value)}
+                placeholder="搜索预设名称或模板"
+                className="min-w-48 flex-1"
+              />
+              <select
+                value={presetSort}
+                onChange={(e) => setPresetSort(e.target.value as typeof presetSort)}
+                className="h-10 rounded-md border bg-background px-2 text-sm"
+              >
+                <option value="updated">按更新时间</option>
+                <option value="name">按名称</option>
+                <option value="template">按模板</option>
+              </select>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={!presets.length}
+                onClick={() =>
+                  downloadBlob(
+                    new Blob([exportPresetCollectionJson(presets)], {
+                      type: 'application/json',
+                    }),
+                    'haochi-dieline-presets.json',
+                  )
+                }
+              >
+                导出全部预设
+              </Button>
+            </div>
             {presetMsg && <p className="text-xs text-muted-foreground">{presetMsg}</p>}
             {presets.length > 0 && (
-              <div className="max-h-40 space-y-1.5 overflow-y-auto">
-                {presets.map((p) => (
-                  <div key={p.id} className="flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs">
-                    <button type="button" onClick={() => applyPreset(p)} className="min-w-0 flex-1 text-left">
-                      <span className="font-medium">{p.name}</span>
-                      <span className="ml-2 text-muted-foreground">{p.templateId} · {p.updatedAt}</span>
-                    </button>
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      className="size-7"
-                      title="导出 JSON"
-                      onClick={() => downloadBlob(new Blob([exportPresetJson(p)], { type: 'application/json' }), `${p.id}.json`)}
-                    >
-                      <Download className="size-3.5" />
-                    </Button>
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      className="size-7 text-destructive"
-                      title="删除预设"
-                      onClick={() => deletePreset(p.id)}
-                    >
-                      <Trash2 className="size-3.5" />
-                    </Button>
+              <div className="max-h-64 space-y-1.5 overflow-y-auto">
+                {filterAndSortPresets(presets, presetSearch, presetSort).map((p) => (
+                  <div key={p.id} className="flex flex-wrap items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs">
+                    {renamingPresetId === p.id ? (
+                      <>
+                        <Input
+                          value={renamingPresetName}
+                          onChange={(e) => setRenamingPresetName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') confirmRenamePreset(p)
+                            if (e.key === 'Escape') setRenamingPresetId(null)
+                          }}
+                          className="h-8 min-w-48 flex-1"
+                          autoFocus
+                        />
+                        <Button type="button" size="sm" className="h-8" onClick={() => confirmRenamePreset(p)}>
+                          保存名称
+                        </Button>
+                        <Button type="button" size="sm" variant="ghost" className="h-8" onClick={() => setRenamingPresetId(null)}>
+                          取消
+                        </Button>
+                      </>
+                    ) : (
+                      <>
+                        <button type="button" onClick={() => applyPreset(p)} className="min-w-40 flex-1 text-left">
+                          <span className="font-medium">{p.name}</span>
+                          <span className="ml-2 text-muted-foreground">
+                            {DIELINE_CATALOG.find((item) => item.id === p.templateId)?.nameZh ?? p.templateId} · {p.updatedAt}
+                          </span>
+                        </button>
+                        <Button type="button" size="sm" variant="ghost" className="h-7 px-2" onClick={() => startRenamePreset(p)}>
+                          重命名
+                        </Button>
+                        <Button type="button" size="sm" variant="ghost" className="h-7 px-2" onClick={() => duplicateUserPreset(p)}>
+                          复制
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 px-2"
+                          disabled={p.templateId !== template}
+                          title={p.templateId === template ? '用当前参数覆盖此预设' : '先加载此预设后再更新'}
+                          onClick={() => updatePresetFromCurrent(p)}
+                        >
+                          更新
+                        </Button>
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          className="size-7"
+                          title="导出 JSON"
+                          onClick={() => downloadBlob(new Blob([exportPresetJson(p)], { type: 'application/json' }), `${p.name}.json`)}
+                        >
+                          <Download className="size-3.5" />
+                        </Button>
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          className="size-7 text-destructive"
+                          title="删除预设"
+                          onClick={() => deletePreset(p.id)}
+                        >
+                          <Trash2 className="size-3.5" />
+                        </Button>
+                      </>
+                    )}
                   </div>
                 ))}
+                {!filterAndSortPresets(presets, presetSearch, presetSort).length ? (
+                  <p className="py-3 text-center text-xs text-muted-foreground">没有匹配的预设</p>
+                ) : null}
               </div>
             )}
           </CardContent>

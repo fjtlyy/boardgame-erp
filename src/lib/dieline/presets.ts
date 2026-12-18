@@ -312,6 +312,135 @@ export function importPresetJson(
   }
 }
 
+export function uniquePresetName(name: string, presets: DielineUserPreset[]): string {
+  const base = name.trim().slice(0, 80) || '未命名预设'
+  const names = new Set(presets.map((preset) => preset.name))
+  if (!names.has(base)) return base
+  for (let index = 2; index < 1000; index += 1) {
+    const suffix = ` (${index})`
+    const candidate = `${base.slice(0, 80 - suffix.length)}${suffix}`
+    if (!names.has(candidate)) return candidate
+  }
+  return `${base.slice(0, 70)} (${Date.now()})`.slice(0, 80)
+}
+
+export function duplicatePreset(
+  preset: DielineUserPreset,
+  presets: DielineUserPreset[],
+  now: string,
+  id: string,
+): DielineUserPreset {
+  return {
+    ...preset,
+    id,
+    name: uniquePresetName(`${preset.name} 副本`, presets),
+    params: { ...preset.params },
+    updatedAt: now,
+  }
+}
+
+export function renamePreset(
+  preset: DielineUserPreset,
+  name: string,
+  presets: DielineUserPreset[],
+  now: string,
+): DielineUserPreset {
+  const others = presets.filter((item) => item.id !== preset.id)
+  return {
+    ...preset,
+    name: uniquePresetName(name, others),
+    updatedAt: now,
+  }
+}
+
+export function exportPresetCollectionJson(presets: DielineUserPreset[]): string {
+  return JSON.stringify(
+    {
+      schemaVersion: 1,
+      exportedAt: new Date().toISOString(),
+      presets,
+    },
+    null,
+    2,
+  )
+}
+
+export function importPresetCollectionJson(
+  raw: string,
+): { ok: true; presets: DielineUserPreset[] } | { ok: false; error: string } {
+  if (new TextEncoder().encode(raw).length > MAX_PRESET_IMPORT_BYTES * 8) {
+    return { ok: false, error: '预设集合 JSON 文件过大（上限 512KB）' }
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    const candidates = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === 'object' && Array.isArray((parsed as { presets?: unknown }).presets)
+        ? ((parsed as { presets: unknown[] }).presets)
+        : [parsed]
+    const presets: DielineUserPreset[] = []
+    for (const candidate of candidates.slice(0, MAX_USER_PRESETS)) {
+      const check = DielinePresetSchema.safeParse(candidate)
+      if (check.success) presets.push(check.data)
+    }
+    if (!presets.length) {
+      return { ok: false, error: 'JSON 中没有符合 V2 规范的预设' }
+    }
+    return { ok: true, presets }
+  } catch {
+    return { ok: false, error: '无法解析 JSON 文件' }
+  }
+}
+
+export function mergePresetCollections(
+  existing: DielineUserPreset[],
+  incoming: DielineUserPreset[],
+  now: string,
+  makeId: (preset: DielineUserPreset, index: number) => string,
+): { presets: DielineUserPreset[]; imported: DielineUserPreset[]; skipped: number } {
+  const merged = [...existing]
+  const imported: DielineUserPreset[] = []
+  let skipped = 0
+  incoming.forEach((preset, index) => {
+    if (merged.length >= MAX_USER_PRESETS) {
+      skipped += 1
+      return
+    }
+    const copy: DielineUserPreset = {
+      ...preset,
+      id: makeId(preset, index),
+      name: uniquePresetName(preset.name, merged),
+      params: { ...preset.params },
+      updatedAt: now,
+    }
+    merged.unshift(copy)
+    imported.push(copy)
+  })
+  return { presets: merged, imported, skipped }
+}
+
+export function filterAndSortPresets(
+  presets: DielineUserPreset[],
+  query: string,
+  sort: 'updated' | 'name' | 'template',
+): DielineUserPreset[] {
+  const normalized = query.trim().toLowerCase()
+  const filtered = normalized
+    ? presets.filter(
+        (preset) =>
+          preset.name.toLowerCase().includes(normalized) ||
+          preset.templateId.toLowerCase().includes(normalized),
+      )
+    : [...presets]
+  return filtered.sort((a, b) => {
+    if (sort === 'name') return a.name.localeCompare(b.name, 'zh-CN')
+    if (sort === 'template') {
+      return a.templateId.localeCompare(b.templateId) || a.name.localeCompare(b.name, 'zh-CN')
+    }
+    return b.updatedAt.localeCompare(a.updatedAt) || a.name.localeCompare(b.name, 'zh-CN')
+  })
+}
+
 const LEGACY_PARAM_MAP: Record<string, string> = {
   lengthMm: 'lengthMm',
   widthMm: 'widthMm',

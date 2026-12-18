@@ -7,7 +7,7 @@ import {
 import { DIELINE_CATALOG, type V2TemplateId } from './types'
 
 export const DIELINE_PROJECTS_STORAGE_KEY = 'haochi-dieline-projects-v1'
-export const MAX_DIELINE_PROJECTS = 30
+export const MAX_DIELINE_PROJECTS = 100
 export const MAX_PROJECT_COMPONENTS = 100
 export const MAX_PROJECT_IMPORT_BYTES = 256 * 1024
 
@@ -31,6 +31,9 @@ export type DielineProject = {
   components: DielineProjectComponent[]
   createdAt: string
   updatedAt: string
+  dbRevision?: number
+  dbUpdatedAt?: string
+  updatedByName?: string
 }
 
 const TEMPLATE_IDS = DIELINE_CATALOG.map((item) => item.id) as [V2TemplateId, ...V2TemplateId[]]
@@ -59,9 +62,12 @@ export const DielineProjectSchema = z.object({
   components: z.array(ComponentSchema).max(MAX_PROJECT_COMPONENTS),
   createdAt: z.string().max(40).optional().default(''),
   updatedAt: z.string().max(40).optional().default(''),
+  dbRevision: z.number().int().min(1).optional(),
+  dbUpdatedAt: z.string().max(40).optional(),
+  updatedByName: z.string().max(80).optional(),
 })
 
-function sanitizeProject(value: unknown): DielineProject | null {
+export function validateDielineProject(value: unknown): DielineProject | null {
   const parsed = DielineProjectSchema.safeParse(value)
   if (!parsed.success) return null
   const seen = new Set<string>()
@@ -85,7 +91,7 @@ export function parseDielineProjects(raw: string | null): DielineProject[] {
     const seen = new Set<string>()
     const projects: DielineProject[] = []
     for (const item of parsed) {
-      const project = sanitizeProject(item)
+      const project = validateDielineProject(item)
       if (!project || seen.has(project.id)) continue
       seen.add(project.id)
       projects.push(project)
@@ -108,7 +114,7 @@ export function importDielineProjectJson(
     return { ok: false, error: '项目 JSON 文件过大（上限 256KB）' }
   }
   try {
-    const project = sanitizeProject(JSON.parse(raw) as unknown)
+    const project = validateDielineProject(JSON.parse(raw) as unknown)
     if (!project) return { ok: false, error: '项目 JSON 格式不符合规范或包含非法模板/参数' }
     return { ok: true, project }
   } catch {
@@ -138,6 +144,9 @@ export function duplicateDielineProject(
   return {
     ...project,
     id,
+    dbRevision: undefined,
+    dbUpdatedAt: undefined,
+    updatedByName: undefined,
     name: `${project.name} 副本`,
     components: project.components.map((component) => ({
       ...component,
@@ -164,4 +173,35 @@ export function projectComponentSummary(project: DielineProject): {
       project.components.map((component) => component.gameName.trim()).filter(Boolean),
     ).size,
   }
+}
+
+
+export function mergeDatabaseProjects(
+  localProjects: DielineProject[],
+  databaseProjects: DielineProject[],
+): DielineProject[] {
+  const databaseIds = new Set(databaseProjects.map((project) => project.id))
+  return [
+    ...databaseProjects,
+    ...localProjects.filter((project) => !databaseIds.has(project.id)),
+  ].slice(0, MAX_DIELINE_PROJECTS)
+}
+
+export function changedProjects(
+  previous: DielineProject[],
+  next: DielineProject[],
+): DielineProject[] {
+  const previousById = new Map(previous.map((project) => [project.id, project]))
+  return next.filter((project) => {
+    const old = previousById.get(project.id)
+    if (!old) return true
+    const comparable = (item: DielineProject) =>
+      JSON.stringify({
+        ...item,
+        dbRevision: undefined,
+        dbUpdatedAt: undefined,
+        updatedByName: undefined,
+      })
+    return comparable(old) !== comparable(project)
+  })
 }
