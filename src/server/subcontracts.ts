@@ -8,6 +8,7 @@ import { optionalDateString } from '@/lib/date-input'
 import { withTransaction } from '@/lib/db'
 import { redactActionError } from '@/lib/server-errors'
 import { requireUser } from './auth'
+import { recordEntityAudit } from './entity-audit'
 
 const SubContractItemSchema = z.object({
   componentId: z.string().min(1),
@@ -73,8 +74,8 @@ export async function createSubContract(
 
   try {
     const result = await withTransaction(async (client) => {
-      const ord = await client.query<{ status: string }>(
-        `SELECT status::text AS status FROM erp.orders WHERE id = $1 FOR UPDATE`,
+      const ord = await client.query<{ status: string; customer_id: string; code: string }>(
+        `SELECT status::text AS status, customer_id, code FROM erp.orders WHERE id = $1 FOR UPDATE`,
         [data.orderId],
       )
       if (!ord.rows.length) throw new Error('订单不存在')
@@ -116,6 +117,33 @@ export async function createSubContract(
         )
       }
 
+      await recordEntityAudit(client, {
+        entityType: 'sub_contract',
+        entityId: sub.id,
+        entityLabel: sub.code,
+        action: 'create',
+        actorId: user.id,
+        orderId: data.orderId,
+        customerId: ord.rows[0].customer_id,
+        before: null,
+        after: {
+          code: sub.code,
+          orderCode: ord.rows[0].code,
+          supplierId: data.supplierId,
+          amount: data.amount ?? null,
+          currency: data.currency ?? 'USD',
+          expectedDelivery: data.expectedDelivery ?? null,
+          notes: data.notes ?? null,
+          status: 'draft',
+          items: data.items.map((it) => ({
+            componentId: it.componentId,
+            allocatedQuantity: it.allocatedQuantity,
+            unitPriceIncTax: it.unitPriceIncTax ?? null,
+            notes: it.notes ?? null,
+          })),
+        },
+      })
+
       return sub
     })
     return { ok: true, subContractId: result.id, subContractCode: result.code }
@@ -125,7 +153,7 @@ export async function createSubContract(
 }
 
 export async function updateSubContractDraft(input: UpdateSubContractInput): Promise<UpdateSubContractResult> {
-  await requireUser()
+  const user = await requireUser()
   const parsed = UpdateSubContractSchema.safeParse(input)
   if (!parsed.success) {
     return {
@@ -164,8 +192,8 @@ export async function updateSubContractDraft(input: UpdateSubContractInput): Pro
         throw new Error('订单与子合同不匹配')
       }
 
-      const ord = await client.query<{ status: string }>(
-        `SELECT status::text AS status FROM erp.orders WHERE id = $1 FOR UPDATE`,
+      const ord = await client.query<{ status: string; customer_id: string }>(
+        `SELECT status::text AS status, customer_id FROM erp.orders WHERE id = $1 FOR UPDATE`,
         [orderId],
       )
       if (!ord.rows.length) throw new Error('订单不存在')
@@ -174,8 +202,15 @@ export async function updateSubContractDraft(input: UpdateSubContractInput): Pro
         throw new Error('当前订单状态不允许修改拆单，请在「入库 / 发货」之前完成外协分配')
       }
 
-      const cur = await client.query<{ order_id: string; status: string }>(
-        `SELECT order_id, status::text AS status FROM erp.sub_contracts WHERE id = $1 FOR UPDATE`,
+      const cur = await client.query<{
+        order_id: string; status: string; code: string; supplier_id: string
+        amount: string | null; currency: string; expected_delivery: string | null
+        notes: string | null
+      }>(
+        `SELECT order_id, status::text AS status, code, supplier_id,
+                amount::text AS amount, currency,
+                expected_delivery::text AS expected_delivery, notes
+         FROM erp.sub_contracts WHERE id = $1 FOR UPDATE`,
         [data.subContractId],
       )
       if (!cur.rows.length) throw new Error('子合同不存在')
@@ -185,6 +220,16 @@ export async function updateSubContractDraft(input: UpdateSubContractInput): Pro
       if (cur.rows[0].order_id !== orderId) {
         throw new Error('订单与子合同不匹配')
       }
+
+      const beforeItems = await client.query<{
+        component_id: string; allocated_quantity: number
+        unit_price_inc_tax: string | null; notes: string | null
+      }>(
+        `SELECT component_id, allocated_quantity,
+                unit_price_inc_tax::text AS unit_price_inc_tax, notes
+         FROM erp.sub_contract_items WHERE sub_contract_id = $1 ORDER BY component_id`,
+        [data.subContractId],
+      )
 
       await client.query(
         `DELETE FROM erp.sub_contract_items WHERE sub_contract_id = $1`,
@@ -224,6 +269,43 @@ export async function updateSubContractDraft(input: UpdateSubContractInput): Pro
           ],
         )
       }
+
+      const beforeRow = cur.rows[0]
+      await recordEntityAudit(client, {
+        entityType: 'sub_contract',
+        entityId: data.subContractId,
+        entityLabel: beforeRow.code,
+        action: 'update',
+        actorId: user.id,
+        orderId: data.orderId,
+        customerId: ord.rows[0].customer_id,
+        before: {
+          supplierId: beforeRow.supplier_id,
+          amount: beforeRow.amount === null ? null : Number(beforeRow.amount),
+          currency: beforeRow.currency,
+          expectedDelivery: beforeRow.expected_delivery,
+          notes: beforeRow.notes,
+          items: beforeItems.rows.map((r) => ({
+            componentId: r.component_id,
+            allocatedQuantity: r.allocated_quantity,
+            unitPriceIncTax: r.unit_price_inc_tax === null ? null : Number(r.unit_price_inc_tax),
+            notes: r.notes,
+          })),
+        },
+        after: {
+          supplierId: data.supplierId,
+          amount: data.amount ?? null,
+          currency: data.currency ?? 'USD',
+          expectedDelivery: data.expectedDelivery ?? null,
+          notes: data.notes ?? null,
+          items: data.items.map((it) => ({
+            componentId: it.componentId,
+            allocatedQuantity: it.allocatedQuantity,
+            unitPriceIncTax: it.unitPriceIncTax ?? null,
+            notes: it.notes ?? null,
+          })),
+        },
+      })
     })
     return { ok: true }
   } catch (e) {

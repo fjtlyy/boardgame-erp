@@ -46,6 +46,7 @@ import {
 } from './products'
 import { touchAccessoryLastValuesInTx } from './accessory-last-values'
 import { requireUser } from './auth'
+import { recordEntityAudit } from './entity-audit'
 import { attachCarryReferencesInTx, OrderFileError } from './order-files'
 import { getDeliveryReminderSettings } from './dashboard'
 
@@ -328,6 +329,56 @@ function bomPiecesForComponentItem(it: ComponentItem): number {
 
 type TxClient = Parameters<Parameters<typeof withTransaction>[0]>[0]
 
+/** BOM 摘要：components 大 JSON 入审计会被截断，套数/商品名靠此摘要保证可见 */
+function componentsSummary(items: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  const byProduct = new Map<string, { productName: string | null; productSets: number | null; componentCount: number; types: string[] }>()
+  for (const it of items) {
+    const name = typeof it.productName === 'string' ? it.productName : null
+    const key = `${name ?? ''}::${typeof it.productGroup === 'string' ? it.productGroup : ''}`
+    const entry = byProduct.get(key) ?? {
+      productName: name,
+      productSets: typeof it.productSets === 'number' ? it.productSets : null,
+      componentCount: 0,
+      types: [],
+    }
+    entry.componentCount += 1
+    if (typeof it.type === 'string') entry.types.push(it.type)
+    byProduct.set(key, entry)
+  }
+  return [...byProduct.values()]
+}
+
+function orderAuditFields(row: {
+  code?: string | null
+  title?: string | null
+  customerId?: string | null
+  poNumber?: string | null
+  currency?: string | null
+  totalAmount?: number | string | null
+  expectedShipDate?: string | null
+  notes?: string | null
+  status?: string | null
+  components?: unknown
+}): Record<string, unknown> {
+  const items =
+    row.components && typeof row.components === 'object' && Array.isArray((row.components as { items?: unknown }).items)
+      ? ((row.components as { items: Array<Record<string, unknown>> }).items)
+      : []
+  return {
+    code: row.code ?? null,
+    title: row.title ?? null,
+    customerId: row.customerId ?? null,
+    poNumber: row.poNumber ?? null,
+    currency: row.currency ?? null,
+    totalAmount: row.totalAmount === null || row.totalAmount === undefined ? null : Number(row.totalAmount),
+    expectedShipDate: row.expectedShipDate ?? null,
+    notes: row.notes ?? null,
+    status: row.status ?? null,
+    components: row.components ?? null,
+    componentsSummary: componentsSummary(items),
+  }
+}
+
 /** 计划供应商 supplierId 必须指向真实供应商，防悬空引用静默入库。 */
 async function assertPlannedSuppliersExist(
   client: TxClient,
@@ -414,6 +465,7 @@ export async function createOrder(input: NewOrderInput): Promise<CreateOrderResu
           bucket.name,
           bucket.components,
           ins.rows[0].id,
+          user.id,
         )
       }
 
@@ -438,6 +490,29 @@ export async function createOrder(input: NewOrderInput): Promise<CreateOrderResu
         })
       }
 
+      await recordEntityAudit(client, {
+        entityType: 'order',
+        entityId: ins.rows[0].id,
+        entityLabel: `${ins.rows[0].code} ${data.title}`,
+        action: 'create',
+        actorId: user.id,
+        orderId: ins.rows[0].id,
+        customerId: data.customerId,
+        before: null,
+        after: orderAuditFields({
+          code: ins.rows[0].code,
+          title: data.title,
+          customerId: data.customerId,
+          poNumber: data.poNumber ?? null,
+          currency: data.currency ?? 'USD',
+          totalAmount: data.totalAmount ?? null,
+          expectedShipDate: data.expectedShipDate ?? null,
+          notes: data.notes ?? null,
+          status: 'draft',
+          components: { items: itemsWithIds },
+        }),
+      })
+
       return ins.rows[0]
     })
     return { ok: true, orderId: result.id, orderCode: result.code }
@@ -454,7 +529,7 @@ export type UpdateOrderResult =
   | { ok: false; errors: Array<{ path: string[]; message: string }> }
 
 export async function updateOrder(input: UpdateOrderInput): Promise<UpdateOrderResult> {
-  await requireUser()
+  const user = await requireUser()
   const parsed = UpdateOrderSchema.safeParse(input)
   if (!parsed.success) {
     return {
@@ -475,8 +550,17 @@ export async function updateOrder(input: UpdateOrderInput): Promise<UpdateOrderR
 
   try {
     await withTransaction(async (client) => {
-      const lock = await client.query<{ id: string; currency: string }>(
-        `SELECT id, currency FROM erp.orders WHERE id = $1 AND status = 'draft'::erp.order_status FOR UPDATE`,
+      const lock = await client.query<{
+        id: string; code: string; title: string; customer_id: string
+        po_number: string | null; currency: string; total_amount: string | null
+        expected_ship_date: string | null; notes: string | null; status: string
+        components: unknown
+      }>(
+        `SELECT id, code, title, customer_id, po_number, currency,
+                total_amount::text AS total_amount,
+                expected_ship_date::text AS expected_ship_date, notes,
+                status::text AS status, components
+         FROM erp.orders WHERE id = $1 AND status = 'draft'::erp.order_status FOR UPDATE`,
         [data.orderId],
       )
       if (!lock.rows.length) {
@@ -568,6 +652,7 @@ export async function updateOrder(input: UpdateOrderInput): Promise<UpdateOrderR
           bucket.name,
           bucket.components,
           data.orderId,
+          user.id,
         )
       }
 
@@ -579,6 +664,41 @@ export async function updateOrder(input: UpdateOrderInput): Promise<UpdateOrderR
           data.customerId,
         )
       }
+
+      const beforeRow = lock.rows[0]
+      await recordEntityAudit(client, {
+        entityType: 'order',
+        entityId: data.orderId,
+        entityLabel: `${beforeRow.code} ${data.title}`,
+        action: 'update',
+        actorId: user.id,
+        orderId: data.orderId,
+        customerId: data.customerId,
+        before: orderAuditFields({
+          code: beforeRow.code,
+          title: beforeRow.title,
+          customerId: beforeRow.customer_id,
+          poNumber: beforeRow.po_number,
+          currency: beforeRow.currency,
+          totalAmount: beforeRow.total_amount,
+          expectedShipDate: beforeRow.expected_ship_date,
+          notes: beforeRow.notes,
+          status: beforeRow.status,
+          components: beforeRow.components,
+        }),
+        after: orderAuditFields({
+          code: beforeRow.code,
+          title: data.title,
+          customerId: data.customerId,
+          poNumber: data.poNumber ?? null,
+          currency: data.currency ?? beforeRow.currency,
+          totalAmount: data.totalAmount ?? null,
+          expectedShipDate: data.expectedShipDate ?? null,
+          notes: data.notes ?? null,
+          status: beforeRow.status,
+          components: { items: itemsWithIds },
+        }),
+      })
     })
     return { ok: true }
   } catch (e) {
@@ -601,7 +721,7 @@ export async function updateOrderMeta(input: {
   notes?: string | null
   poNumber?: string | null
 }): Promise<UpdateOrderMetaResult> {
-  await requireUser()
+  const user = await requireUser()
   const title = input.title?.trim()
   if (input.title !== undefined && (!title || title.length > 200)) {
     return { ok: false, errors: [{ path: ['title'], message: '标题不能为空且不超过 200 字' }] }
@@ -615,8 +735,13 @@ export async function updateOrderMeta(input: {
   }
   try {
     await withTransaction(async (client) => {
-      const cur = await client.query<{ status: string }>(
-        `SELECT status::text AS status FROM erp.orders WHERE id = $1 FOR UPDATE`,
+      const cur = await client.query<{
+        code: string; title: string; customer_id: string; status: string
+        expected_ship_date: string | null; notes: string | null; po_number: string | null
+      }>(
+        `SELECT code, title, customer_id, status::text AS status,
+                expected_ship_date::text AS expected_ship_date, notes, po_number
+         FROM erp.orders WHERE id = $1 FOR UPDATE`,
         [input.orderId],
       )
       if (!cur.rows.length) throw new Error('订单不存在')
@@ -642,6 +767,31 @@ export async function updateOrderMeta(input: {
           input.poNumber ?? null,
         ],
       )
+      const beforeRow = cur.rows[0]
+      await recordEntityAudit(client, {
+        entityType: 'order',
+        entityId: input.orderId,
+        entityLabel: `${beforeRow.code} ${title ?? beforeRow.title}`,
+        action: 'update',
+        actorId: user.id,
+        orderId: input.orderId,
+        customerId: beforeRow.customer_id,
+        before: {
+          title: beforeRow.title,
+          expectedShipDate: beforeRow.expected_ship_date,
+          notes: beforeRow.notes,
+          poNumber: beforeRow.po_number,
+        },
+        after: {
+          title: title ?? beforeRow.title,
+          expectedShipDate:
+            input.expectedShipDate !== undefined
+              ? input.expectedShipDate
+              : beforeRow.expected_ship_date,
+          notes: input.notes !== undefined ? input.notes : beforeRow.notes,
+          poNumber: input.poNumber !== undefined ? input.poNumber : beforeRow.po_number,
+        },
+      })
     })
     return { ok: true }
   } catch (e) {
@@ -658,11 +808,14 @@ export async function advanceOrderStatus(input: {
   orderId: string
   nextStatus: OrderStatus
 }): Promise<AdvanceOrderStatusResult> {
-  await requireUser()
+  const user = await requireUser()
   try {
     await withTransaction(async (client) => {
-      const cur = await client.query<{ status: string }>(
-        `SELECT status::text AS status FROM erp.orders WHERE id = $1 FOR UPDATE`,
+      const cur = await client.query<{
+        code: string; title: string; customer_id: string; status: string
+      }>(
+        `SELECT code, title, customer_id, status::text AS status
+         FROM erp.orders WHERE id = $1 FOR UPDATE`,
         [input.orderId],
       )
       if (!cur.rows.length) throw new Error('订单不存在')
@@ -697,6 +850,17 @@ export async function advanceOrderStatus(input: {
         `UPDATE erp.orders SET status = $2::erp.order_status, updated_at = now() WHERE id = $1`,
         [input.orderId, input.nextStatus],
       )
+      await recordEntityAudit(client, {
+        entityType: 'order',
+        entityId: input.orderId,
+        entityLabel: `${cur.rows[0].code} ${cur.rows[0].title}`,
+        action: 'status',
+        actorId: user.id,
+        orderId: input.orderId,
+        customerId: cur.rows[0].customer_id,
+        before: { status: from },
+        after: { status: input.nextStatus },
+      })
     })
     return { ok: true }
   } catch (e) {

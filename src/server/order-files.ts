@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 
 import { query, withTransaction } from '@/lib/db'
+import { recordEntityAudit } from './entity-audit'
 import { containsLikePattern } from '@/lib/like-pattern'
 import {
   ORDER_FILE_CATEGORY_LABELS,
@@ -435,9 +436,14 @@ async function getFileForUpdate(client: PoolClient, fileId: string) {
     version: number
     is_current: boolean
     file_name: string
+    category: string
+    component_id: string | null
+    component_label: string | null
+    product_name: string | null
     deleted_at: string | null
   }>(
     `SELECT id, order_id, version_group_id, version, is_current, file_name,
+            category, component_id, component_label, product_name,
             deleted_at::text AS deleted_at
      FROM erp.order_files WHERE id = $1 FOR UPDATE`,
     [fileId],
@@ -472,6 +478,22 @@ export async function softDeleteOrderFile(fileId: string, actorId: string): Prom
       }
     }
     await audit(client, fileId, file.order_id, 'delete', actorId, `删除「${file.file_name}」v${file.version}`)
+    await recordEntityAudit(client, {
+      entityType: 'order_file',
+      entityId: fileId,
+      entityLabel: `${file.file_name} v${file.version}`,
+      action: 'delete',
+      actorId,
+      orderId: file.order_id,
+      before: {
+        fileName: file.file_name, version: file.version, category: file.category,
+        componentId: file.component_id, isCurrent: file.is_current, deleted: false,
+      },
+      after: {
+        fileName: file.file_name, version: file.version, category: file.category,
+        componentId: file.component_id, isCurrent: false, deleted: true,
+      },
+    })
   })
 }
 
@@ -498,6 +520,22 @@ export async function restoreOrderFile(fileId: string, actorId: string): Promise
       [fileId, !hasCurrent.rows[0]],
     )
     await audit(client, fileId, file.order_id, 'restore', actorId, `恢复「${file.file_name}」v${file.version}`)
+    await recordEntityAudit(client, {
+      entityType: 'order_file',
+      entityId: fileId,
+      entityLabel: `${file.file_name} v${file.version}`,
+      action: 'restore',
+      actorId,
+      orderId: file.order_id,
+      before: {
+        fileName: file.file_name, version: file.version, category: file.category,
+        componentId: file.component_id, isCurrent: file.is_current, deleted: true,
+      },
+      after: {
+        fileName: file.file_name, version: file.version, category: file.category,
+        componentId: file.component_id, isCurrent: !hasCurrent.rows[0], deleted: false,
+      },
+    })
   })
 }
 
@@ -521,6 +559,16 @@ export async function rollbackOrderFile(fileId: string, actorId: string): Promis
       actorId,
       `回滚「${file.file_name}」到 v${file.version} 为当前版`,
     )
+    await recordEntityAudit(client, {
+      entityType: 'order_file',
+      entityId: fileId,
+      entityLabel: `${file.file_name} v${file.version}`,
+      action: 'rollback',
+      actorId,
+      orderId: file.order_id,
+      before: { fileName: file.file_name, version: file.version, isCurrent: false },
+      after: { fileName: file.file_name, version: file.version, isCurrent: true },
+    })
   })
 }
 
@@ -617,6 +665,16 @@ export async function renameOrRecategorizeOrderFile(input: {
       )
     }
     await audit(client, file.id, file.order_id, 'rename', input.actorId, changes.join('；'))
+    await recordEntityAudit(client, {
+      entityType: 'order_file',
+      entityId: file.id,
+      entityLabel: nextName,
+      action: 'rename',
+      actorId: input.actorId,
+      orderId: file.order_id,
+      before: { fileName: file.file_name, category: file.category, componentId: file.component_id },
+      after: { fileName: nextName, category: nextCategory, componentId: file.component_id },
+    })
     return { fileName: nextName, category: nextCategory, versions: upd.rowCount ?? 0 }
   })
 }
@@ -649,8 +707,14 @@ export async function assignOrderFiles(input: {
     if (input.componentId && !scope) {
       throw new OrderFileError('所选部件不属于该订单，请刷新后重新选择', 422)
     }
-    const heads = await client.query<{ version_group_id: string; file_name: string; category: string }>(
-      `SELECT DISTINCT version_group_id, file_name, category FROM erp.order_files
+    const heads = await client.query<{
+      version_group_id: string; file_name: string; category: string
+      product_group: string | null; product_name: string | null
+      component_id: string | null; component_label: string | null
+    }>(
+      `SELECT DISTINCT version_group_id, file_name, category, product_group,
+              product_name, component_id, component_label
+       FROM erp.order_files
        WHERE id = ANY($1::uuid[]) AND order_id = $2 AND deleted_at IS NULL`,
       [ids, input.orderId],
     )
@@ -705,6 +769,30 @@ export async function assignOrderFiles(input: {
         await audit(client, anyFile.rows[0].id, input.orderId, 'assign', input.actorId,
           scope ? `指派「${head.file_name}」到 ${scope.productName ?? '游戏'}·${scope.label}`
                 : `把「${head.file_name}」移回未归属/整单`)
+        await recordEntityAudit(client, {
+          entityType: 'order_file',
+          entityId: anyFile.rows[0].id,
+          entityLabel: head.file_name,
+          action: 'assign',
+          actorId: input.actorId,
+          orderId: input.orderId,
+          before: {
+            fileName: head.file_name,
+            category: head.category,
+            productGroup: head.product_group,
+            productName: head.product_name,
+            componentId: head.component_id,
+            componentLabel: head.component_label,
+          },
+          after: {
+            fileName: head.file_name,
+            category: head.category,
+            productGroup: scope?.productGroup ?? null,
+            productName: scope?.productName ?? null,
+            componentId: scope?.componentId ?? null,
+            componentLabel: scope?.label ?? null,
+          },
+        })
       }
     }
     return { assigned: heads.rows.length, merged }

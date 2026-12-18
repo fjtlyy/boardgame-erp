@@ -3,6 +3,7 @@ import 'server-only'
 import { query, withTransaction } from '@/lib/db'
 
 import { getAdminUser, requireUser } from './auth'
+import { recordEntityAudit } from './entity-audit'
 
 export type DictionaryEntry = {
   value: string
@@ -165,74 +166,104 @@ export async function mutateDictionary(input: {
   const value = input.value.trim().slice(0, 200)
   if (!groupKey || !value) return { ok: false, error: '字典组与值不能为空' }
   try {
-    const cur = await query<{ value: string; label: string | null; usage_count: number; active: boolean }>(
-      `SELECT value, label, usage_count, active FROM erp.dictionary
-       WHERE group_key = $1 AND lower(value::text) = lower($2)`,
-      [groupKey, value],
-    )
-    const existing = cur.rows[0] ?? null
-    if (input.expectedBefore) {
-      const eb = input.expectedBefore
-      if (
-        eb.exists !== Boolean(existing) ||
-        (existing && (eb.active !== existing.active || eb.usageCount !== existing.usage_count))
-      ) {
-        return { ok: false, error: '字典值在确认卡生成后已被修改，请重新下指令核对最新值' }
+    return await withTransaction(async (client): Promise<DictionaryMutationResult> => {
+      const cur = await client.query<{
+        id: string; value: string; label: string | null; usage_count: number; active: boolean
+      }>(
+        `SELECT id, value, label, usage_count, active FROM erp.dictionary
+         WHERE group_key = $1 AND lower(value::text) = lower($2) FOR UPDATE`,
+        [groupKey, value],
+      )
+      const existing = cur.rows[0] ?? null
+      if (input.expectedBefore) {
+        const eb = input.expectedBefore
+        if (
+          eb.exists !== Boolean(existing) ||
+          (existing && (eb.active !== existing.active || eb.usageCount !== existing.usage_count))
+        ) {
+          return { ok: false, error: '字典值在确认卡生成后已被修改，请重新下指令核对最新值' }
+        }
       }
-    }
-    if (input.mode === 'create') {
-      if (existing) {
-        if (existing.active) return { ok: false, error: `字典里已有「${existing.value}」，无需重复新增` }
-        const r = await query<{ value: string; label: string | null; usage_count: number; active: boolean }>(
-          `UPDATE erp.dictionary SET active = true
-           WHERE group_key = $1 AND lower(value::text) = lower($2)
-           RETURNING value, label, usage_count, active`,
-          [groupKey, value],
+      const auditDict = async (
+        entityId: string,
+        action: 'create' | 'restore' | 'archive' | 'rename',
+        before: Record<string, unknown> | null,
+        after: Record<string, unknown> | null,
+      ) => {
+        await recordEntityAudit(client, {
+          entityType: 'dictionary',
+          entityId,
+          entityLabel: `${groupKey}·${value}`,
+          action,
+          actorId: admin.id,
+          before,
+          after,
+        })
+      }
+      if (input.mode === 'create') {
+        if (existing) {
+          if (existing.active) return { ok: false, error: `字典里已有「${existing.value}」，无需重复新增` }
+          const r = await client.query<{ id: string; value: string; label: string | null; usage_count: number; active: boolean }>(
+            `UPDATE erp.dictionary SET active = true
+             WHERE group_key = $1 AND lower(value::text) = lower($2)
+             RETURNING id, value, label, usage_count, active`,
+            [groupKey, value],
+          )
+          const row = r.rows[0]
+          await auditDict(row.id, 'restore',
+            { groupKey, value: existing.value, active: false },
+            { groupKey, value: row.value, active: true })
+          return { ok: true, entry: { value: row.value, label: row.label, usageCount: row.usage_count, active: row.active } }
+        }
+        const r = await client.query<{ id: string; value: string; label: string | null; usage_count: number; active: boolean }>(
+          `INSERT INTO erp.dictionary (group_key, value, usage_count, created_by, active)
+           VALUES ($1, $2, 0, $3, true)
+           RETURNING id, value, label, usage_count, active`,
+          [groupKey, value, admin.id],
         )
         const row = r.rows[0]
+        await auditDict(row.id, 'create', null, { groupKey, value: row.value, active: true })
         return { ok: true, entry: { value: row.value, label: row.label, usageCount: row.usage_count, active: row.active } }
       }
-      const r = await query<{ value: string; label: string | null; usage_count: number; active: boolean }>(
-        `INSERT INTO erp.dictionary (group_key, value, usage_count, created_by, active)
-         VALUES ($1, $2, 0, $3, true)
-         RETURNING value, label, usage_count, active`,
-        [groupKey, value, admin.id],
-      )
-      const row = r.rows[0]
-      return { ok: true, entry: { value: row.value, label: row.label, usageCount: row.usage_count, active: row.active } }
-    }
-    if (!existing) return { ok: false, error: `字典里没有「${value}」，请先查字典核对` }
-    if (input.mode === 'disable' || input.mode === 'restore') {
-      const target = input.mode === 'restore'
-      if (existing.active === target) {
-        return { ok: false, error: target ? `「${existing.value}」已经是启用状态` : `「${existing.value}」已经停用` }
+      if (!existing) return { ok: false, error: `字典里没有「${value}」，请先查字典核对` }
+      if (input.mode === 'disable' || input.mode === 'restore') {
+        const target = input.mode === 'restore'
+        if (existing.active === target) {
+          return { ok: false, error: target ? `「${existing.value}」已经是启用状态` : `「${existing.value}」已经停用` }
+        }
+        const r = await client.query<{ id: string; value: string; label: string | null; usage_count: number; active: boolean }>(
+          `UPDATE erp.dictionary SET active = $3
+           WHERE group_key = $1 AND lower(value::text) = lower($2)
+           RETURNING id, value, label, usage_count, active`,
+          [groupKey, value, target],
+        )
+        const row = r.rows[0]
+        await auditDict(row.id, target ? 'restore' : 'archive',
+          { groupKey, value: existing.value, active: existing.active },
+          { groupKey, value: row.value, active: row.active })
+        return { ok: true, entry: { value: row.value, label: row.label, usageCount: row.usage_count, active: row.active } }
       }
-      const r = await query<{ value: string; label: string | null; usage_count: number; active: boolean }>(
-        `UPDATE erp.dictionary SET active = $3
+      // rename
+      const newValue = (input.newValue ?? '').trim().slice(0, 200)
+      if (!newValue) return { ok: false, error: '请给出改名后的新值' }
+      const clash = await client.query(
+        `SELECT 1 FROM erp.dictionary
+         WHERE group_key = $1 AND lower(value::text) = lower($2) AND lower(value::text) <> lower($3)`,
+        [groupKey, newValue, value],
+      )
+      if (clash.rows[0]) return { ok: false, error: `字典里已有「${newValue}」，改名会冲突，请先停用或合并` }
+      const r = await client.query<{ id: string; value: string; label: string | null; usage_count: number; active: boolean }>(
+        `UPDATE erp.dictionary SET value = $3
          WHERE group_key = $1 AND lower(value::text) = lower($2)
-         RETURNING value, label, usage_count, active`,
-        [groupKey, value, target],
+         RETURNING id, value, label, usage_count, active`,
+        [groupKey, value, newValue],
       )
       const row = r.rows[0]
+      await auditDict(row.id, 'rename',
+        { groupKey, value: existing.value, active: existing.active },
+        { groupKey, value: row.value, active: row.active })
       return { ok: true, entry: { value: row.value, label: row.label, usageCount: row.usage_count, active: row.active } }
-    }
-    // rename
-    const newValue = (input.newValue ?? '').trim().slice(0, 200)
-    if (!newValue) return { ok: false, error: '请给出改名后的新值' }
-    const clash = await query(
-      `SELECT 1 FROM erp.dictionary
-       WHERE group_key = $1 AND lower(value::text) = lower($2) AND lower(value::text) <> lower($3)`,
-      [groupKey, newValue, value],
-    )
-    if (clash.rows[0]) return { ok: false, error: `字典里已有「${newValue}」，改名会冲突，请先停用或合并` }
-    const r = await query<{ value: string; label: string | null; usage_count: number; active: boolean }>(
-      `UPDATE erp.dictionary SET value = $3
-       WHERE group_key = $1 AND lower(value::text) = lower($2)
-       RETURNING value, label, usage_count, active`,
-      [groupKey, value, newValue],
-    )
-    const row = r.rows[0]
-    return { ok: true, entry: { value: row.value, label: row.label, usageCount: row.usage_count, active: row.active } }
+    })
   } catch (e) {
     if (isMissingActiveColumn(e)) {
       return { ok: false, error: '字典停用功能需先部署迁移 0045，请部署后再试' }

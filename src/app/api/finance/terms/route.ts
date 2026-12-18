@@ -8,7 +8,8 @@ export const dynamic = 'force-dynamic'
 
 /** PUT /api/finance/terms：维护客户/供应商账期天数。仅管理员。 */
 export async function PUT(req: NextRequest) {
-  if (!(await getAdminUser())) {
+  const admin = await getAdminUser()
+  if (!admin) {
     return NextResponse.json({ ok: false, error: 'FORBIDDEN' }, { status: 403 })
   }
   try {
@@ -19,7 +20,7 @@ export async function PUT(req: NextRequest) {
         { status: 400 },
       )
     }
-    await updatePaymentTerms(parsed.data)
+    await updatePaymentTerms(parsed.data, admin.id)
     return NextResponse.json({ ok: true })
   } catch (e) {
     if (e instanceof ArApValidationError) {

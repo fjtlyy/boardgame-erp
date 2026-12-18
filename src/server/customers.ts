@@ -2,7 +2,8 @@
 
 import { z } from 'zod'
 
-import { query } from '@/lib/db'
+import { query, withTransaction } from '@/lib/db'
+import { recordEntityAudit } from './entity-audit'
 import { logServerError, genericActionError } from '@/lib/server-errors'
 
 import { getAdminUser, requireUser } from './auth'
@@ -95,7 +96,7 @@ export type CustomerMutationResult =
   | { ok: false; errors: Array<{ path: string[]; message: string }> }
 
 export async function createCustomer(input: NewCustomerInput): Promise<CustomerMutationResult> {
-  await requireUser()
+  const user = await requireUser()
   const parsed = NewCustomerSchema.safeParse(input)
   if (!parsed.success) {
     return {
@@ -105,30 +106,44 @@ export async function createCustomer(input: NewCustomerInput): Promise<CustomerM
   }
   const data = parsed.data
   try {
-    const r = await query<Row>(
-      `INSERT INTO erp.customers
-         (code, name, contact_person, phone, email, country, billing_address, notes)
-       VALUES ($1, $2, $3, $4, NULLIF($5,''), $6, COALESCE($7::jsonb, '{}'::jsonb), $8)
-       RETURNING ${ALL_COLS}`,
-      [
-        data.code,
-        data.name,
-        data.contactPerson ?? null,
-        data.phone ?? null,
-        data.email ?? null,
-        data.country ?? null,
-        data.billingAddress ? JSON.stringify(data.billingAddress) : null,
-        data.notes ?? null,
-      ],
-    )
-    return { ok: true, customer: rowToCustomer(r.rows[0]) }
+    const customer = await withTransaction(async (client) => {
+      const r = await client.query<Row>(
+        `INSERT INTO erp.customers
+           (code, name, contact_person, phone, email, country, billing_address, notes)
+         VALUES ($1, $2, $3, $4, NULLIF($5,''), $6, COALESCE($7::jsonb, '{}'::jsonb), $8)
+         RETURNING ${ALL_COLS}`,
+        [
+          data.code,
+          data.name,
+          data.contactPerson ?? null,
+          data.phone ?? null,
+          data.email ?? null,
+          data.country ?? null,
+          data.billingAddress ? JSON.stringify(data.billingAddress) : null,
+          data.notes ?? null,
+        ],
+      )
+      const created = rowToCustomer(r.rows[0])
+      await recordEntityAudit(client, {
+        entityType: 'customer',
+        entityId: created.id,
+        entityLabel: `${created.code} ${created.name}`,
+        action: 'create',
+        actorId: user.id,
+        customerId: created.id,
+        before: null,
+        after: { ...created },
+      })
+      return created
+    })
+    return { ok: true, customer }
   } catch (e) {
     return { ok: false, errors: [{ path: [], message: friendly(e) }] }
   }
 }
 
 export async function updateCustomer(input: UpdateCustomerInput): Promise<CustomerMutationResult> {
-  await requireUser()
+  const user = await requireUser()
   const parsed = UpdateCustomerSchema.safeParse(input)
   if (!parsed.success) {
     return {
@@ -138,8 +153,14 @@ export async function updateCustomer(input: UpdateCustomerInput): Promise<Custom
   }
   const { id, ...d } = parsed.data
   try {
-    const r = await query<Row>(
-      `UPDATE erp.customers SET
+    const customer = await withTransaction(async (client) => {
+      const cur = await client.query<Row>(
+        `SELECT ${ALL_COLS} FROM erp.customers WHERE id = $1 FOR UPDATE`,
+        [id],
+      )
+      if (!cur.rows[0]) return null
+      const r = await client.query<Row>(
+        `UPDATE erp.customers SET
          code            = COALESCE($2, code),
          name            = COALESCE($3, name),
          contact_person  = COALESCE($4, contact_person),
@@ -150,24 +171,37 @@ export async function updateCustomer(input: UpdateCustomerInput): Promise<Custom
          country         = COALESCE($7, country),
          billing_address = COALESCE($8::jsonb, billing_address),
          notes           = COALESCE($9, notes)
-       WHERE id = $1
-       RETURNING ${ALL_COLS}`,
-      [
-        id,
-        d.code ?? null,
-        d.name ?? null,
-        d.contactPerson ?? null,
-        d.phone ?? null,
-        d.email ?? null,
-        d.country ?? null,
-        d.billingAddress ? JSON.stringify(d.billingAddress) : null,
-        d.notes ?? null,
-      ],
-    )
-    if (r.rows.length === 0) {
+         WHERE id = $1
+         RETURNING ${ALL_COLS}`,
+        [
+          id,
+          d.code ?? null,
+          d.name ?? null,
+          d.contactPerson ?? null,
+          d.phone ?? null,
+          d.email ?? null,
+          d.country ?? null,
+          d.billingAddress ? JSON.stringify(d.billingAddress) : null,
+          d.notes ?? null,
+        ],
+      )
+      const updated = rowToCustomer(r.rows[0])
+      await recordEntityAudit(client, {
+        entityType: 'customer',
+        entityId: id,
+        entityLabel: `${updated.code} ${updated.name}`,
+        action: 'update',
+        actorId: user.id,
+        customerId: id,
+        before: { ...rowToCustomer(cur.rows[0]) },
+        after: { ...updated },
+      })
+      return updated
+    })
+    if (!customer) {
       return { ok: false, errors: [{ path: ['id'], message: '客户不存在' }] }
     }
-    return { ok: true, customer: rowToCustomer(r.rows[0]) }
+    return { ok: true, customer }
   } catch (e) {
     return { ok: false, errors: [{ path: [], message: friendly(e) }] }
   }
@@ -188,14 +222,33 @@ async function setCustomerActive(id: string, active: boolean): Promise<CustomerM
     return { ok: false, errors: [{ path: [], message: '需要管理员权限' }] }
   }
   try {
-    const r = await query<Row>(
-      `UPDATE erp.customers SET active = $2 WHERE id = $1 RETURNING ${ALL_COLS}`,
-      [id, active],
-    )
-    if (r.rows.length === 0) {
+    const customer = await withTransaction(async (client) => {
+      const cur = await client.query<Row>(
+        `SELECT ${ALL_COLS} FROM erp.customers WHERE id = $1 FOR UPDATE`,
+        [id],
+      )
+      if (!cur.rows[0]) return null
+      const r = await client.query<Row>(
+        `UPDATE erp.customers SET active = $2 WHERE id = $1 RETURNING ${ALL_COLS}`,
+        [id, active],
+      )
+      const updated = rowToCustomer(r.rows[0])
+      await recordEntityAudit(client, {
+        entityType: 'customer',
+        entityId: id,
+        entityLabel: `${updated.code} ${updated.name}`,
+        action: active ? 'restore' : 'archive',
+        actorId: admin.id,
+        customerId: id,
+        before: { active: cur.rows[0].active },
+        after: { active },
+      })
+      return updated
+    })
+    if (!customer) {
       return { ok: false, errors: [{ path: ['id'], message: '客户不存在' }] }
     }
-    return { ok: true, customer: rowToCustomer(r.rows[0]) }
+    return { ok: true, customer }
   } catch (e) {
     return { ok: false, errors: [{ path: [], message: friendly(e) }] }
   }

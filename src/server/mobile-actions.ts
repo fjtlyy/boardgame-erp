@@ -35,6 +35,7 @@ import {
 } from './customs-declarations'
 import { createPaperOrder, getPaperOrder, updatePaperOrder } from './paper-orders'
 import { requireAdmin, requireUser } from './auth'
+import { withAuditContext } from './entity-audit'
 import { exportDielineProjectPack } from '@/lib/dieline/project-export'
 import type { DielineProject } from '@/lib/dieline/projects'
 
@@ -428,7 +429,10 @@ export async function executeMobileAction(
   const inflight = inFlightActions.get(flightKey)
   if (inflight) return inflight
 
-  const run = (async (): Promise<MobileActionResult> => {
+  // AI 确认卡执行段：实体审计来源标 ai 并关联 ai_action_logs（幂等键）
+  const run = withAuditContext(
+    { source: 'ai', actorId: user.id, aiIdempotencyKey: idempotencyKey },
+    async (): Promise<MobileActionResult> => {
     if (!action.payload) {
       return { ok: false, errors: ['缺少执行要素'] }
     }
@@ -1119,11 +1123,14 @@ export async function executeMobileAction(
         }
         if (f.termsDays !== undefined && partyId) {
           // 账期维护仅管理员（已在上方 requireAdmin 复核）
-          await updatePaymentTerms({
-            partyType: p.partyKind,
-            partyId,
-            termsDays: f.termsDays,
-          })
+          await updatePaymentTerms(
+            {
+              partyType: p.partyKind,
+              partyId,
+              termsDays: f.termsDays,
+            },
+            user.id,
+          )
         }
         return succeed(
           {
@@ -1418,7 +1425,8 @@ export async function executeMobileAction(
       await finalizeAiActionLog(idempotencyKey, claim.auditTracked, { ok: false, error: msg })
       return { ok: false, errors: e instanceof ArApValidationError ? e.errors : [msg] }
     }
-  })()
+    },
+  )
 
   inFlightActions.set(flightKey, run)
   try {

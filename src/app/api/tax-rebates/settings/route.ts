@@ -64,7 +64,7 @@ export async function DELETE(req: NextRequest) {
   try {
     const id = new URL(req.url).searchParams.get('id')
     if (!id) return NextResponse.json({ ok: false, error: '缺少 id' }, { status: 400 })
-    await deleteRebateRate(id)
+    await deleteRebateRate(id, admin.id)
     return NextResponse.json({ ok: true })
   } catch (e) {
     return fail(e, 'DELETE /api/tax-rebates/settings')

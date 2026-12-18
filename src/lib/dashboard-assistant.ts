@@ -49,6 +49,7 @@ export type AssistantIntent =
   | 'report_export'
   | 'misc_query'
   | 'coverage'
+  | 'audit_query'
   | 'navigate'
   | 'unknown'
 
@@ -140,6 +141,7 @@ const NAV_TARGETS: Array<{ keywords: string[]; href: string; label: string }> = 
   { keywords: ['进项发票', '发票台账'], href: '/incoming-invoices', label: '进项发票' },
   { keywords: ['应收应付', '对账', '应收', '应付'], href: '/finance', label: '应收应付' },
   { keywords: ['退税'], href: '/tax-rebates', label: '退税跟踪' },
+  { keywords: ['审计记录', '审计'], href: '/audit', label: '审计记录' },
   { keywords: ['报价', '利润'], href: '/quotes', label: '报价与利润' },
   { keywords: ['已有刀模', '刀模清单'], href: '/card-dies', label: '已有刀模' },
   { keywords: ['订单文件', '文件库', '图稿'], href: '/order-files', label: '订单文件' },

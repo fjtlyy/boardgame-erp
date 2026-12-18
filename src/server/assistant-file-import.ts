@@ -55,6 +55,7 @@ import {
   type BomComponentLike,
 } from '@/lib/order-file-scope'
 import { uploadOrderFiles } from './order-files'
+import { withAuditContext } from './entity-audit'
 import type { SupplierCategory } from './supplier-meta'
 
 /**
@@ -784,6 +785,17 @@ export async function confirmAssistantImport(
 ): Promise<ImportConfirmResultItem[]> {
   const user = await getCurrentUser()
   if (!user) throw new Error('UNAUTHORIZED')
+  // 文件导入确认段：实体审计来源标 import（预览段只解析不写库，不包）
+  return withAuditContext({ source: 'import', actorId: user.id }, () =>
+    confirmAssistantImportInner(files, items, user),
+  )
+}
+
+async function confirmAssistantImportInner(
+  files: ImportUploadFile[],
+  items: ImportConfirmItem[],
+  user: { id: string; role: string },
+): Promise<ImportConfirmResultItem[]> {
   const isAdmin = user.role === 'admin'
   const batchError = validateImportBatch(
     files.map((f) => ({ fileName: f.fileName, sizeBytes: f.buffer.byteLength })),

@@ -3,7 +3,8 @@
 import type { PoolClient } from 'pg'
 
 import { ACCESSORY_REGISTRY } from '@/config/accessoryConfig'
-import { query } from '@/lib/db'
+import { query, withTransaction } from '@/lib/db'
+import { recordEntityAudit } from './entity-audit'
 import { requireAdmin, requireUser } from './auth'
 import {
   componentLabelFromValues,
@@ -218,15 +219,59 @@ export async function touchProductIdentityInTx(
   name: string,
   components: ProductTemplateComponent[],
   sourceOrderId?: string | null,
+  actorId?: string | null,
 ): Promise<void> {
   const trimmed = name.trim()
   if (!trimmed || !customerId) return
-  await client.query(`SELECT erp.product_identity_touch($1, $2, $3::jsonb, $4)`, [
-    customerId,
-    trimmed,
-    JSON.stringify(components),
-    sourceOrderId ?? null,
-  ])
+  // 审计取舍：商品库 upsert 是订单保存的系统自动副作用，每次建单都记会刷屏；
+  // 只在新建商品、或部件集/名称内容真正变化时记一条 source='system'，
+  // usage_count/last_used_at 的例行累计不记。人工维护行部件集不被覆盖，
+  // 内容不变自然不记。
+  const beforeRes = await client.query<{
+    id: string; name: string; components: unknown; manually_maintained: boolean
+  }>(
+    `SELECT id, name, components, manually_maintained FROM erp.products
+     WHERE customer_id = $1 AND normalized_name = erp.normalize_product_name($2)`,
+    [customerId, trimmed],
+  )
+  const before = beforeRes.rows[0] ?? null
+  const touched = await client.query<{ id: string | null }>(
+    `SELECT erp.product_identity_touch($1, $2, $3::jsonb, $4) AS id`,
+    [customerId, trimmed, JSON.stringify(components), sourceOrderId ?? null],
+  )
+  const productId = touched.rows[0]?.id ?? before?.id ?? null
+  if (!productId) return
+  if (!before) {
+    await recordEntityAudit(client, {
+      entityType: 'product',
+      entityId: productId,
+      entityLabel: trimmed,
+      action: 'create',
+      actorId: actorId ?? null,
+      source: 'system',
+      orderId: sourceOrderId ?? null,
+      customerId,
+      before: null,
+      after: { name: trimmed, components, componentCount: components.length },
+    })
+  } else if (!before.manually_maintained) {
+    await recordEntityAudit(client, {
+      entityType: 'product',
+      entityId: productId,
+      entityLabel: trimmed,
+      action: 'update',
+      actorId: actorId ?? null,
+      source: 'system',
+      orderId: sourceOrderId ?? null,
+      customerId,
+      before: {
+        name: before.name,
+        components: before.components,
+        componentCount: Array.isArray(before.components) ? before.components.length : null,
+      },
+      after: { name: trimmed, components, componentCount: components.length },
+    })
+  }
 }
 
 /** 商品库查询：按客户和/或归一化名精确、关键词模糊（AI 产品查询与建单引用共用）。 */
@@ -278,11 +323,29 @@ export async function setCustomerProductActive(
   productId: string,
   active: boolean,
 ): Promise<{ ok: true } | { ok: false; errors: string[] }> {
-  await requireAdmin()
-  const r = await query(
-    `UPDATE erp.products SET active = $2, updated_at = now() WHERE id = $1`,
-    [productId, active],
-  )
-  if (r.rowCount === 0) return { ok: false, errors: ['商品不存在'] }
-  return { ok: true }
+  const admin = await requireAdmin()
+  return withTransaction(async (client) => {
+    const cur = await client.query<{
+      name: string; customer_id: string; active: boolean
+    }>(
+      `SELECT name, customer_id, active FROM erp.products WHERE id = $1 FOR UPDATE`,
+      [productId],
+    )
+    if (!cur.rows[0]) return { ok: false as const, errors: ['商品不存在'] }
+    await client.query(
+      `UPDATE erp.products SET active = $2, updated_at = now() WHERE id = $1`,
+      [productId, active],
+    )
+    await recordEntityAudit(client, {
+      entityType: 'product',
+      entityId: productId,
+      entityLabel: cur.rows[0].name,
+      action: active ? 'restore' : 'archive',
+      actorId: admin.id,
+      customerId: cur.rows[0].customer_id,
+      before: { active: cur.rows[0].active },
+      after: { active },
+    })
+    return { ok: true as const }
+  })
 }

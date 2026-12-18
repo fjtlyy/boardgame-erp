@@ -32,6 +32,7 @@ import {
 } from '@/lib/incoming-invoice-image'
 import { extractPdfTextLines } from '@/server/incoming-invoice-pdf'
 import { extractInvoiceFromImage } from '@/server/incoming-invoice-image'
+import { recordEntityAudit } from './entity-audit'
 
 export const EXPENSE_CATEGORIES = [
   '办公用品',
@@ -426,6 +427,48 @@ async function audit(
   )
 }
 
+function invoiceAuditFields(input: {
+  invoiceNumber: string; invoiceType: string; invoiceKind: string; status: string
+  sellerName: string; sellerTaxNo?: string | null; buyerName?: string | null
+  buyerTaxNo?: string | null; invoiceDate: string; amountCents: number
+  taxCents: number; totalCents: number; expenseCategory?: string | null
+  supplierId?: string | null; orderId?: string | null; shipmentId?: string | null
+  remark?: string | null; lines: unknown[]
+}): Record<string, unknown> {
+  return {
+    invoiceNumber: input.invoiceNumber,
+    invoiceType: input.invoiceType,
+    invoiceKind: input.invoiceKind,
+    status: input.status,
+    sellerName: input.sellerName,
+    sellerTaxNo: input.sellerTaxNo ?? null,
+    buyerName: input.buyerName ?? null,
+    buyerTaxNo: input.buyerTaxNo ?? null,
+    invoiceDate: input.invoiceDate,
+    amountCents: input.amountCents,
+    taxCents: input.taxCents,
+    totalCents: input.totalCents,
+    expenseCategory: input.expenseCategory ?? null,
+    supplierId: input.supplierId ?? null,
+    orderId: input.orderId ?? null,
+    shipmentId: input.shipmentId ?? null,
+    remark: input.remark ?? null,
+    lineCount: input.lines.length,
+    // 明细行统一键形（缺失归一 null），避免 before(DB 行)/after(输入) 键缺失造成伪 diff
+    lines: (input.lines as Array<Record<string, unknown>>).map((l) => ({
+      itemName: l.itemName ?? null,
+      spec: l.spec ?? null,
+      unit: l.unit ?? null,
+      quantity: l.quantity ?? null,
+      unitPrice: l.unitPrice ?? null,
+      taxRate: l.taxRate ?? null,
+      taxExempt: l.taxExempt ?? false,
+      amountCents: l.amountCents ?? null,
+      taxCents: l.taxCents ?? null,
+    })),
+  }
+}
+
 /**
  * 核对保存（调用方须先校验管理员权限）。服务端重跑勾稽/抬头/日期等校验；
  * 附件哈希与解析时不一致拒绝保存。费用发票 pending；供应商发票未关联
@@ -476,6 +519,22 @@ export async function saveIncomingInvoice(
       await audit(client, id, 'create', createdBy,
         `${options?.sourceLabel ?? (attachment.isImage ? '图片AI提取录入' : '录入')}${input.invoiceType === 'expense' ? '费用' : '供应商'}发票，状态 ${status}` +
         (v.buyerCheck.abnormal ? `；抬头异常已确认（${v.buyerCheck.reasons.join('；')}）` : ''))
+      await recordEntityAudit(client, {
+        entityType: 'incoming_invoice',
+        entityId: id,
+        entityLabel: `发票 ${input.invoiceNumber}`,
+        action: 'create',
+        actorId: createdBy,
+        orderId: v.associations.orderId,
+        before: null,
+        after: invoiceAuditFields({
+          ...input,
+          status,
+          supplierId: v.associations.supplierId,
+          orderId: v.associations.orderId,
+          shipmentId: v.associations.shipmentId,
+        }),
+      })
       return { id, status }
     })
   } catch (e) {
@@ -585,6 +644,11 @@ export async function updateIncomingInvoice(
   const v = await prepareSave(input)
   try {
     return await withTransaction(async (client) => {
+      const headLock = await client.query<{ id: string }>(
+        `SELECT id FROM erp.incoming_invoices WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
+        [id],
+      )
+      if (!headLock.rows[0]) return null
       const r = await client.query(
         `UPDATE erp.incoming_invoices SET
            invoice_number=$2, invoice_type=$3, invoice_kind=$4, status=$5,
@@ -607,6 +671,22 @@ export async function updateIncomingInvoice(
       await client.query('DELETE FROM erp.incoming_invoice_lines WHERE invoice_id = $1', [id])
       await insertLines(client, id, input.lines)
       await audit(client, id, 'update', updatedBy, diffSummary(before, input))
+      await recordEntityAudit(client, {
+        entityType: 'incoming_invoice',
+        entityId: id,
+        entityLabel: `发票 ${input.invoiceNumber}`,
+        action: 'update',
+        actorId: updatedBy,
+        orderId: v.associations.orderId ?? before.orderId,
+        before: invoiceAuditFields(before),
+        after: invoiceAuditFields({
+          ...input,
+          status: v.status,
+          supplierId: v.associations.supplierId,
+          orderId: v.associations.orderId,
+          shipmentId: v.associations.shipmentId,
+        }),
+      })
       return { status: v.status }
     })
   } catch (e) {
@@ -779,28 +859,62 @@ export async function listIncomingInvoices(filters: IncomingInvoiceFilters): Pro
 /** 软删除（管理员）：保留数据与附件，可恢复，写审计。 */
 export async function deleteIncomingInvoice(id: string, actorId: string): Promise<boolean> {
   return withTransaction(async (client) => {
-    const r = await client.query<{ invoice_number: string }>(
+    const cur = await client.query<{
+      invoice_number: string; status: string; total_cents: string; order_id: string | null
+    }>(
+      `SELECT invoice_number, status, total_cents::text AS total_cents, order_id
+       FROM erp.incoming_invoices WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
+      [id],
+    )
+    if (!cur.rows[0]) return false
+    await client.query(
       `UPDATE erp.incoming_invoices
        SET deleted_at = now(), deleted_by = $2, updated_by = $2
-       WHERE id = $1 AND deleted_at IS NULL RETURNING invoice_number`,
+       WHERE id = $1 AND deleted_at IS NULL`,
       [id, actorId],
     )
-    if (!r.rows[0]) return false
-    await audit(client, id, 'delete', actorId, `软删除发票 ${r.rows[0].invoice_number}`)
+    await audit(client, id, 'delete', actorId, `软删除发票 ${cur.rows[0].invoice_number}`)
+    await recordEntityAudit(client, {
+      entityType: 'incoming_invoice',
+      entityId: id,
+      entityLabel: `发票 ${cur.rows[0].invoice_number}`,
+      action: 'delete',
+      actorId,
+      orderId: cur.rows[0].order_id,
+      before: { deleted: false, status: cur.rows[0].status, totalCents: Number(cur.rows[0].total_cents) },
+      after: { deleted: true, status: cur.rows[0].status, totalCents: Number(cur.rows[0].total_cents) },
+    })
     return true
   })
 }
 
 export async function restoreIncomingInvoice(id: string, actorId: string): Promise<boolean> {
   return withTransaction(async (client) => {
-    const r = await client.query<{ invoice_number: string }>(
+    const cur = await client.query<{
+      invoice_number: string; status: string; total_cents: string; order_id: string | null
+    }>(
+      `SELECT invoice_number, status, total_cents::text AS total_cents, order_id
+       FROM erp.incoming_invoices WHERE id = $1 AND deleted_at IS NOT NULL FOR UPDATE`,
+      [id],
+    )
+    if (!cur.rows[0]) return false
+    await client.query(
       `UPDATE erp.incoming_invoices
        SET deleted_at = NULL, deleted_by = NULL, updated_by = $2
-       WHERE id = $1 AND deleted_at IS NOT NULL RETURNING invoice_number`,
+       WHERE id = $1 AND deleted_at IS NOT NULL`,
       [id, actorId],
     )
-    if (!r.rows[0]) return false
-    await audit(client, id, 'restore', actorId, `恢复发票 ${r.rows[0].invoice_number}`)
+    await audit(client, id, 'restore', actorId, `恢复发票 ${cur.rows[0].invoice_number}`)
+    await recordEntityAudit(client, {
+      entityType: 'incoming_invoice',
+      entityId: id,
+      entityLabel: `发票 ${cur.rows[0].invoice_number}`,
+      action: 'restore',
+      actorId,
+      orderId: cur.rows[0].order_id,
+      before: { deleted: true, status: cur.rows[0].status, totalCents: Number(cur.rows[0].total_cents) },
+      after: { deleted: false, status: cur.rows[0].status, totalCents: Number(cur.rows[0].total_cents) },
+    })
     return true
   })
 }
@@ -811,8 +925,13 @@ export async function restoreIncomingInvoice(id: string, actorId: string): Promi
  */
 export async function confirmIncomingInvoice(id: string, actorId: string): Promise<boolean> {
   return withTransaction(async (client) => {
-    const cur = await client.query<{ invoice_type: string; supplier_id: string | null; status: string }>(
-      'SELECT invoice_type, supplier_id, status FROM erp.incoming_invoices WHERE id = $1 AND deleted_at IS NULL',
+    const cur = await client.query<{
+      invoice_type: string; supplier_id: string | null; status: string
+      invoice_number: string; order_id: string | null; total_cents: string
+    }>(
+      `SELECT invoice_type, supplier_id, status, invoice_number, order_id,
+              total_cents::text AS total_cents
+       FROM erp.incoming_invoices WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
       [id],
     )
     const row = cur.rows[0]
@@ -825,6 +944,16 @@ export async function confirmIncomingInvoice(id: string, actorId: string): Promi
       [id, actorId],
     )
     await audit(client, id, 'confirm', actorId, '确认待确认发票')
+    await recordEntityAudit(client, {
+      entityType: 'incoming_invoice',
+      entityId: id,
+      entityLabel: `发票 ${row.invoice_number}`,
+      action: 'confirm',
+      actorId,
+      orderId: row.order_id,
+      before: { status: row.status, totalCents: Number(row.total_cents) },
+      after: { status: 'confirmed', totalCents: Number(row.total_cents) },
+    })
     return true
   })
 }

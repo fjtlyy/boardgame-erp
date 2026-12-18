@@ -20,6 +20,7 @@ import {
 import { arApTruncationWarnings, currencyCodeSchema } from '@/lib/db-audit-batch1'
 import { query, withTransaction } from '@/lib/db'
 import { listExchangeRates } from '@/server/quote-profit'
+import { recordEntityAudit } from './entity-audit'
 
 /**
  * 应收应付对账服务端编排。全部入口仅管理员（路由/页面层校验，
@@ -514,6 +515,39 @@ export class ArApValidationError extends Error {
 
 type Client = Parameters<Parameters<typeof withTransaction>[0]>[0]
 
+function paymentAuditFields(input: {
+  direction: string; customerId?: string | null; supplierId?: string | null
+  amountCents: number; currency: string; rateToCny?: number | string | null
+  amountCnyCents?: number | string | null; paidOn: string; method: string
+  referenceNo?: string | null; note?: string | null
+  allocations: Array<{ targetKind: string; targetId: string; amountCents: number }>
+}): Record<string, unknown> {
+  return {
+    direction: input.direction,
+    customerId: input.customerId ?? null,
+    supplierId: input.supplierId ?? null,
+    amountCents: input.amountCents,
+    currency: input.currency,
+    rateToCny: input.rateToCny === null || input.rateToCny === undefined ? null : Number(input.rateToCny),
+    amountCnyCents:
+      input.amountCnyCents === null || input.amountCnyCents === undefined
+        ? null
+        : Number(input.amountCnyCents),
+    paidOn: input.paidOn,
+    method: input.method,
+    referenceNo: input.referenceNo ?? null,
+    note: input.note ?? null,
+    allocations: input.allocations,
+  }
+}
+
+function singleOrderAllocationId(
+  allocations: Array<{ targetKind: string; targetId: string }>,
+): string | null {
+  const orderAllocs = allocations.filter((a) => a.targetKind === 'order')
+  return orderAllocs.length === 1 ? orderAllocs[0].targetId : null
+}
+
 async function loadTargets(
   client: Client,
   input: PaymentInput,
@@ -646,15 +680,47 @@ export async function savePayment(
   validatePartyAndDate(input)
   const { rateToCny, amountCnyCents } = await resolveRate(input)
   return withTransaction(async (client) => {
+    let beforePayment: Record<string, unknown> | null = null
     if (existingId) {
       const cur = await client.query(
-        `SELECT id, deleted_at FROM erp.payments WHERE id = $1 FOR UPDATE`,
+        `SELECT id, direction, customer_id, supplier_id, amount_cents::text AS amount_cents,
+                currency, rate_to_cny::text AS rate_to_cny,
+                amount_cny_cents::text AS amount_cny_cents, paid_on::text AS paid_on,
+                method, reference_no, note, deleted_at
+         FROM erp.payments WHERE id = $1 FOR UPDATE`,
         [existingId],
       )
       if (!cur.rows[0]) throw new ArApValidationError(['收付款记录不存在'])
       if (cur.rows[0].deleted_at) {
         throw new ArApValidationError(['已删除的收付款不能编辑，请先恢复'])
       }
+      const beforeAllocs = await client.query<{
+        order_id: string | null; sub_contract_id: string | null
+        incoming_invoice_id: string | null; amount_cents: string
+      }>(
+        `SELECT order_id, sub_contract_id, incoming_invoice_id, amount_cents::text
+         FROM erp.payment_allocations WHERE payment_id = $1`,
+        [existingId],
+      )
+      const row = cur.rows[0]
+      beforePayment = paymentAuditFields({
+        direction: row.direction,
+        customerId: row.customer_id,
+        supplierId: row.supplier_id,
+        amountCents: Number(row.amount_cents),
+        currency: row.currency,
+        rateToCny: row.rate_to_cny,
+        amountCnyCents: row.amount_cny_cents,
+        paidOn: row.paid_on,
+        method: row.method,
+        referenceNo: row.reference_no,
+        note: row.note,
+        allocations: beforeAllocs.rows.map((a) => ({
+          targetKind: a.order_id ? 'order' : a.sub_contract_id ? 'sub_contract' : 'incoming_invoice',
+          targetId: (a.order_id ?? a.sub_contract_id ?? a.incoming_invoice_id) as string,
+          amountCents: Number(a.amount_cents),
+        })),
+      })
     }
     const targets = await loadTargets(client, input, existingId ?? null)
     const errors = validateAllocations({
@@ -721,6 +787,17 @@ export async function savePayment(
           `合计 ${(allocSum / 100).toFixed(2)}，未核销 ${((input.amountCents - allocSum) / 100).toFixed(2)}`,
       ],
     )
+    await recordEntityAudit(client, {
+      entityType: 'payment',
+      entityId: id as string,
+      entityLabel: `${input.direction === 'in' ? '收款' : '付款'} ${input.currency} ${(input.amountCents / 100).toFixed(2)}`,
+      action: existingId ? 'update' : 'create',
+      actorId: userId,
+      orderId: singleOrderAllocationId(input.allocations),
+      customerId: input.customerId ?? null,
+      before: beforePayment,
+      after: paymentAuditFields({ ...input, rateToCny, amountCnyCents }),
+    })
     return { id: id as string }
   })
 }
@@ -800,6 +877,22 @@ export async function softDeletePayment(id: string, userId: string, restore = fa
           `${cur.rows[0].currency} ${(Number(cur.rows[0].cents) / 100).toFixed(2)}（核销随之${restore ? '恢复' : '失效'}）`,
       ],
     )
+    const allocOrder = await client.query<{ order_id: string | null }>(
+      `SELECT order_id FROM erp.payment_allocations
+       WHERE payment_id = $1 AND order_id IS NOT NULL`,
+      [id],
+    )
+    await recordEntityAudit(client, {
+      entityType: 'payment',
+      entityId: id,
+      entityLabel: `${cur.rows[0].direction === 'in' ? '收款' : '付款'} ${cur.rows[0].currency} ${(Number(cur.rows[0].cents) / 100).toFixed(2)}`,
+      action: restore ? 'restore' : 'delete',
+      actorId: userId,
+      orderId: allocOrder.rows.length === 1 ? allocOrder.rows[0].order_id : null,
+      customerId: cur.rows[0].customer_id ?? null,
+      before: { deleted: Boolean(cur.rows[0].deleted_at) },
+      after: { deleted: !restore },
+    })
   })
 }
 
@@ -809,13 +902,32 @@ export const termsSchema = z.object({
   termsDays: z.number().int().min(0).max(365),
 })
 
-export async function updatePaymentTerms(input: z.infer<typeof termsSchema>): Promise<void> {
+export async function updatePaymentTerms(
+  input: z.infer<typeof termsSchema>,
+  actorId?: string | null,
+): Promise<void> {
   const table = input.partyType === 'customer' ? 'erp.customers' : 'erp.suppliers'
-  const r = await query(`UPDATE ${table} SET payment_terms_days = $2 WHERE id = $1`, [
-    input.partyId,
-    input.termsDays,
-  ])
-  if (r.rowCount === 0) throw new ArApValidationError(['往来单位不存在'])
+  await withTransaction(async (client) => {
+    const cur = await client.query<{ name: string; payment_terms_days: number | null }>(
+      `SELECT name, payment_terms_days FROM ${table} WHERE id = $1 FOR UPDATE`,
+      [input.partyId],
+    )
+    if (!cur.rows[0]) throw new ArApValidationError(['往来单位不存在'])
+    await client.query(`UPDATE ${table} SET payment_terms_days = $2 WHERE id = $1`, [
+      input.partyId,
+      input.termsDays,
+    ])
+    await recordEntityAudit(client, {
+      entityType: input.partyType,
+      entityId: input.partyId,
+      entityLabel: cur.rows[0].name,
+      action: 'update',
+      actorId: actorId ?? null,
+      customerId: input.partyType === 'customer' ? input.partyId : null,
+      before: { paymentTermsDays: cur.rows[0].payment_terms_days },
+      after: { paymentTermsDays: input.termsDays },
+    })
+  })
 }
 
 // ─── 对账单 ──────────────────────────────────────────────────────────────────

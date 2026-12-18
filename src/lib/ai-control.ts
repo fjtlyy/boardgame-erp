@@ -185,6 +185,7 @@ export const AI_ACTION_REGISTRY: readonly AiActionDef[] = [
   { id: 'product_template.query', module: '配件模板', label: '查产品/配件模板', kind: 'query', permission: 'staff', confirmTier: 'direct', connected: true, examples: ['有哪些产品模板'] },
   { id: 'dieline_project.query', module: '刀线', label: '查刀线项目', kind: 'query', permission: 'staff', confirmTier: 'direct', connected: true, examples: ['有哪些刀线项目'] },
   { id: 'settings.query', module: '设置', label: '查提醒与文件必填设置', kind: 'query', permission: 'staff', confirmTier: 'direct', connected: true, examples: ['现在的提醒设置是什么'] },
+  { id: 'audit.order_history', module: '审计', label: '查订单变更历史（谁改了什么，仅管理员）', kind: 'query', permission: 'admin', confirmTier: 'direct', connected: true, examples: ['这个订单最近谁改了什么', 'BG-2026-001 的变更记录'] },
   // 不经自然语言执行（诚实标注原因，AI 给出页面入口引导）
   { id: 'file.upload', module: '文件单证', label: '上传订单文件', kind: 'create', permission: 'staff', confirmTier: 'direct', connected: false, pendingReason: '需在页面选择本地文件上传，AI 可定位到对应游戏/部件的上传位', examples: ['上传图稿'] },
   { id: 'invoice.upload_parse', module: '发票', label: '上传发票文件解析', kind: 'create', permission: 'admin', confirmTier: 'direct', connected: false, pendingReason: '需上传发票 PDF/图片文件，在进项发票页上传解析', examples: ['上传这张发票'] },

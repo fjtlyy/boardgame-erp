@@ -19,6 +19,7 @@ import {
 } from '@/lib/tax-rebate'
 import { todayShanghai } from '@/server/ar-ap'
 import { listExchangeRates } from '@/server/quote-profit'
+import { recordEntityAudit } from './entity-audit'
 
 /**
  * 出口退税跟踪服务端编排。全部入口仅管理员（路由/页面层校验，
@@ -550,6 +551,27 @@ export async function createRebateFromDeclaration(
        VALUES ($1, 'create', $2, $3)`,
       [id, userId, `由出口单证生成退税记录（退税率来源：${rateSource}）`],
     )
+    await recordEntityAudit(client, {
+      entityType: 'tax_rebate',
+      entityId: id,
+      entityLabel: d.contract_no ? `退税 ${d.contract_no}` : '退税记录',
+      action: 'create',
+      actorId: userId,
+      orderId: d.order_id,
+      before: null,
+      after: {
+        status: 'pending',
+        contractNo: d.contract_no,
+        hsCode,
+        exportAmountCents: amountCents,
+        currency: d.currency,
+        rateToCny,
+        exportCnyCents: cnyCents,
+        rebateRate,
+        rebateRateSource: rateSource,
+        shipmentId: d.shipment_id,
+      },
+    })
     return { id }
   })
 }
@@ -565,8 +587,21 @@ export async function updateRebateRecord(
     const cur = await client.query<{
       status: RebateStatus; deleted_at: string | null
       rebate_rate: string | null; rebate_rate_source: string | null
+      order_id: string; customs_no: string | null; export_date: string | null
+      contract_no: string | null; hs_code: string | null
+      export_amount_cents: string | null; currency: string
+      rate_to_cny: string | null; export_cny_cents: string | null
+      deductible_tax_cents: string | null; estimated_rebate_cents: string | null
+      declared_on: string | null; reviewed_on: string | null; received_on: string | null
+      received_amount_cents: string | null; agent_fee_cents: string; note: string | null
     }>(
-      `SELECT status, deleted_at::text AS deleted_at, rebate_rate::text, rebate_rate_source
+      `SELECT status, deleted_at::text AS deleted_at, rebate_rate::text, rebate_rate_source,
+              order_id, customs_no, export_date::text AS export_date, contract_no, hs_code,
+              export_amount_cents::text, currency, rate_to_cny::text,
+              export_cny_cents::text, deductible_tax_cents::text,
+              estimated_rebate_cents::text, declared_on::text AS declared_on,
+              reviewed_on::text AS reviewed_on, received_on::text AS received_on,
+              received_amount_cents::text, agent_fee_cents::text, note
        FROM erp.tax_rebate_records WHERE id = $1 FOR UPDATE`,
       [id],
     )
@@ -683,6 +718,13 @@ export async function updateRebateRecord(
         input.receivedAmountCents, input.agentFeeCents, input.note, userId, rateSource,
       ],
     )
+    const beforeLinks = await client.query<{
+      incoming_invoice_id: string; allocated_tax_cents: string
+    }>(
+      `SELECT incoming_invoice_id, allocated_tax_cents::text
+       FROM erp.tax_rebate_invoice_links WHERE record_id = $1 ORDER BY incoming_invoice_id`,
+      [id],
+    )
     await client.query(`DELETE FROM erp.tax_rebate_invoice_links WHERE record_id = $1`, [id])
     for (const link of input.invoiceLinks) {
       await client.query(
@@ -702,6 +744,60 @@ export async function updateRebateRecord(
             `（关联专票 ${input.invoiceLinks.length} 张）`,
       ],
     )
+    const num = (v: string | null) => (v === null ? null : Number(v))
+    await recordEntityAudit(client, {
+      entityType: 'tax_rebate',
+      entityId: id,
+      entityLabel: input.contractNo ? `退税 ${input.contractNo}` : '退税记录',
+      action: prev.status === input.status ? 'update' : 'status',
+      actorId: userId,
+      orderId: prev.order_id,
+      before: {
+        status: prev.status,
+        customsNo: prev.customs_no,
+        exportDate: prev.export_date,
+        contractNo: prev.contract_no,
+        hsCode: prev.hs_code,
+        exportAmountCents: num(prev.export_amount_cents),
+        currency: prev.currency,
+        rateToCny: num(prev.rate_to_cny),
+        exportCnyCents: num(prev.export_cny_cents),
+        rebateRate: num(prev.rebate_rate),
+        deductibleTaxCents: num(prev.deductible_tax_cents),
+        estimatedRebateCents: num(prev.estimated_rebate_cents),
+        declaredOn: prev.declared_on,
+        reviewedOn: prev.reviewed_on,
+        receivedOn: prev.received_on,
+        receivedAmountCents: num(prev.received_amount_cents),
+        agentFeeCents: Number(prev.agent_fee_cents),
+        note: prev.note,
+        invoiceLinks: beforeLinks.rows.map((l) => ({
+          invoiceId: l.incoming_invoice_id,
+          allocatedTaxCents: Number(l.allocated_tax_cents),
+        })),
+      },
+      after: {
+        status: input.status,
+        customsNo: input.customsNo,
+        exportDate: input.exportDate,
+        contractNo: input.contractNo,
+        hsCode: input.hsCode?.replace(/\D/g, '') || null,
+        exportAmountCents: input.exportAmountCents,
+        currency: input.currency,
+        rateToCny,
+        exportCnyCents: cnyCents,
+        rebateRate: input.rebateRate,
+        deductibleTaxCents: deductible,
+        estimatedRebateCents: estimated,
+        declaredOn: input.declaredOn,
+        reviewedOn: input.reviewedOn,
+        receivedOn: input.receivedOn,
+        receivedAmountCents: input.receivedAmountCents,
+        agentFeeCents: input.agentFeeCents,
+        note: input.note,
+        invoiceLinks: input.invoiceLinks,
+      },
+    })
     return { id }
   })
 }
@@ -714,8 +810,12 @@ export async function softDeleteRebateRecord(
   await withTransaction(async (client) => {
     const cur = await client.query<{
       customs_declaration_id: string; customs_no: string | null; deleted_at: string | null
+      order_id: string; status: string; contract_no: string | null
+      estimated_rebate_cents: string | null; received_amount_cents: string | null
     }>(
-      `SELECT customs_declaration_id, customs_no, deleted_at::text AS deleted_at
+      `SELECT customs_declaration_id, customs_no, deleted_at::text AS deleted_at,
+              order_id, status, contract_no, estimated_rebate_cents::text,
+              received_amount_cents::text
        FROM erp.tax_rebate_records WHERE id = $1 FOR UPDATE`,
       [id],
     )
@@ -809,6 +909,30 @@ export async function softDeleteRebateRecord(
        VALUES ($1, $2, $3, $4)`,
       [id, restore ? 'restore' : 'delete', userId, restore ? '恢复退税记录' : '软删除退税记录'],
     )
+    await recordEntityAudit(client, {
+      entityType: 'tax_rebate',
+      entityId: id,
+      entityLabel: row.contract_no ? `退税 ${row.contract_no}` : '退税记录',
+      action: restore ? 'restore' : 'delete',
+      actorId: userId,
+      orderId: row.order_id,
+      before: {
+        deleted: Boolean(row.deleted_at),
+        status: row.status,
+        estimatedRebateCents:
+          row.estimated_rebate_cents === null ? null : Number(row.estimated_rebate_cents),
+        receivedAmountCents:
+          row.received_amount_cents === null ? null : Number(row.received_amount_cents),
+      },
+      after: {
+        deleted: !restore,
+        status: row.status,
+        estimatedRebateCents:
+          row.estimated_rebate_cents === null ? null : Number(row.estimated_rebate_cents),
+        receivedAmountCents:
+          row.received_amount_cents === null ? null : Number(row.received_amount_cents),
+      },
+    })
   })
 }
 
@@ -818,31 +942,114 @@ export async function saveRebateSettings(
   input: z.infer<typeof rebateSettingsSchema>,
   userId: string,
 ): Promise<void> {
-  await query(
-    `INSERT INTO erp.tax_rebate_settings (id, default_rebate_rate, warn_days, overdue_days, updated_by)
-     VALUES (1, $1, $2, $3, $4)
-     ON CONFLICT (id) DO UPDATE SET default_rebate_rate = EXCLUDED.default_rebate_rate,
-       warn_days = EXCLUDED.warn_days, overdue_days = EXCLUDED.overdue_days,
-       updated_by = EXCLUDED.updated_by`,
-    [input.defaultRebateRate, input.warnDays, input.overdueDays, userId],
-  )
+  await withTransaction(async (client) => {
+    const cur = await client.query<{
+      default_rebate_rate: string; warn_days: number; overdue_days: number
+    }>(
+      `SELECT default_rebate_rate::text, warn_days, overdue_days
+       FROM erp.tax_rebate_settings WHERE id = 1 FOR UPDATE`,
+    )
+    await client.query(
+      `INSERT INTO erp.tax_rebate_settings (id, default_rebate_rate, warn_days, overdue_days, updated_by)
+       VALUES (1, $1, $2, $3, $4)
+       ON CONFLICT (id) DO UPDATE SET default_rebate_rate = EXCLUDED.default_rebate_rate,
+         warn_days = EXCLUDED.warn_days, overdue_days = EXCLUDED.overdue_days,
+         updated_by = EXCLUDED.updated_by`,
+      [input.defaultRebateRate, input.warnDays, input.overdueDays, userId],
+    )
+    await recordEntityAudit(client, {
+      entityType: 'tax_rebate_settings',
+      entityId: null,
+      entityLabel: '退税设置',
+      action: cur.rows[0] ? 'update' : 'create',
+      actorId: userId,
+      before: cur.rows[0]
+        ? {
+            defaultRebateRate: Number(cur.rows[0].default_rebate_rate),
+            warnDays: cur.rows[0].warn_days,
+            overdueDays: cur.rows[0].overdue_days,
+          }
+        : null,
+      after: {
+        defaultRebateRate: input.defaultRebateRate,
+        warnDays: input.warnDays,
+        overdueDays: input.overdueDays,
+      },
+    })
+  })
 }
 
 export async function saveRebateRate(
   input: z.infer<typeof rebateRateSchema>,
   userId: string,
 ): Promise<void> {
-  await query(
-    `INSERT INTO erp.tax_rebate_rates (hs_code, product_name, rebate_rate, note, created_by, updated_by)
-     VALUES ($1,$2,$3,$4,$5,$5)
-     ON CONFLICT (hs_code) DO UPDATE SET product_name = EXCLUDED.product_name,
-       rebate_rate = EXCLUDED.rebate_rate, note = EXCLUDED.note, updated_by = EXCLUDED.updated_by`,
-    [input.hsCode, input.productName, input.rebateRate, input.note, userId],
-  )
+  await withTransaction(async (client) => {
+    const cur = await client.query<{
+      id: string; product_name: string | null; rebate_rate: string; note: string | null
+    }>(
+      `SELECT id, product_name, rebate_rate::text, note
+       FROM erp.tax_rebate_rates WHERE hs_code = $1 FOR UPDATE`,
+      [input.hsCode],
+    )
+    const up = await client.query<{ id: string }>(
+      `INSERT INTO erp.tax_rebate_rates (hs_code, product_name, rebate_rate, note, created_by, updated_by)
+       VALUES ($1,$2,$3,$4,$5,$5)
+       ON CONFLICT (hs_code) DO UPDATE SET product_name = EXCLUDED.product_name,
+         rebate_rate = EXCLUDED.rebate_rate, note = EXCLUDED.note, updated_by = EXCLUDED.updated_by
+       RETURNING id`,
+      [input.hsCode, input.productName, input.rebateRate, input.note, userId],
+    )
+    await recordEntityAudit(client, {
+      entityType: 'tax_rebate_rate',
+      entityId: up.rows[0].id,
+      entityLabel: `HS ${input.hsCode} 退税率`,
+      action: cur.rows[0] ? 'update' : 'create',
+      actorId: userId,
+      before: cur.rows[0]
+        ? {
+            hsCode: input.hsCode,
+            productName: cur.rows[0].product_name,
+            rebateRate: Number(cur.rows[0].rebate_rate),
+            note: cur.rows[0].note,
+          }
+        : null,
+      after: {
+        hsCode: input.hsCode,
+        productName: input.productName,
+        rebateRate: input.rebateRate,
+        note: input.note,
+      },
+    })
+  })
 }
 
-export async function deleteRebateRate(id: string): Promise<void> {
-  await query(`DELETE FROM erp.tax_rebate_rates WHERE id = $1`, [id])
+export async function deleteRebateRate(id: string, actorId?: string | null): Promise<void> {
+  await withTransaction(async (client) => {
+    const cur = await client.query<{
+      hs_code: string; product_name: string | null; rebate_rate: string; note: string | null
+    }>(
+      `SELECT hs_code, product_name, rebate_rate::text, note
+       FROM erp.tax_rebate_rates WHERE id = $1 FOR UPDATE`,
+      [id],
+    )
+    await client.query(`DELETE FROM erp.tax_rebate_rates WHERE id = $1`, [id])
+    if (cur.rows[0]) {
+      await recordEntityAudit(client, {
+        entityType: 'tax_rebate_rate',
+        entityId: id,
+        entityLabel: `HS ${cur.rows[0].hs_code} 退税率`,
+        action: 'delete',
+        actorId: actorId ?? null,
+        before: {
+          hsCode: cur.rows[0].hs_code,
+          productName: cur.rows[0].product_name,
+          rebateRate: Number(cur.rows[0].rebate_rate),
+          note: cur.rows[0].note,
+        },
+        after: null,
+      })
+    }
+  })
 }
 
 // ─── 首页提醒（仅管理员，表未迁移时由首页 catch 降级）──────────────────────────

@@ -30,7 +30,7 @@ export async function PATCH(
     if (!parsed.success) {
       return NextResponse.json({ ok: false, error: '数据校验失败' }, { status: 400 })
     }
-    const ok = await updateQuoteStatus(id, parsed.data.status)
+    const ok = await updateQuoteStatus(id, parsed.data.status, admin.id)
     return NextResponse.json({ ok }, { status: ok ? 200 : 409 })
   } catch (e) {
     if (e instanceof Error && /报价|客户/.test(e.message)) {

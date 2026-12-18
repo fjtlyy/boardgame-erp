@@ -14,6 +14,7 @@ import {
   type QuoteEstimate,
 } from '@/lib/quote-profit'
 import { normalizeProductName } from '@/lib/smart-order-entry'
+import { recordEntityAudit } from './entity-audit'
 
 /**
  * 报价成本与利润测算服务端编排。全部入口仅管理员（路由/页面层校验，
@@ -448,7 +449,8 @@ export async function saveQuote(
   input: z.infer<typeof saveQuoteSchema>,
   userId: string,
 ): Promise<{ id: string; code: string }> {
-  const r = await query<{ id: string; code: string }>(
+  return withTransaction(async (client) => {
+  const r = await client.query<{ id: string; code: string }>(
     `INSERT INTO erp.quotes
        (code, customer_id, customer_name, game_name, sets, currency,
         estimated_unit_cost_cents, estimated_total_cost_cents,
@@ -476,7 +478,34 @@ export async function saveQuote(
       userId,
     ],
   )
+  await recordEntityAudit(client, {
+    entityType: 'quote',
+    entityId: r.rows[0].id,
+    entityLabel: `${r.rows[0].code} ${input.gameName}`,
+    action: 'create',
+    actorId: userId,
+    customerId: input.customerId ?? null,
+    before: null,
+    after: {
+      code: r.rows[0].code,
+      customerId: input.customerId ?? null,
+      customerName: input.customerName ?? null,
+      gameName: input.gameName,
+      sets: input.sets,
+      currency: input.currency,
+      estimatedUnitCostCents: input.estimatedUnitCostCents ?? null,
+      quoteUnitPriceCents: input.quoteUnitPriceCents ?? null,
+      quoteTotalCents:
+        input.quoteUnitPriceCents != null ? input.quoteUnitPriceCents * input.sets : null,
+      targetMargin: input.targetMargin ?? null,
+      validUntil: input.validUntil ?? null,
+      status: 'draft',
+      notes: input.notes ?? null,
+      components: input.components ?? [],
+    },
+  })
   return r.rows[0]
+  })
 }
 
 export async function listQuotes(): Promise<QuoteRecord[]> {
@@ -531,12 +560,51 @@ export const quoteStatusSchema = z.object({
   status: z.enum(['draft', 'sent', 'accepted', 'expired']),
 })
 
-export async function updateQuoteStatus(id: string, status: string): Promise<boolean> {
-  const r = await query(
-    `UPDATE erp.quotes SET status = $2 WHERE id = $1 AND status <> 'converted'`,
-    [id, status],
-  )
-  return (r.rowCount ?? 0) > 0
+export async function updateQuoteStatus(
+  id: string,
+  status: string,
+  actorId?: string | null,
+): Promise<boolean> {
+  return withTransaction(async (client) => {
+    const cur = await client.query<{
+      code: string; game_name: string; status: string; customer_id: string | null
+      sets: number; currency: string; quote_total_cents: string | null
+    }>(
+      `SELECT code, game_name, status, customer_id, sets, currency,
+              quote_total_cents::text AS quote_total_cents
+       FROM erp.quotes WHERE id = $1 FOR UPDATE`,
+      [id],
+    )
+    if (!cur.rows[0] || cur.rows[0].status === 'converted') return false
+    const r = await client.query(
+      `UPDATE erp.quotes SET status = $2 WHERE id = $1 AND status <> 'converted'`,
+      [id, status],
+    )
+    if ((r.rowCount ?? 0) === 0) return false
+    await recordEntityAudit(client, {
+      entityType: 'quote',
+      entityId: id,
+      entityLabel: `${cur.rows[0].code} ${cur.rows[0].game_name}`,
+      action: 'status',
+      actorId: actorId ?? null,
+      customerId: cur.rows[0].customer_id,
+      before: {
+        status: cur.rows[0].status,
+        sets: cur.rows[0].sets,
+        currency: cur.rows[0].currency,
+        quoteTotalCents:
+          cur.rows[0].quote_total_cents === null ? null : Number(cur.rows[0].quote_total_cents),
+      },
+      after: {
+        status,
+        sets: cur.rows[0].sets,
+        currency: cur.rows[0].currency,
+        quoteTotalCents:
+          cur.rows[0].quote_total_cents === null ? null : Number(cur.rows[0].quote_total_cents),
+      },
+    })
+    return true
+  })
 }
 
 /** 报价转订单：建草稿订单带入客户/标题/币种/总金额/配件快照，报价标记 converted。 */
@@ -582,6 +650,54 @@ export async function convertQuoteToOrder(
       `UPDATE erp.quotes SET status = 'converted', converted_order_id = $2 WHERE id = $1`,
       [quoteId, or.rows[0].id],
     )
+    await recordEntityAudit(client, {
+      entityType: 'quote',
+      entityId: quoteId,
+      entityLabel: `${quote.code} ${quote.game_name}`,
+      action: 'convert',
+      actorId: userId,
+      orderId: or.rows[0].id,
+      customerId: quote.customer_id,
+      before: {
+        status: quote.status,
+        convertedOrderId: null,
+        sets: quote.sets,
+        currency: quote.currency,
+        quoteTotalCents:
+          quote.quote_total_cents === null ? null : Number(quote.quote_total_cents),
+      },
+      after: {
+        status: 'converted',
+        convertedOrderId: or.rows[0].id,
+        convertedOrderCode: or.rows[0].code,
+        sets: quote.sets,
+        currency: quote.currency,
+        quoteTotalCents:
+          quote.quote_total_cents === null ? null : Number(quote.quote_total_cents),
+      },
+    })
+    await recordEntityAudit(client, {
+      entityType: 'order',
+      entityId: or.rows[0].id,
+      entityLabel: `${or.rows[0].code} ${quote.game_name}`,
+      action: 'create',
+      actorId: userId,
+      orderId: or.rows[0].id,
+      customerId: quote.customer_id,
+      before: null,
+      after: {
+        code: or.rows[0].code,
+        title: quote.game_name,
+        customerId: quote.customer_id,
+        currency: quote.currency,
+        totalAmount:
+          quote.quote_total_cents === null ? null : Number(quote.quote_total_cents) / 100,
+        status: 'draft',
+        fromQuoteCode: quote.code,
+        sets: quote.sets,
+        components: { items },
+      },
+    })
     return { orderId: or.rows[0].id, orderCode: or.rows[0].code }
   })
 }

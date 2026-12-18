@@ -45,6 +45,14 @@ import { parseSmartOrderEntry } from './smart-order-entry'
 import { loadTaxRebateAlerts } from './tax-rebate'
 import { matchCardDies } from './card-dies'
 import { buildBatch2Reply } from './ai-control-batch2'
+import {
+  AUDIT_ACTION_LABELS,
+  AUDIT_ENTITY_LABELS,
+  AUDIT_SOURCE_LABELS,
+  isOrderAuditQuestion,
+  summarizeAuditDiff,
+} from '@/lib/entity-audit'
+import { listOrderAuditHistory } from './entity-audit'
 import { buildBatch3Reply } from './ai-control-batch3'
 import {
   aiCoverage,
@@ -501,6 +509,52 @@ async function runDashboardAssistantInner(input: {
       contextOrderId: pageContext?.orderId ?? null,
       contextLabels,
       warnings: [],
+    })
+  }
+  // 通用审计查询（仅管理员）：「这个订单最近谁改了什么」
+  if (isOrderAuditQuestion(text)) {
+    if (!isAdmin) {
+      return emptyReply({
+        intent: 'audit_query',
+        message: '订单变更历史含金额等敏感变更，仅管理员可查，我不能为你查询。',
+        contextLabels,
+      })
+    }
+    const ref = parseOrderReference(text, input.context?.lastOrders ?? [])
+    const target = pageContext?.orderId
+      ? { id: pageContext.orderId, code: '' }
+      : await resolveTargetOrderId(ref)
+    if (!target) {
+      return emptyReply({
+        intent: 'audit_query',
+        message:
+          '请指明要查哪张订单的变更历史（例如带上订单号，或先打开订单详情再问「这个订单最近谁改了什么」）。也可以去审计记录页按订单号筛选。',
+        links: [{ href: '/audit', label: '打开审计记录' }],
+        contextLabels,
+      })
+    }
+    const history = await listOrderAuditHistory(target.id, 20)
+    if (history.length === 0) {
+      return emptyReply({
+        intent: 'audit_query',
+        message:
+          '这张订单暂无审计记录。审计从迁移 0049 部署后开始记录，之前的变更不会补录；部署后的人工/AI/导入变更都会出现在这里。',
+        links: [{ href: '/audit', label: '打开审计记录' }],
+        contextLabels,
+      })
+    }
+    const lines = history.map((row) => {
+      const when = row.createdAt.slice(0, 16).replace('T', ' ')
+      const who = row.actorName ?? '未知操作人'
+      const diff = summarizeAuditDiff(row.before, row.after, row.changedFields, 3).join('；')
+      return `${when} ${who}（${AUDIT_SOURCE_LABELS[row.source]}）${AUDIT_ACTION_LABELS[row.action]}${AUDIT_ENTITY_LABELS[row.entityType]}${row.entityLabel ? `「${row.entityLabel}」` : ''}：${diff}`
+    })
+    return emptyReply({
+      intent: 'audit_query',
+      message: `这张订单最近 ${history.length} 条变更（新→旧）：`,
+      summaryLines: lines,
+      links: [{ href: '/audit', label: '打开审计记录看全部' }],
+      contextLabels,
     })
   }
   // 全覆盖总控第三批：客户供应商/字典/文件单证/订纸/报表导出，确定性规则不依赖模型

@@ -2,7 +2,8 @@
 
 import { z } from 'zod'
 
-import { query } from '@/lib/db'
+import { query, withTransaction } from '@/lib/db'
+import { recordEntityAudit } from './entity-audit'
 import { normalizeTaxRegistrationNo } from '@/lib/db-audit-batch1'
 import { logServerError, genericActionError } from '@/lib/server-errors'
 import {
@@ -129,7 +130,7 @@ async function taxNoConflict(
 }
 
 export async function createSupplier(input: NewSupplierInput): Promise<SupplierMutationResult> {
-  await requireUser()
+  const user = await requireUser()
   const parsed = NewSupplierSchema.safeParse(input)
   if (!parsed.success) {
     return {
@@ -145,34 +146,47 @@ export async function createSupplier(input: NewSupplierInput): Promise<SupplierM
     }
   }
   try {
-    const r = await query<Row>(
-      `INSERT INTO erp.suppliers
-         (code, name, category, tax_registration_no, contact_person, phone, email, country, capabilities, rating, notes)
-       VALUES ($1, $2, $3::erp.supplier_category, $4, $5, $6, NULLIF($7,''), $8,
-               COALESCE($9::text[], ARRAY[]::text[]), $10, $11)
-       RETURNING ${ALL_COLS}`,
-      [
-        data.code,
-        data.name,
-        data.category,
-        data.taxRegistrationNo ?? null,
-        data.contactPerson ?? null,
-        data.phone ?? null,
-        data.email ?? null,
-        data.country ?? null,
-        data.capabilities ?? null,
-        data.rating ?? null,
-        data.notes ?? null,
-      ],
-    )
-    return { ok: true, supplier: rowToSupplier(r.rows[0]) }
+    const supplier = await withTransaction(async (client) => {
+      const r = await client.query<Row>(
+        `INSERT INTO erp.suppliers
+           (code, name, category, tax_registration_no, contact_person, phone, email, country, capabilities, rating, notes)
+         VALUES ($1, $2, $3::erp.supplier_category, $4, $5, $6, NULLIF($7,''), $8,
+                 COALESCE($9::text[], ARRAY[]::text[]), $10, $11)
+         RETURNING ${ALL_COLS}`,
+        [
+          data.code,
+          data.name,
+          data.category,
+          data.taxRegistrationNo ?? null,
+          data.contactPerson ?? null,
+          data.phone ?? null,
+          data.email ?? null,
+          data.country ?? null,
+          data.capabilities ?? null,
+          data.rating ?? null,
+          data.notes ?? null,
+        ],
+      )
+      const created = rowToSupplier(r.rows[0])
+      await recordEntityAudit(client, {
+        entityType: 'supplier',
+        entityId: created.id,
+        entityLabel: `${created.code} ${created.name}`,
+        action: 'create',
+        actorId: user.id,
+        before: null,
+        after: { ...created },
+      })
+      return created
+    })
+    return { ok: true, supplier }
   } catch (e) {
     return { ok: false, errors: [{ path: [], message: friendly(e) }] }
   }
 }
 
 export async function updateSupplier(input: UpdateSupplierInput): Promise<SupplierMutationResult> {
-  await requireUser()
+  const user = await requireUser()
   const parsed = UpdateSupplierSchema.safeParse(input)
   if (!parsed.success) {
     return {
@@ -188,8 +202,14 @@ export async function updateSupplier(input: UpdateSupplierInput): Promise<Suppli
     }
   }
   try {
-    const r = await query<Row>(
-      `UPDATE erp.suppliers SET
+    const supplier = await withTransaction(async (client) => {
+      const cur = await client.query<Row>(
+        `SELECT ${ALL_COLS} FROM erp.suppliers WHERE id = $1 FOR UPDATE`,
+        [id],
+      )
+      if (!cur.rows[0]) return null
+      const r = await client.query<Row>(
+        `UPDATE erp.suppliers SET
          code           = COALESCE($2, code),
          name           = COALESCE($3, name),
          category       = COALESCE($4::erp.supplier_category, category),
@@ -203,27 +223,39 @@ export async function updateSupplier(input: UpdateSupplierInput): Promise<Suppli
          capabilities   = COALESCE($10::text[], capabilities),
          rating         = COALESCE($11, rating),
          notes          = COALESCE($12, notes)
-       WHERE id = $1
-       RETURNING ${ALL_COLS}`,
-      [
-        id,
-        d.code ?? null,
-        d.name ?? null,
-        d.category ?? null,
-        d.taxRegistrationNo ?? null,
-        d.contactPerson ?? null,
-        d.phone ?? null,
-        d.email ?? null,
-        d.country ?? null,
-        d.capabilities ?? null,
-        d.rating ?? null,
-        d.notes ?? null,
-      ],
-    )
-    if (r.rows.length === 0) {
+         WHERE id = $1
+         RETURNING ${ALL_COLS}`,
+        [
+          id,
+          d.code ?? null,
+          d.name ?? null,
+          d.category ?? null,
+          d.taxRegistrationNo ?? null,
+          d.contactPerson ?? null,
+          d.phone ?? null,
+          d.email ?? null,
+          d.country ?? null,
+          d.capabilities ?? null,
+          d.rating ?? null,
+          d.notes ?? null,
+        ],
+      )
+      const updated = rowToSupplier(r.rows[0])
+      await recordEntityAudit(client, {
+        entityType: 'supplier',
+        entityId: id,
+        entityLabel: `${updated.code} ${updated.name}`,
+        action: 'update',
+        actorId: user.id,
+        before: { ...rowToSupplier(cur.rows[0]) },
+        after: { ...updated },
+      })
+      return updated
+    })
+    if (!supplier) {
       return { ok: false, errors: [{ path: ['id'], message: '供应商不存在' }] }
     }
-    return { ok: true, supplier: rowToSupplier(r.rows[0]) }
+    return { ok: true, supplier }
   } catch (e) {
     return { ok: false, errors: [{ path: [], message: friendly(e) }] }
   }
@@ -244,14 +276,32 @@ async function setSupplierActive(id: string, active: boolean): Promise<SupplierM
     return { ok: false, errors: [{ path: [], message: '需要管理员权限' }] }
   }
   try {
-    const r = await query<Row>(
-      `UPDATE erp.suppliers SET active = $2 WHERE id = $1 RETURNING ${ALL_COLS}`,
-      [id, active],
-    )
-    if (r.rows.length === 0) {
+    const supplier = await withTransaction(async (client) => {
+      const cur = await client.query<Row>(
+        `SELECT ${ALL_COLS} FROM erp.suppliers WHERE id = $1 FOR UPDATE`,
+        [id],
+      )
+      if (!cur.rows[0]) return null
+      const r = await client.query<Row>(
+        `UPDATE erp.suppliers SET active = $2 WHERE id = $1 RETURNING ${ALL_COLS}`,
+        [id, active],
+      )
+      const updated = rowToSupplier(r.rows[0])
+      await recordEntityAudit(client, {
+        entityType: 'supplier',
+        entityId: id,
+        entityLabel: `${updated.code} ${updated.name}`,
+        action: active ? 'restore' : 'archive',
+        actorId: admin.id,
+        before: { active: cur.rows[0].active },
+        after: { active },
+      })
+      return updated
+    })
+    if (!supplier) {
       return { ok: false, errors: [{ path: ['id'], message: '供应商不存在' }] }
     }
-    return { ok: true, supplier: rowToSupplier(r.rows[0]) }
+    return { ok: true, supplier }
   } catch (e) {
     return { ok: false, errors: [{ path: [], message: friendly(e) }] }
   }

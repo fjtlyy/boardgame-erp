@@ -18,6 +18,7 @@ import {
   PackagePlus,
   Receipt,
   Scissors,
+  ScrollText,
   Scale,
   TrendingUp,
   Users,
@@ -50,6 +51,8 @@ const mainNav = [
   { href: '/finance', label: '应收应付', icon: Scale, adminOnly: true, match: (p: string) => p.startsWith('/finance') },
   // 退税数据仅管理员可见
   { href: '/tax-rebates', label: '退税跟踪', icon: Landmark, adminOnly: true, match: (p: string) => p.startsWith('/tax-rebates') },
+  // 审计记录含金额变更，仅管理员可见
+  { href: '/audit', label: '审计记录', icon: ScrollText, adminOnly: true, match: (p: string) => p.startsWith('/audit') },
   { href: '/card-dies', label: '已有刀模', icon: Scissors, match: (p: string) => p.startsWith('/card-dies') },
   { href: '/#accessories', label: '配件表单', icon: Boxes, match: (p: string) => p.startsWith('/accessories') },
 ] as const
