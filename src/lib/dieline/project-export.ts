@@ -9,12 +9,20 @@ import {
   type DielineLayerOptions,
 } from './types'
 
+export type DielineProjectExportFile = {
+  componentId: string
+  path: string
+  fileName: string
+  content: string | Uint8Array
+}
+
 export type DielineProjectExportResult = {
   blob: Blob
   fileName: string
   componentCount: number
   fileCount: number
   manifest: DielineProjectExportManifest
+  componentFiles: DielineProjectExportFile[]
 }
 
 export type DielineProjectExportManifest = {
@@ -24,6 +32,7 @@ export type DielineProjectExportManifest = {
     id: string
     name: string
     notes: string
+    order?: DielineProject['order']
   }
   calibration?: DielineCalibrationProfile
   components: Array<{
@@ -97,6 +106,7 @@ export async function exportDielineProjectPack(
   const layers = options.layers ?? DEFAULT_LAYER_OPTIONS
   const exportedAt = options.exportedAt ?? new Date().toISOString()
   const files: Array<{ name: string; content: string | Uint8Array }> = []
+  const componentExportFiles: DielineProjectExportFile[] = []
   const manifestComponents: DielineProjectExportManifest['components'] = []
   const errors: string[] = []
 
@@ -116,6 +126,12 @@ export async function exportDielineProjectPack(
         const path = `${folder}/${name}`
         files.push({ name: path, content })
         componentFiles.push(path)
+        componentExportFiles.push({
+          componentId: component.id,
+          path,
+          fileName: name.split('/').pop() ?? name,
+          content,
+        })
       }
 
       const annotatedPdf = dielineDocToPdf(doc, { mode: 'annotated', layers })
@@ -191,6 +207,7 @@ export async function exportDielineProjectPack(
       id: project.id,
       name: project.name,
       notes: project.notes,
+      order: project.order,
     },
     calibration: options.calibrationProfile,
     components: manifestComponents,
@@ -201,6 +218,9 @@ export async function exportDielineProjectPack(
     '',
     `Project: ${project.name}`,
     project.notes ? `Project notes: ${project.notes}` : '',
+    project.order
+      ? `Linked order: ${project.order.code} / ${project.order.customerName} / ${project.order.title}`
+      : '',
     `Exported at: ${exportedAt}`,
     `Components: ${manifestComponents.length}`,
     options.calibrationProfile
@@ -250,5 +270,6 @@ export async function exportDielineProjectPack(
     componentCount: manifestComponents.length,
     fileCount: allFiles.length,
     manifest,
+    componentFiles: componentExportFiles,
   }
 }

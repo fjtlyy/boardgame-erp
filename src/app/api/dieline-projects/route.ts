@@ -6,6 +6,7 @@ import {
   deleteDielineProject,
   DielineProjectConflictError,
   listDielineProjects,
+  searchDielineProjectOrders,
   upsertDielineProject,
 } from '@/server/dieline-projects'
 
@@ -13,10 +14,15 @@ export const dynamic = 'force-dynamic'
 
 const MAX_PROJECT_REQUEST_BYTES = 512 * 1024
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   const user = await getCurrentUser()
   if (!user) return NextResponse.json({ ok: false, error: 'UNAUTHORIZED' }, { status: 401 })
   try {
+    const ordersKeyword = req.nextUrl.searchParams.get('orders')
+    if (ordersKeyword !== null) {
+      const orders = await searchDielineProjectOrders(ordersKeyword)
+      return NextResponse.json({ ok: true, orders })
+    }
     const result = await listDielineProjects()
     return NextResponse.json({ ok: true, ...result, isAdmin: user.role === 'admin' })
   } catch (error) {

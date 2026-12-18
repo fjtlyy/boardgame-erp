@@ -63,6 +63,8 @@ const EXTENSION_MIMES: Record<string, readonly string[]> = {
   xlsx: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
   txt: ['text/plain'],
   csv: ['text/csv', 'text/plain'],
+  dxf: ['application/dxf', 'image/vnd.dxf', 'text/plain'],
+  json: ['application/json', 'text/json', 'text/plain'],
 }
 
 const GENERIC_MIMES = new Set(['', 'application/octet-stream', 'binary/octet-stream'])

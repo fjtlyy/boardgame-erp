@@ -21,6 +21,25 @@ export type DielineProjectComponent = {
   quantity: number
   notes: string
   updatedAt: string
+  orderComponentId?: string
+}
+
+export type DielineProjectOrderScope = {
+  productGroup: string | null
+  productName: string | null
+  componentId: string
+  componentType: string
+  label: string
+}
+
+export type DielineProjectOrder = {
+  id: string
+  code: string
+  title: string
+  customerName: string
+  status: string
+  games: string[]
+  scopes: DielineProjectOrderScope[]
 }
 
 export type DielineProject = {
@@ -34,6 +53,7 @@ export type DielineProject = {
   dbRevision?: number
   dbUpdatedAt?: string
   updatedByName?: string
+  order?: DielineProjectOrder
 }
 
 const TEMPLATE_IDS = DIELINE_CATALOG.map((item) => item.id) as [V2TemplateId, ...V2TemplateId[]]
@@ -52,6 +72,7 @@ const ComponentSchema = z.object({
   quantity: z.number().int().min(1).max(100000).optional().default(1),
   notes: z.string().max(500).optional().default(''),
   updatedAt: z.string().max(40).optional().default(''),
+  orderComponentId: z.string().trim().min(1).max(100).optional(),
 })
 
 export const DielineProjectSchema = z.object({
@@ -65,6 +86,28 @@ export const DielineProjectSchema = z.object({
   dbRevision: z.number().int().min(1).optional(),
   dbUpdatedAt: z.string().max(40).optional(),
   updatedByName: z.string().max(80).optional(),
+  order: z
+    .object({
+      id: z.string().uuid(),
+      code: z.string().trim().min(1).max(80),
+      title: z.string().trim().max(200),
+      customerName: z.string().trim().max(200),
+      status: z.string().trim().max(40),
+      games: z.array(z.string().trim().min(1).max(100)).max(50).default([]),
+      scopes: z
+        .array(
+          z.object({
+            productGroup: z.string().max(100).nullable(),
+            productName: z.string().max(100).nullable(),
+            componentId: z.string().min(1).max(100),
+            componentType: z.string().min(1).max(40),
+            label: z.string().min(1).max(120),
+          }),
+        )
+        .max(200)
+        .default([]),
+    })
+    .optional(),
 })
 
 export function validateDielineProject(value: unknown): DielineProject | null {
@@ -204,4 +247,76 @@ export function changedProjects(
       })
     return comparable(old) !== comparable(project)
   })
+}
+
+
+const TEMPLATE_ORDER_TYPES: Record<string, string[]> = {
+  packaging: ['box'],
+  cards: ['card'],
+  boardgame: ['custom', 'box', 'card', 'manual'],
+  publishing: ['manual', 'custom'],
+  commercial: ['custom', 'manual'],
+}
+
+export function suggestOrderComponentId(
+  component: DielineProjectComponent,
+  order: DielineProjectOrder | undefined,
+): string | undefined {
+  if (!order?.scopes.length) return undefined
+  if (
+    component.orderComponentId &&
+    order.scopes.some((scope) => scope.componentId === component.orderComponentId)
+  ) {
+    return component.orderComponentId
+  }
+  let pool = order.scopes
+  if (component.gameName.trim()) {
+    pool = pool.filter((scope) => scope.productName === component.gameName.trim())
+  } else {
+    const games = [...new Set(pool.map((scope) => scope.productName).filter(Boolean))]
+    if (games.length > 1) return undefined
+  }
+  const catalog = DIELINE_CATALOG.find((item) => item.id === component.templateId)
+  const types = catalog ? (TEMPLATE_ORDER_TYPES[catalog.category] ?? []) : []
+  const typed = pool.filter((scope) => types.includes(scope.componentType))
+  if (typed.length === 1) return typed[0].componentId
+  const name = component.name.trim().toLowerCase()
+  const named = typed.filter((scope) => {
+    const label = scope.label.replace(/（.*）$/, '').trim().toLowerCase()
+    return label.length >= 2 && (name.includes(label) || label.includes(name))
+  })
+  return named.length === 1 ? named[0].componentId : undefined
+}
+
+
+export type OrderArtworkFileLike = {
+  id: string
+  category: string
+  componentId: string | null
+  fileName: string
+  mimeType: string
+  version: number
+  isCurrent: boolean
+  deletedAt: string | null
+}
+
+export function orderArtworkFilesForComponent<T extends OrderArtworkFileLike>(
+  files: readonly T[],
+  orderComponentId: string,
+): T[] {
+  return files
+    .filter(
+      (file) =>
+        file.category === 'artwork' &&
+        file.componentId === orderComponentId &&
+        file.isCurrent &&
+        !file.deletedAt,
+    )
+    .sort((a, b) => a.fileName.localeCompare(b.fileName) || b.version - a.version)
+}
+
+export function isLoadableArtworkMime(mimeType: string): boolean {
+  return ['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml', 'image/gif', 'image/bmp'].includes(
+    mimeType,
+  )
 }

@@ -17,6 +17,7 @@ import {
 } from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
+import { DieMatchHint } from '@/components/die-match-hint'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -85,8 +86,13 @@ import {
   moveProjectComponent,
   parseDielineProjects,
   projectComponentSummary,
+  isLoadableArtworkMime,
+  orderArtworkFilesForComponent,
+  suggestOrderComponentId,
+  type OrderArtworkFileLike,
   type DielineProject,
   type DielineProjectComponent,
+  type DielineProjectOrder,
 } from '@/lib/dieline/projects'
 import {
   DEFAULT_TEMPLATE_PARAMS,
@@ -773,6 +779,15 @@ export function BoxTool() {
   const [projectDbMigrated, setProjectDbMigrated] = useState(false)
   const [projectDbAdmin, setProjectDbAdmin] = useState(false)
   const [projectSyncing, setProjectSyncing] = useState(false)
+  const [projectOrderSearch, setProjectOrderSearch] = useState('')
+  const [projectOrderResults, setProjectOrderResults] = useState<DielineProjectOrder[]>([])
+  const [pendingProjectOrder, setPendingProjectOrder] = useState<DielineProjectOrder | null>(null)
+  const [projectOrderSearching, setProjectOrderSearching] = useState(false)
+  const [orderArtworkFiles, setOrderArtworkFiles] = useState<
+    Array<OrderArtworkFileLike & { sizeBytes: number; productName: string | null; componentLabel: string | null }>
+  >([])
+  const [orderArtworkSource, setOrderArtworkSource] = useState('')
+  const [orderArtworkLoading, setOrderArtworkLoading] = useState(false)
   const [calibrationProfiles, setCalibrationProfiles] = useState<DielineCalibrationProfile[]>([])
   const [activeCalibrationId, setActiveCalibrationId] = useState(BUILTIN_CALIBRATION_PROFILE.id)
   const [calibrationMsg, setCalibrationMsg] = useState<string | null>(null)
@@ -1763,6 +1778,7 @@ export function BoxTool() {
               dbRevision: saved.dbRevision,
               dbUpdatedAt: saved.dbUpdatedAt,
               updatedByName: saved.updatedByName,
+              order: saved.order,
             }
           : item,
       )
@@ -1847,6 +1863,7 @@ export function BoxTool() {
       name: projectName.trim() || '未命名桌游项目',
       notes: projectNotes.trim(),
       components: initialComponents,
+      order: pendingProjectOrder ?? undefined,
       createdAt: now,
       updatedAt: now,
     }
@@ -1856,6 +1873,52 @@ export function BoxTool() {
     setProjectNotes(project.notes)
     setProjectMsg(`已创建项目「${project.name}」`)
     return project
+  }
+
+  async function searchProjectOrders() {
+    setProjectOrderSearching(true)
+    try {
+      const response = await fetch(
+        `/api/dieline-projects?orders=${encodeURIComponent(projectOrderSearch.trim())}`,
+        { cache: 'no-store' },
+      )
+      const data = (await response.json()) as {
+        ok?: boolean
+        orders?: DielineProjectOrder[]
+        error?: string
+      }
+      if (!response.ok || !data.ok) throw new Error(data.error || '订单搜索失败')
+      setProjectOrderResults(data.orders ?? [])
+      setProjectMsg(
+        data.orders?.length
+          ? `找到 ${data.orders.length} 个订单，请选择关联`
+          : '没有找到匹配订单',
+      )
+    } catch (error) {
+      setProjectMsg(error instanceof Error ? error.message : '订单搜索失败')
+    } finally {
+      setProjectOrderSearching(false)
+    }
+  }
+
+  function linkProjectOrder(order: DielineProjectOrder | null) {
+    setProjectOrderResults([])
+    if (!activeProject) {
+      setPendingProjectOrder(order)
+      setProjectMsg(order ? `新项目将关联订单 ${order.code}` : '已取消新项目订单关联')
+      return
+    }
+    const updated: DielineProject = {
+      ...activeProject,
+      order: order ?? undefined,
+      updatedAt: new Date().toISOString(),
+    }
+    persistProjects(projects.map((project) => (project.id === updated.id ? updated : project)))
+    setProjectMsg(
+      order
+        ? `项目已关联订单 ${order.code}，正在同步数据库`
+        : '项目已解除订单关联，正在同步数据库',
+    )
   }
 
   function saveProjectDetails() {
@@ -1955,6 +2018,117 @@ export function BoxTool() {
     }
   }
 
+  function setComponentOrderScope(component: DielineProjectComponent, orderComponentId: string) {
+    if (!activeProject) return
+    const updated: DielineProject = {
+      ...activeProject,
+      components: activeProject.components.map((item) =>
+        item.id === component.id
+          ? { ...item, orderComponentId: orderComponentId || undefined }
+          : item,
+      ),
+      updatedAt: new Date().toISOString(),
+    }
+    persistProjects(projects.map((project) => (project.id === updated.id ? updated : project)))
+  }
+
+  async function saveProjectExportToOrderComponents() {
+    if (!activeProject?.order) {
+      setProjectMsg('请先把项目关联到订单，再保存导出文件')
+      return
+    }
+    const mappings = activeProject.components.map((component) => ({
+      component,
+      orderComponentId: suggestOrderComponentId(component, activeProject.order),
+    }))
+    const unmapped = mappings.filter((item) => !item.orderComponentId)
+    if (unmapped.length) {
+      setProjectMsg(
+        `以下部件尚未对应订单部件，请先在部件行选择：${unmapped.map((item) => item.component.name).join('、')}`,
+      )
+      return
+    }
+    if (
+      activeCalibration.status !== 'production_approved' &&
+      !window.confirm(
+        `当前校准档案「${activeCalibration.name}」尚未生产批准。导出文件仍会存入订单部件，继续吗？`,
+      )
+    ) {
+      return
+    }
+    if (
+      !window.confirm(
+        `将把 ${activeProject.components.length} 个部件的标注 PDF、生产 PDF、SVG、DXF 和 component.json 分别存入订单 ${activeProject.order.code} 对应游戏/部件的“刀模”类别。同名文件会形成新版本，内容相同不重复。继续吗？`,
+      )
+    ) {
+      return
+    }
+    setProjectExporting(true)
+    try {
+      const result = await exportDielineProjectPack(activeProject, {
+        layers,
+        materialNames: Object.fromEntries(
+          allMaterials.map((material) => [material.id, material.name]),
+        ),
+        calibrationProfile: activeCalibration,
+      })
+      let saved = 0
+      let duplicates = 0
+      for (const mapping of mappings) {
+        const files = result.componentFiles.filter(
+          (file) => file.componentId === mapping.component.id,
+        )
+        for (let start = 0; start < files.length; start += 20) {
+          const form = new FormData()
+          form.set('category', 'die')
+          form.set('componentId', mapping.orderComponentId!)
+          form.set(
+            'note',
+            `HaoChi 刀线项目「${activeProject.name}」导出；校准档案 ${activeCalibration.name}（${activeCalibration.status}）`,
+          )
+          for (const file of files.slice(start, start + 20)) {
+            const prefix = [mapping.component.gameName, mapping.component.name]
+              .filter(Boolean)
+              .join('-')
+              .replace(/[\\/:*?"<>|]/g, '-')
+            const fileName = `${prefix}-${file.fileName}`
+            const type = file.fileName.endsWith('.pdf')
+              ? 'application/pdf'
+              : file.fileName.endsWith('.svg')
+                ? 'image/svg+xml'
+                : file.fileName.endsWith('.dxf')
+                  ? 'application/dxf'
+                  : 'application/json'
+            form.append('files', new File([file.content as BlobPart], fileName, { type }))
+          }
+          const response = await fetch(`/api/orders/${activeProject.order.id}/files`, {
+            method: 'POST',
+            body: form,
+          })
+          const data = (await response.json()) as {
+            ok?: boolean
+            results?: Array<{ duplicate: boolean }>
+            error?: string
+          }
+          if (!response.ok || !data.ok) {
+            throw new Error(
+              `部件「${mapping.component.name}」保存失败：${data.error || '上传失败'}（此前已保存 ${saved} 个文件）`,
+            )
+          }
+          saved += data.results?.length ?? 0
+          duplicates += data.results?.filter((item) => item.duplicate).length ?? 0
+        }
+      }
+      setProjectMsg(
+        `已存入订单 ${activeProject.order.code} 对应部件：${saved} 个文件${duplicates ? `，其中 ${duplicates} 个与当前版相同未刷版本` : ''}`,
+      )
+    } catch (error) {
+      setProjectMsg(error instanceof Error ? error.message : '保存到订单部件失败')
+    } finally {
+      setProjectExporting(false)
+    }
+  }
+
   function currentComponentSnapshot(id: string): DielineProjectComponent {
     return {
       id,
@@ -2007,6 +2181,94 @@ export function BoxTool() {
     setComponentQuantity(component.quantity)
     setComponentNotes(component.notes)
     setProjectMsg(`已载入部件「${component.name}」到编辑器`)
+  }
+
+  async function applyOrderArtworkFile(
+    file: OrderArtworkFileLike,
+    slot: FaceArtworkSlot,
+  ) {
+    if (!isLoadableArtworkMime(file.mimeType)) {
+      setProjectMsg(`图稿「${file.fileName}」是 ${file.mimeType}，当前 2D/3D 预览只支持 PNG/JPG/WebP/SVG/GIF/BMP`)
+      return
+    }
+    setOrderArtworkLoading(true)
+    try {
+      const response = await fetch(`/api/order-files/${file.id}/download`, {
+        cache: 'no-store',
+      })
+      if (!response.ok) throw new Error('读取订单图稿失败')
+      const blob = await response.blob()
+      setFaceArtwork(
+        slot,
+        new File([blob], file.fileName, { type: file.mimeType }),
+      )
+      setProjectMsg(
+        `已从订单部件读取图稿「${file.fileName}」v${file.version}，用于 2D 叠加和 3D ${FACE_ARTWORK_LABELS[slot]}`,
+      )
+    } catch (error) {
+      setProjectMsg(error instanceof Error ? error.message : '读取订单图稿失败')
+    } finally {
+      setOrderArtworkLoading(false)
+    }
+  }
+
+  async function loadArtworkFromOrderComponent(component: DielineProjectComponent) {
+    if (!activeProject?.order) {
+      setProjectMsg('请先把项目关联到订单')
+      return
+    }
+    const orderComponentId = suggestOrderComponentId(component, activeProject.order)
+    if (!orderComponentId) {
+      setProjectMsg(`部件「${component.name}」尚未对应订单部件，请先选择`)
+      return
+    }
+    loadProjectComponent(component)
+    setOrderArtworkLoading(true)
+    try {
+      const response = await fetch(
+        `/api/orders/${activeProject.order.id}/files?current=1`,
+        { cache: 'no-store' },
+      )
+      const data = (await response.json()) as {
+        ok?: boolean
+        files?: Array<
+          OrderArtworkFileLike & {
+            sizeBytes: number
+            productName: string | null
+            componentLabel: string | null
+          }
+        >
+        error?: string
+      }
+      if (!response.ok || !data.ok) throw new Error(data.error || '读取订单文件失败')
+      const files = orderArtworkFilesForComponent(data.files ?? [], orderComponentId)
+      setOrderArtworkFiles(files)
+      const scope = activeProject.order.scopes.find(
+        (item) => item.componentId === orderComponentId,
+      )
+      setOrderArtworkSource(
+        `${scope?.productName ?? component.gameName ?? '未命名游戏'} / ${scope?.label ?? component.name}`,
+      )
+      if (files.length === 0) {
+        setProjectMsg('该订单部件当前没有“图稿”类别文件')
+        return
+      }
+      const loadable = files.filter((file) => isLoadableArtworkMime(file.mimeType))
+      if (loadable.length === 1) {
+        await applyOrderArtworkFile(
+          loadable[0],
+          primaryFaceArtworkSlot(component.templateId),
+        )
+      } else {
+        setProjectMsg(
+          `该订单部件有 ${files.length} 个当前版图稿，请在下方选择要载入的文件`,
+        )
+      }
+    } catch (error) {
+      setProjectMsg(error instanceof Error ? error.message : '读取订单图稿失败')
+    } finally {
+      setOrderArtworkLoading(false)
+    }
   }
 
   function updateProjectComponent(component: DielineProjectComponent) {
@@ -2406,6 +2668,66 @@ export function BoxTool() {
                 上传本地项目
               </Button>
             </div>
+            <div className="space-y-2 rounded-md border p-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-medium">关联订单</span>
+                {(activeProject?.order ?? pendingProjectOrder) ? (
+                  <>
+                    <span>
+                      {(activeProject?.order ?? pendingProjectOrder)?.code} ·{' '}
+                      {(activeProject?.order ?? pendingProjectOrder)?.customerName} ·{' '}
+                      {(activeProject?.order ?? pendingProjectOrder)?.title}
+                    </span>
+                    <a
+                      className="text-primary underline"
+                      href={`/orders/${(activeProject?.order ?? pendingProjectOrder)?.id}`}
+                    >
+                      打开订单
+                    </a>
+                    <Button type="button" size="sm" variant="ghost" onClick={() => linkProjectOrder(null)}>
+                      解除关联
+                    </Button>
+                  </>
+                ) : (
+                  <span className="text-muted-foreground">尚未关联</span>
+                )}
+              </div>
+              <div className="flex gap-2">
+                <Input
+                  value={projectOrderSearch}
+                  onChange={(event) => setProjectOrderSearch(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') void searchProjectOrders()
+                  }}
+                  placeholder="搜索订单号 / 客户 / 游戏 / PO"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={projectOrderSearching}
+                  onClick={searchProjectOrders}
+                >
+                  {projectOrderSearching ? '搜索中…' : '搜索订单'}
+                </Button>
+              </div>
+              {projectOrderResults.length > 0 ? (
+                <div className="max-h-40 space-y-1 overflow-y-auto">
+                  {projectOrderResults.map((order) => (
+                    <button
+                      key={order.id}
+                      type="button"
+                      className="block w-full rounded border px-2 py-1.5 text-left text-xs hover:bg-muted"
+                      onClick={() => linkProjectOrder(order)}
+                    >
+                      <span className="font-medium">{order.code}</span> · {order.customerName} ·{' '}
+                      {order.title} · {order.status}
+                      {order.games.length ? ` · 游戏：${order.games.join('、')}` : ''}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
             {projects.length > 0 ? (
               <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
                 {projects.map((project) => (
@@ -2416,7 +2738,7 @@ export function BoxTool() {
                     variant={project.id === activeProjectId ? 'default' : 'outline'}
                     onClick={() => loadProject(project)}
                   >
-                    {project.name}（{project.components.length}）{project.dbRevision ? ` · DB v${project.dbRevision}` : ' · 本地'}
+                    {project.name}（{project.components.length}）{project.dbRevision ? ` · DB v${project.dbRevision}` : ' · 本地'}{project.order ? ` · ${project.order.code}` : ''}
                   </Button>
                 ))}
               </div>
@@ -2458,6 +2780,15 @@ export function BoxTool() {
                 >
                   <Download className="size-3.5" />
                   {projectExporting ? '正在生成导出包…' : '导出整项目包 ZIP'}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={projectExporting || !activeProject.order || activeProject.components.length === 0}
+                  onClick={saveProjectExportToOrderComponents}
+                >
+                  保存导出到订单部件
                 </Button>
                 <Button type="button" size="sm" variant="outline" onClick={() => deleteProject(activeProject)}>
                   <Trash2 className="size-3.5" /> 删除项目
@@ -2514,11 +2845,19 @@ export function BoxTool() {
                   onChange={(event) => setComponentName(event.target.value)}
                   placeholder={`部件名（默认 ${currentCatalog.nameZh}）`}
                 />
-                <Input
-                  value={componentGameName}
-                  onChange={(event) => setComponentGameName(event.target.value)}
-                  placeholder="游戏名（区分 A/B）"
-                />
+                <>
+                  <Input
+                    value={componentGameName}
+                    onChange={(event) => setComponentGameName(event.target.value)}
+                    placeholder="游戏名（区分 A/B）"
+                    list="dieline-project-order-games"
+                  />
+                  <datalist id="dieline-project-order-games">
+                    {(activeProject?.order?.games ?? []).map((game) => (
+                      <option key={game} value={game} />
+                    ))}
+                  </datalist>
+                </>
                 <NumberField
                   label="数量"
                   value={componentQuantity}
@@ -2552,13 +2891,22 @@ export function BoxTool() {
                           </p>
                           <p className="truncate text-[11px] text-muted-foreground">
                             {catalog?.nameZh ?? component.templateId} · 数量 {component.quantity}
-                            {material ? ` · ${material.name}` : ''}
+                            {material ? ` · ${material.name}` : ''}{typeof component.params.dieModel === 'string' && component.params.dieModel ? ` · 刀模 ${component.params.dieModel}` : ''}
                             {component.notes ? ` · ${component.notes}` : ''}
                           </p>
                         </div>
                         <div className="flex flex-wrap gap-1">
                           <Button type="button" size="sm" variant="outline" onClick={() => loadProjectComponent(component)}>
                             载入
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={orderArtworkLoading || !activeProject.order}
+                            onClick={() => loadArtworkFromOrderComponent(component)}
+                          >
+                            读取订单图稿
                           </Button>
                           <Button type="button" size="sm" variant="outline" onClick={() => updateProjectComponent(component)}>
                             用当前参数更新
@@ -2580,14 +2928,67 @@ export function BoxTool() {
                           </Button>
                         </div>
                       </div>
+                      {activeProject.order ? (
+                        <label className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                          订单部件
+                          <select
+                            className="h-8 min-w-56 rounded-md border bg-background px-2 text-xs text-foreground"
+                            value={suggestOrderComponentId(component, activeProject.order) ?? ''}
+                            onChange={(event) => setComponentOrderScope(component, event.target.value)}
+                          >
+                            <option value="">请选择对应游戏/部件</option>
+                            {activeProject.order.scopes.map((scope) => (
+                              <option key={scope.componentId} value={scope.componentId}>
+                                {scope.productName ?? '未命名游戏'} / {scope.label}
+                              </option>
+                            ))}
+                          </select>
+                          {!suggestOrderComponentId(component, activeProject.order) ? (
+                            <span className="text-destructive">未自动匹配</span>
+                          ) : null}
+                        </label>
+                      ) : null}
                     </div>
                   )
                 })}
               </div>
             ) : null}
+            {orderArtworkFiles.length > 0 ? (
+              <div className="space-y-2 rounded-md border p-2">
+                <p className="text-xs font-medium">订单部件图稿：{orderArtworkSource}</p>
+                {orderArtworkFiles.map((file) => (
+                  <div key={file.id} className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="min-w-0 flex-1 truncate">
+                      {file.fileName} · v{file.version} · {(file.sizeBytes / 1024).toFixed(1)} KB
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={orderArtworkLoading || !isLoadableArtworkMime(file.mimeType)}
+                      onClick={() => applyOrderArtworkFile(file, primaryFaceSlot)}
+                    >
+                      载入主面/2D
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={orderArtworkLoading || !isLoadableArtworkMime(file.mimeType)}
+                      onClick={() => applyOrderArtworkFile(file, effectiveFaceSlot)}
+                    >
+                      载入当前面
+                    </Button>
+                    {!isLoadableArtworkMime(file.mimeType) ? (
+                      <span className="text-muted-foreground">预览不支持此格式</span>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            ) : null}
             {projectMsg ? <p className="text-xs text-muted-foreground">{projectMsg}</p> : null}
             <p className="text-[11px] leading-5 text-muted-foreground">
-              当前为浏览器本地项目保存，尚未写入 ERP 数据库，也未自动关联订单/游戏部件文件；整项目包按游戏/部件分文件夹，包含标注 PDF、生产 PDF、SVG、DXF、清单和项目 JSON。
+              项目保存在 ERP 数据库并保留浏览器本地副本；关联订单后，每个部件需对应订单游戏/部件，导出文件可分别存入订单文件“刀模”类别并形成版本链。
             </p>
           </CardContent>
         </Card>
@@ -2862,6 +3263,7 @@ export function BoxTool() {
                         setCardWidthMm(preset.width)
                         setCardHeightMm(preset.height)
                         setCardRadiusMm(preset.radius)
+                        setParam('dieModel', '')
                       }}
                     >
                       {preset.label}
@@ -2869,12 +3271,27 @@ export function BoxTool() {
                   ))}
                 </div>
                 <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
-                  <NumberField label="卡宽 (mm)" value={cardWidthMm} onChange={setCardWidthMm} min={25} max={250} />
-                  <NumberField label="卡高 (mm)" value={cardHeightMm} onChange={setCardHeightMm} min={25} max={350} />
-                  <NumberField label="圆角 R" value={cardRadiusMm} onChange={setCardRadiusMm} min={0} max={20} step={0.5} />
+                  <NumberField label="卡宽 (mm)" value={cardWidthMm} onChange={(value) => { setCardWidthMm(value); setParam('dieModel', '') }} min={25} max={250} />
+                  <NumberField label="卡高 (mm)" value={cardHeightMm} onChange={(value) => { setCardHeightMm(value); setParam('dieModel', '') }} min={25} max={350} />
+                  <NumberField label="圆角 R" value={cardRadiusMm} onChange={(value) => { setCardRadiusMm(value); setParam('dieModel', '') }} min={0} max={20} step={0.5} />
                   <NumberField label="出血 (mm)" value={cardBleedMm} onChange={setCardBleedMm} min={0} max={10} step={0.5} />
                   <NumberField label="安全区" value={cardSafeMm} onChange={setCardSafeMm} min={1} max={15} step={0.5} />
                 </div>
+                <DieMatchHint
+                  sizeText={`${cardWidthMm}x${cardHeightMm}`}
+                  currentRadiusMm={cardRadiusMm}
+                  onApplyDie={(die, swapped) => {
+                    setCardWidthMm(swapped ? die.heightMm : die.widthMm)
+                    setCardHeightMm(swapped ? die.widthMm : die.heightMm)
+                    if (die.cornerRadiusMm != null) setCardRadiusMm(die.cornerRadiusMm)
+                    setParam('dieModel', die.model)
+                  }}
+                />
+                {strParam('dieModel', '') ? (
+                  <p className="text-xs text-muted-foreground">
+                    已记录采用现有刀模：{strParam('dieModel', '')}（保存到项目部件后随参数保留）
+                  </p>
+                ) : null}
               </div>
             ) : null}
 
