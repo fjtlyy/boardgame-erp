@@ -42,6 +42,35 @@ import {
   type DielineMaterial,
   type MaterialByTemplate,
 } from '@/lib/dieline/materials'
+import {
+  applyCalibrationToAllTemplates,
+  applyCalibrationToParams,
+  BUILTIN_CALIBRATION_PROFILE,
+  CALIBRATION_PARAMETERS,
+  CALIBRATION_STATUS_LABELS,
+  calibrationProfileWarnings,
+  captureCurrentTemplateCalibration,
+  DIELINE_CALIBRATION_STORAGE_KEY,
+  exportCalibrationProfileJson,
+  importCalibrationProfileJson,
+  MAX_CALIBRATION_PROFILES,
+  parseCalibrationProfiles,
+  type CalibrationParameterKey,
+  type CalibrationStatus,
+  type DielineCalibrationProfile,
+} from '@/lib/dieline/calibration'
+import {
+  DEFAULT_FACE_ARTWORK_SETTINGS,
+  FACE_ARTWORK_LABELS,
+  faceArtworkSlotsForTemplate,
+  primaryFaceArtworkSlot,
+  type FaceArtworkFit,
+  type FaceArtworkNames,
+  type FaceArtworkSettings,
+  type FaceArtworkSettingsBySlot,
+  type FaceArtworkSlot,
+  type FaceArtworkUrls,
+} from '@/lib/dieline/face-artwork'
 import { dielineDocToPdf, dielinePdfPreflight } from '@/lib/dieline/pdf-v2'
 import { exportDielineProjectPack } from '@/lib/dieline/project-export'
 import {
@@ -707,7 +736,12 @@ export function BoxTool() {
   const [showEdges, setShowEdges] = useState(true)
   const [xray, setXray] = useState(false)
   const [autoRotate, setAutoRotate] = useState(false)
-  const [artworkUrl, setArtworkUrl] = useState<string | null>(null)
+  const [faceArtworkUrls, setFaceArtworkUrls] = useState<FaceArtworkUrls>({})
+  const [faceArtworkNames, setFaceArtworkNames] = useState<FaceArtworkNames>({})
+  const [faceArtworkSettings, setFaceArtworkSettings] =
+    useState<FaceArtworkSettingsBySlot>({})
+  const [selectedFaceSlot, setSelectedFaceSlot] =
+    useState<FaceArtworkSlot>('front')
 
   const [favorites, setFavorites] = useState<V2TemplateId[]>([])
   const [customMaterials, setCustomMaterials] = useState<DielineMaterial[]>([])
@@ -727,6 +761,9 @@ export function BoxTool() {
   const [componentNotes, setComponentNotes] = useState('')
   const [projectMsg, setProjectMsg] = useState<string | null>(null)
   const [projectExporting, setProjectExporting] = useState(false)
+  const [calibrationProfiles, setCalibrationProfiles] = useState<DielineCalibrationProfile[]>([])
+  const [activeCalibrationId, setActiveCalibrationId] = useState(BUILTIN_CALIBRATION_PROFILE.id)
+  const [calibrationMsg, setCalibrationMsg] = useState<string | null>(null)
   const [presets, setPresets] = useState<DielineUserPreset[]>([])
   const [presetName, setPresetName] = useState('')
   const [presetMsg, setPresetMsg] = useState<string | null>(null)
@@ -735,6 +772,7 @@ export function BoxTool() {
   const animationRef = useRef<number | null>(null)
   const presetImportRef = useRef<HTMLInputElement>(null)
   const projectImportRef = useRef<HTMLInputElement>(null)
+  const calibrationImportRef = useRef<HTMLInputElement>(null)
   const hydratedRef = useRef(false)
 
   useEffect(() => {
@@ -743,11 +781,23 @@ export function BoxTool() {
       const loadedProjects = parseDielineProjects(
         localStorage.getItem(DIELINE_PROJECTS_STORAGE_KEY),
       )
+      const loadedCalibrationProfiles = parseCalibrationProfiles(
+        localStorage.getItem(DIELINE_CALIBRATION_STORAGE_KEY),
+      )
+      const loadedCalibrationId =
+        localStorage.getItem(`${DIELINE_CALIBRATION_STORAGE_KEY}-active`) ??
+        BUILTIN_CALIBRATION_PROFILE.id
       const saved =
         parseSavedToolState(localStorage.getItem(TOOL_STATE_STORAGE_KEY)) ??
         parseSavedToolState(localStorage.getItem(LEGACY_TOOL_STATE_STORAGE_KEY))
       startTransition(() => {
         setPresets(loadedPresets)
+        setCalibrationProfiles(loadedCalibrationProfiles)
+        setActiveCalibrationId(
+          loadedCalibrationProfiles.some((profile) => profile.id === loadedCalibrationId)
+            ? loadedCalibrationId
+            : BUILTIN_CALIBRATION_PROFILE.id,
+        )
         setProjects(loadedProjects)
         if (loadedProjects[0]) {
           setActiveProjectId(loadedProjects[0].id)
@@ -845,6 +895,7 @@ export function BoxTool() {
             boardThicknessMm,
             turnInMm,
             bleedMm: rigidBleedMm,
+            clearanceMm: numParam('clearanceMm', 0.5),
           })
         return {
           dieline: null,
@@ -861,6 +912,8 @@ export function BoxTool() {
             widthMm,
             heightMm,
             thicknessMm,
+            glueFlapMm: numParam('glueFlapMm', 15),
+            tongueMm: numParam('tongueMm', 16),
           })
         return {
           card: null,
@@ -1251,23 +1304,89 @@ export function BoxTool() {
   const fileBase = v2Doc?.fileBase ?? 'dieline'
   const warnings = v2Doc?.warnings ?? []
   const hasPreview = Boolean(v2Doc)
+  const faceSlots = faceArtworkSlotsForTemplate(template)
+  const primaryFaceSlot = primaryFaceArtworkSlot(template)
+  const effectiveFaceSlot = faceSlots.includes(selectedFaceSlot)
+    ? selectedFaceSlot
+    : primaryFaceSlot
+  const artworkUrl =
+    faceArtworkUrls[primaryFaceSlot] ??
+    faceSlots.map((slot) => faceArtworkUrls[slot]).find(Boolean) ??
+    null
+  const selectedFaceSettings =
+    faceArtworkSettings[effectiveFaceSlot] ?? DEFAULT_FACE_ARTWORK_SETTINGS
 
   useEffect(
     () => () => {
       if (animationRef.current) cancelAnimationFrame(animationRef.current)
-      if (artworkUrl) URL.revokeObjectURL(artworkUrl)
     },
-    [artworkUrl],
+    [],
   )
 
+  function setFaceArtwork(slot: FaceArtworkSlot, file: File) {
+    const previous = faceArtworkUrls[slot]
+    if (previous) URL.revokeObjectURL(previous)
+    setFaceArtworkUrls((current) => ({
+      ...current,
+      [slot]: URL.createObjectURL(file),
+    }))
+    setFaceArtworkNames((current) => ({ ...current, [slot]: file.name }))
+    setSelectedFaceSlot(slot)
+  }
+
+  function clearFaceArtwork(slot: FaceArtworkSlot) {
+    const previous = faceArtworkUrls[slot]
+    if (previous) URL.revokeObjectURL(previous)
+    setFaceArtworkUrls((current) => {
+      const next = { ...current }
+      delete next[slot]
+      return next
+    })
+    setFaceArtworkNames((current) => {
+      const next = { ...current }
+      delete next[slot]
+      return next
+    })
+  }
+
+  function clearAllFaceArtwork() {
+    Object.values(faceArtworkUrls).forEach((url) => {
+      if (url) URL.revokeObjectURL(url)
+    })
+    setFaceArtworkUrls({})
+    setFaceArtworkNames({})
+  }
+
+  function copyPrimaryArtworkToAllFaces() {
+    const sourceUrl = faceArtworkUrls[primaryFaceSlot]
+    if (!sourceUrl) return
+    const nextUrls: FaceArtworkUrls = { ...faceArtworkUrls }
+    const nextNames: FaceArtworkNames = { ...faceArtworkNames }
+    faceSlots.forEach((slot) => {
+      if (slot === primaryFaceSlot || nextUrls[slot]) return
+      nextUrls[slot] = sourceUrl
+      nextNames[slot] = faceArtworkNames[primaryFaceSlot] ?? '主面图稿'
+    })
+    setFaceArtworkUrls(nextUrls)
+    setFaceArtworkNames(nextNames)
+  }
+
+  function updateFaceSettings(patch: Partial<FaceArtworkSettings>) {
+    setFaceArtworkSettings((current) => ({
+      ...current,
+      [effectiveFaceSlot]: {
+        ...(current[effectiveFaceSlot] ?? DEFAULT_FACE_ARTWORK_SETTINGS),
+        ...patch,
+      },
+    }))
+  }
+
   function handleArtworkFile(file: File) {
-    if (artworkUrl) URL.revokeObjectURL(artworkUrl)
-    setArtworkUrl(URL.createObjectURL(file))
+    setFaceArtwork(primaryFaceSlot, file)
   }
 
   function clearArtwork() {
-    if (artworkUrl) URL.revokeObjectURL(artworkUrl)
-    setArtworkUrl(null)
+    clearFaceArtwork(primaryFaceSlot)
   }
 
   function switchTemplate(id: V2TemplateId) {
@@ -1305,12 +1424,20 @@ export function BoxTool() {
     setShowDimensions(true)
     setShowEdges(true)
     setAutoRotate(false)
-    if (artworkUrl) URL.revokeObjectURL(artworkUrl)
-    setArtworkUrl(null)
+    clearAllFaceArtwork()
   }
 
   function downloadPdf() {
     if (!v2Doc) return
+    if (
+      pdfMode === 'production' &&
+      activeCalibration.status !== 'production_approved' &&
+      !window.confirm(
+        `当前校准档案「${activeCalibration.name}」状态为“${CALIBRATION_STATUS_LABELS[activeCalibration.status]}”，尚未生产批准。仍要下载生产版 PDF 吗？`,
+      )
+    ) {
+      return
+    }
     downloadBlob(
       dielineDocToPdf(v2Doc, { mode: pdfMode, layers }),
       `${fileBase}-${pdfMode}-1to1.pdf`,
@@ -1403,6 +1530,134 @@ export function BoxTool() {
     setMaterialMsg(`已删除自定义材料「${material.name}」`)
   }
 
+  const activeCalibration =
+    calibrationProfiles.find((profile) => profile.id === activeCalibrationId) ??
+    BUILTIN_CALIBRATION_PROFILE
+  const calibrationWarnings = calibrationProfileWarnings(activeCalibration)
+  const isBuiltinCalibration = activeCalibration.id === BUILTIN_CALIBRATION_PROFILE.id
+
+  function persistCalibration(
+    next: DielineCalibrationProfile[],
+    nextActiveId = activeCalibrationId,
+  ) {
+    setCalibrationProfiles(next)
+    setActiveCalibrationId(nextActiveId)
+    try {
+      localStorage.setItem(DIELINE_CALIBRATION_STORAGE_KEY, JSON.stringify(next))
+      localStorage.setItem(`${DIELINE_CALIBRATION_STORAGE_KEY}-active`, nextActiveId)
+    } catch {
+      setCalibrationMsg('校准档案已保存在当前会话（浏览器本地存储受限）')
+    }
+  }
+
+  function createCalibrationProfile(source = activeCalibration) {
+    if (calibrationProfiles.length >= MAX_CALIBRATION_PROFILES) {
+      setCalibrationMsg(`校准档案已达上限 ${MAX_CALIBRATION_PROFILES} 个，请先删除旧档案`)
+      return
+    }
+    const now = new Date().toISOString()
+    const profile: DielineCalibrationProfile = {
+      ...source,
+      id: `calibration-${Date.now()}`,
+      name:
+        source.id === BUILTIN_CALIBRATION_PROFILE.id
+          ? '新工厂校准档案'
+          : `${source.name} 副本`,
+      status: 'preview',
+      confirmedBy: '',
+      confirmedAt: '',
+      values: { ...source.values },
+      templateOverrides: Object.fromEntries(
+        Object.entries(source.templateOverrides).map(([key, values]) => [
+          key,
+          { ...values },
+        ]),
+      ),
+      createdAt: now,
+      updatedAt: now,
+    }
+    persistCalibration([profile, ...calibrationProfiles], profile.id)
+    setCalibrationMsg(`已创建校准档案「${profile.name}」，请填写工厂实测值`)
+  }
+
+  function updateCalibration(patch: Partial<DielineCalibrationProfile>) {
+    if (isBuiltinCalibration) return
+    const updated = {
+      ...activeCalibration,
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    }
+    persistCalibration(
+      calibrationProfiles.map((profile) =>
+        profile.id === updated.id ? updated : profile,
+      ),
+      updated.id,
+    )
+  }
+
+  function updateCalibrationValue(key: CalibrationParameterKey, value: number) {
+    if (isBuiltinCalibration) return
+    updateCalibration({
+      values: { ...activeCalibration.values, [key]: value },
+    })
+  }
+
+  function deleteCalibrationProfile() {
+    if (isBuiltinCalibration) return
+    if (!window.confirm(`确定删除校准档案「${activeCalibration.name}」吗？`)) return
+    const next = calibrationProfiles.filter((profile) => profile.id !== activeCalibration.id)
+    persistCalibration(next, next[0]?.id ?? BUILTIN_CALIBRATION_PROFILE.id)
+    setCalibrationMsg(`已删除校准档案「${activeCalibration.name}」`)
+  }
+
+  function applyCalibrationCurrent() {
+    const result = applyCalibrationToParams(activeCalibration, template, params)
+    setParamsByTemplate((previous) => ({ ...previous, [template]: result.params }))
+    setCalibrationMsg(
+      result.appliedKeys.length
+        ? `已把「${activeCalibration.name}」应用到${currentCatalog.nameZh}：${result.appliedKeys.length} 项参数`
+        : `当前模板没有可应用的校准参数`,
+    )
+  }
+
+  function applyCalibrationAll() {
+    if (
+      !window.confirm(
+        `确定把「${activeCalibration.name}」应用到全部 46 个模板的兼容工艺参数吗？现有同名参数会被覆盖。`,
+      )
+    ) {
+      return
+    }
+    const result = applyCalibrationToAllTemplates(activeCalibration, paramsByTemplate)
+    setParamsByTemplate(result.paramsByTemplate)
+    setCalibrationMsg(
+      `已应用到 ${result.changedTemplateCount} 个模板，共 ${result.appliedParameterCount} 项参数`,
+    )
+  }
+
+  function captureCalibrationCurrent() {
+    if (isBuiltinCalibration) {
+      setCalibrationMsg('内置预览档案只读，请先复制为工厂校准档案')
+      return
+    }
+    const updated = captureCurrentTemplateCalibration(
+      activeCalibration,
+      template,
+      params,
+      new Date().toISOString(),
+    )
+    persistCalibration(
+      calibrationProfiles.map((profile) =>
+        profile.id === updated.id ? updated : profile,
+      ),
+      updated.id,
+    )
+    setCalibrationMsg(
+      `已把${currentCatalog.nameZh}当前工艺参数存为该模板的校准覆盖值`,
+    )
+  }
+
+
   const activeProject = projects.find((project) => project.id === activeProjectId) ?? null
   const activeProjectSummary = activeProject ? projectComponentSummary(activeProject) : null
 
@@ -1491,6 +1746,14 @@ export function BoxTool() {
 
   async function exportProjectPack() {
     if (!activeProject) return
+    if (
+      activeCalibration.status !== 'production_approved' &&
+      !window.confirm(
+        `当前校准档案「${activeCalibration.name}」尚未生产批准。整项目包会记录该状态，仍要导出吗？`,
+      )
+    ) {
+      return
+    }
     setProjectExporting(true)
     setProjectMsg(`正在生成整项目导出包（${activeProject.components.length} 个部件）…`)
     try {
@@ -1499,6 +1762,7 @@ export function BoxTool() {
         materialNames: Object.fromEntries(
           allMaterials.map((material) => [material.id, material.name]),
         ),
+        calibrationProfile: activeCalibration,
       })
       downloadBlob(result.blob, result.fileName)
       setProjectMsg(
@@ -2057,6 +2321,218 @@ export function BoxTool() {
             <p className="text-[11px] leading-5 text-muted-foreground">
               当前为浏览器本地项目保存，尚未写入 ERP 数据库，也未自动关联订单/游戏部件文件；整项目包按游戏/部件分文件夹，包含标注 PDF、生产 PDF、SVG、DXF、清单和项目 JSON。
             </p>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">每面 3D 图稿</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <p className="text-xs text-muted-foreground">
+              当前模板有 {faceSlots.length} 个可贴图面。主面图稿同时用于 2D 叠加检查；每面可单独设置覆盖、完整放入、拉伸、旋转和翻转。图稿只用于屏幕预览，不写入 PDF/SVG/DXF。
+            </p>
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {faceSlots.map((slot) => {
+                const url = faceArtworkUrls[slot]
+                const selected = effectiveFaceSlot === slot
+                return (
+                  <div
+                    key={slot}
+                    className={`rounded-lg border p-2 ${selected ? 'border-primary bg-primary/5' : ''}`}
+                  >
+                    <button
+                      type="button"
+                      className="flex w-full items-center gap-2 text-left"
+                      onClick={() => setSelectedFaceSlot(slot)}
+                    >
+                      {url ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={url} alt="" className="h-12 w-12 rounded object-cover" />
+                      ) : (
+                        <span className="flex h-12 w-12 items-center justify-center rounded bg-muted text-xs text-muted-foreground">
+                          无图
+                        </span>
+                      )}
+                      <span className="min-w-0">
+                        <span className="block text-sm font-medium">
+                          {FACE_ARTWORK_LABELS[slot]}
+                          {slot === primaryFaceSlot ? '（主面）' : ''}
+                        </span>
+                        <span className="block truncate text-xs text-muted-foreground">
+                          {faceArtworkNames[slot] ?? '尚未上传'}
+                        </span>
+                      </span>
+                    </button>
+                    <div className="mt-2 flex gap-2">
+                      <label className="inline-flex h-8 cursor-pointer items-center rounded-md border px-2 text-xs hover:bg-muted">
+                        {url ? '更换' : '上传'}
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          className="hidden"
+                          onChange={(event) => {
+                            const file = event.target.files?.[0]
+                            event.target.value = ''
+                            if (file) setFaceArtwork(slot, file)
+                          }}
+                        />
+                      </label>
+                      {url ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-8 px-2 text-xs"
+                          onClick={() => clearFaceArtwork(slot)}
+                        >
+                          移除
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+            <div className="grid gap-2 rounded-lg bg-muted/50 p-3 sm:grid-cols-2 lg:grid-cols-4">
+              <label className="space-y-1 text-xs">
+                <span className="text-muted-foreground">
+                  {FACE_ARTWORK_LABELS[effectiveFaceSlot]}贴图方式
+                </span>
+                <select
+                  value={selectedFaceSettings.fit}
+                  onChange={(event) =>
+                    updateFaceSettings({ fit: event.target.value as FaceArtworkFit })
+                  }
+                  className="h-9 w-full rounded-md border bg-background px-2 text-sm"
+                >
+                  <option value="cover">覆盖裁切</option>
+                  <option value="contain">完整放入</option>
+                  <option value="stretch">拉伸填满</option>
+                </select>
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="text-muted-foreground">旋转</span>
+                <select
+                  value={selectedFaceSettings.rotation}
+                  onChange={(event) =>
+                    updateFaceSettings({
+                      rotation: Number(event.target.value) as FaceArtworkSettings['rotation'],
+                    })
+                  }
+                  className="h-9 w-full rounded-md border bg-background px-2 text-sm"
+                >
+                  <option value={0}>0°</option>
+                  <option value={90}>90°</option>
+                  <option value={180}>180°</option>
+                  <option value={270}>270°</option>
+                </select>
+              </label>
+              <label className="flex items-center gap-2 pt-5 text-sm">
+                <input
+                  type="checkbox"
+                  checked={selectedFaceSettings.flipX}
+                  onChange={(event) => updateFaceSettings({ flipX: event.target.checked })}
+                />
+                水平翻转
+              </label>
+              <label className="flex items-center gap-2 pt-5 text-sm">
+                <input
+                  type="checkbox"
+                  checked={selectedFaceSettings.flipY}
+                  onChange={(event) => updateFaceSettings({ flipY: event.target.checked })}
+                />
+                垂直翻转
+              </label>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={!faceArtworkUrls[primaryFaceSlot]}
+                onClick={copyPrimaryArtworkToAllFaces}
+              >
+                主面图稿复制到未设置面
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={Object.keys(faceArtworkUrls).length === 0}
+                onClick={clearAllFaceArtwork}
+              >
+                清除全部面图稿
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">工厂校准参数</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <p className="text-xs text-muted-foreground">
+              把粘口、插舌、套合间隙、包边、出血、安全边距、铰链、模切间距等工艺值保存成工厂档案；可应用到当前模板或全部模板。状态未到“生产已批准”时，生产版 PDF 和整项目包会先提醒。
+            </p>
+            <div className="grid gap-2 md:grid-cols-2">
+              <label className="space-y-1 text-xs">
+                <span className="text-muted-foreground">当前档案</span>
+                <select value={activeCalibration.id} onChange={(event) => persistCalibration(calibrationProfiles, event.target.value)} className="h-9 w-full rounded-md border bg-background px-2 text-sm">
+                  <option value={BUILTIN_CALIBRATION_PROFILE.id}>{BUILTIN_CALIBRATION_PROFILE.name}（只读）</option>
+                  {calibrationProfiles.map((profile) => (
+                    <option key={profile.id} value={profile.id}>{profile.name} · {CALIBRATION_STATUS_LABELS[profile.status]}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="text-muted-foreground">批准状态</span>
+                <select value={activeCalibration.status} disabled={isBuiltinCalibration} onChange={(event) => updateCalibration({ status: event.target.value as CalibrationStatus })} className="h-9 w-full rounded-md border bg-background px-2 text-sm disabled:opacity-60">
+                  {Object.entries(CALIBRATION_STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select>
+              </label>
+              <label className="space-y-1 text-xs"><span className="text-muted-foreground">档案名称</span><input value={activeCalibration.name} disabled={isBuiltinCalibration} onChange={(event) => updateCalibration({ name: event.target.value })} className="h-9 w-full rounded-md border bg-background px-2 text-sm disabled:opacity-60" /></label>
+              <label className="space-y-1 text-xs"><span className="text-muted-foreground">工厂 / 印厂名称</span><input value={activeCalibration.factoryName} disabled={isBuiltinCalibration} onChange={(event) => updateCalibration({ factoryName: event.target.value })} placeholder="例如：深圳纸盒厂 A" className="h-9 w-full rounded-md border bg-background px-2 text-sm disabled:opacity-60" /></label>
+              <label className="space-y-1 text-xs"><span className="text-muted-foreground">确认人</span><input value={activeCalibration.confirmedBy} disabled={isBuiltinCalibration} onChange={(event) => updateCalibration({ confirmedBy: event.target.value })} className="h-9 w-full rounded-md border bg-background px-2 text-sm disabled:opacity-60" /></label>
+              <label className="space-y-1 text-xs"><span className="text-muted-foreground">确认日期</span><input type="date" value={activeCalibration.confirmedAt.slice(0, 10)} disabled={isBuiltinCalibration} onChange={(event) => updateCalibration({ confirmedAt: event.target.value })} className="h-9 w-full rounded-md border bg-background px-2 text-sm disabled:opacity-60" /></label>
+            </div>
+            <label className="block space-y-1 text-xs"><span className="text-muted-foreground">校准备注</span><textarea value={activeCalibration.notes} disabled={isBuiltinCalibration} onChange={(event) => updateCalibration({ notes: event.target.value })} rows={2} className="w-full rounded-md border bg-background px-2 py-2 text-sm disabled:opacity-60" /></label>
+            {calibrationWarnings.map((warning) => <p key={warning} className="text-xs text-amber-700 dark:text-amber-300">{warning}</p>)}
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {CALIBRATION_PARAMETERS.map((definition) => (
+                <label key={definition.key} className="space-y-1 text-xs">
+                  <span className="text-muted-foreground">{definition.label}（{definition.unit}）</span>
+                  <input type="number" min={definition.min} max={definition.max} step={definition.step} disabled={isBuiltinCalibration} value={activeCalibration.values[definition.key] ?? definition.defaultValue} onChange={(event) => updateCalibrationValue(definition.key, Number(event.target.value))} className="h-9 w-full rounded-md border bg-background px-2 text-sm disabled:opacity-60" />
+                  <span className="block text-[11px] text-muted-foreground">{definition.note}</span>
+                </label>
+              ))}
+            </div>
+            {Object.keys(activeCalibration.templateOverrides).length ? (
+              <p className="text-xs text-muted-foreground">已保存模板专属覆盖：{Object.keys(activeCalibration.templateOverrides).map((id) => DIELINE_CATALOG.find((item) => item.id === id)?.nameZh ?? id).join('、')}</p>
+            ) : null}
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" size="sm" variant="outline" onClick={() => createCalibrationProfile()}>复制为工厂档案</Button>
+              <Button type="button" size="sm" onClick={applyCalibrationCurrent}>应用到当前模板</Button>
+              <Button type="button" size="sm" variant="outline" onClick={applyCalibrationAll}>应用到全部模板</Button>
+              <Button type="button" size="sm" variant="outline" disabled={isBuiltinCalibration} onClick={captureCalibrationCurrent}>把当前模板参数存入档案</Button>
+              <Button type="button" size="sm" variant="outline" onClick={() => downloadBlob(new Blob([exportCalibrationProfileJson(activeCalibration)], { type: 'application/json;charset=utf-8' }), `${activeCalibration.name}-calibration.json`)}>导出档案 JSON</Button>
+              <Button type="button" size="sm" variant="outline" onClick={() => calibrationImportRef.current?.click()}>导入档案 JSON</Button>
+              <input ref={calibrationImportRef} type="file" accept="application/json,.json" className="hidden" onChange={async (event) => {
+                const file = event.target.files?.[0]
+                event.target.value = ''
+                if (!file) return
+                const result = importCalibrationProfileJson(await file.text())
+                if (!result.ok) { setCalibrationMsg(result.error); return }
+                if (calibrationProfiles.length >= MAX_CALIBRATION_PROFILES) { setCalibrationMsg(`校准档案已达上限 ${MAX_CALIBRATION_PROFILES} 个`); return }
+                const now = new Date().toISOString()
+                const imported = { ...result.profile, id: `calibration-${Date.now()}`, createdAt: result.profile.createdAt || now, updatedAt: now }
+                persistCalibration([imported, ...calibrationProfiles], imported.id)
+                setCalibrationMsg(`已导入校准档案「${imported.name}」`)
+              }} />
+              {!isBuiltinCalibration ? <Button type="button" size="sm" variant="ghost" onClick={deleteCalibrationProfile}>删除档案</Button> : null}
+            </div>
+            {calibrationMsg ? <p className="text-xs text-muted-foreground">{calibrationMsg}</p> : null}
           </CardContent>
         </Card>
 
@@ -2630,7 +3106,8 @@ export function BoxTool() {
               showEdges={showEdges}
               xray={xray}
               autoRotate={autoRotate}
-              artworkUrl={artworkUrl}
+              faceArtworkUrls={faceArtworkUrls}
+              faceArtworkSettings={faceArtworkSettings}
               onCanvasReady={(c) => {
                 canvasRef.current = c
               }}

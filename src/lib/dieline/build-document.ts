@@ -103,6 +103,8 @@ export function buildDielineDocument(
           widthMm: n('widthMm'),
           heightMm: n('heightMm'),
           thicknessMm: n('thicknessMm'),
+          glueFlapMm: n('glueFlapMm'),
+          tongueMm: n('tongueMm'),
         }),
       )
     case 'rigid':
@@ -114,6 +116,7 @@ export function buildDielineDocument(
           boardThicknessMm: n('boardThicknessMm', 2),
           turnInMm: n('turnInMm', 15),
           bleedMm: n('bleedMm', 3),
+          clearanceMm: n('clearanceMm', 0.5),
         }),
       )
     case 'card':

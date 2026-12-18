@@ -6,6 +6,14 @@ import { Edges, Line, OrbitControls } from '@react-three/drei'
 import * as THREE from 'three'
 
 import { BOX_TYPE_LABELS, type BoxDieline, type CardDieline, type RigidBoxDieline } from '@/lib/box-dieline'
+import {
+  artworkDrawRect,
+  DEFAULT_FACE_ARTWORK_SETTINGS,
+  type FaceArtworkSettings,
+  type FaceArtworkSettingsBySlot,
+  type FaceArtworkSlot,
+  type FaceArtworkUrls,
+} from '@/lib/dieline/face-artwork'
 import type { Dieline3dSpec } from '@/lib/dieline/types'
 
 type Vec3 = [number, number, number]
@@ -50,27 +58,103 @@ function makePanelTexture(title: string, subtitle: string, colors: [string, stri
   return texture
 }
 
-function useArtworkTexture(url: string | null) {
-  const [loaded, setLoaded] = useState<{ url: string; texture: THREE.Texture } | null>(null)
+function useArtworkTextures(urls: FaceArtworkUrls) {
+  const [loaded, setLoaded] = useState<
+    Partial<Record<FaceArtworkSlot, { url: string; texture: THREE.Texture }>>
+  >({})
+  const entriesKey = Object.entries(urls)
+    .filter(([, url]) => Boolean(url))
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([slot, url]) => `${slot}:${url}`)
+    .join('|')
+
   useEffect(() => {
-    if (!url) return
+    const entries = entriesKey
+      ? entriesKey.split('|').map((entry) => {
+          const separator = entry.indexOf(':')
+          return [
+            entry.slice(0, separator) as FaceArtworkSlot,
+            entry.slice(separator + 1),
+          ] as const
+        })
+      : []
     let cancelled = false
+    const created: THREE.Texture[] = []
     const loader = new THREE.TextureLoader()
-    loader.load(url, (texture: THREE.Texture) => {
-      if (cancelled) {
-        texture.dispose()
-        return
-      }
-      texture.colorSpace = THREE.SRGBColorSpace
-      texture.anisotropy = 8
-      setLoaded({ url, texture })
+    entries.forEach(([slot, url]) => {
+      loader.load(url, (texture: THREE.Texture) => {
+        if (cancelled) {
+          texture.dispose()
+          return
+        }
+        texture.colorSpace = THREE.SRGBColorSpace
+        texture.anisotropy = 8
+        created.push(texture)
+        setLoaded((previous) => ({ ...previous, [slot]: { url, texture } }))
+      })
     })
     return () => {
       cancelled = true
+      created.forEach((texture) => texture.dispose())
     }
-  }, [url])
-  useEffect(() => () => loaded?.texture.dispose(), [loaded])
-  return loaded?.url === url ? loaded.texture : null
+  }, [entriesKey])
+
+  return Object.fromEntries(
+    Object.entries(loaded)
+      .filter(([slot, item]) => item && urls[slot as FaceArtworkSlot] === item.url)
+      .map(([slot, item]) => [slot, item?.texture]),
+  ) as Partial<Record<FaceArtworkSlot, THREE.Texture>>
+}
+
+function deriveArtworkTexture(
+  texture: THREE.Texture,
+  panelWidth: number,
+  panelHeight: number,
+  settings: FaceArtworkSettings,
+) {
+  const image = texture.image as
+    | { width?: number; height?: number }
+    | undefined
+  const imageWidth = image?.width ?? 0
+  const imageHeight = image?.height ?? 0
+  if (!image || imageWidth <= 0 || imageHeight <= 0) return texture
+  const canvas = document.createElement('canvas')
+  const maxSide = 1024
+  const aspect = Math.max(0.05, panelWidth / Math.max(1, panelHeight))
+  canvas.width = aspect >= 1 ? maxSide : Math.max(128, Math.round(maxSide * aspect))
+  canvas.height = aspect >= 1 ? Math.max(128, Math.round(maxSide / aspect)) : maxSide
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return texture
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(0, 0, canvas.width, canvas.height)
+  const rect = artworkDrawRect(
+    canvas.width,
+    canvas.height,
+    imageWidth,
+    imageHeight,
+    settings.fit,
+    settings.rotation,
+  )
+  ctx.save()
+  ctx.translate(rect.x + rect.width / 2, rect.y + rect.height / 2)
+  ctx.rotate((settings.rotation * Math.PI) / 180)
+  ctx.scale(settings.flipX ? -1 : 1, settings.flipY ? -1 : 1)
+  const drawWidth =
+    settings.rotation === 90 || settings.rotation === 270 ? rect.height : rect.width
+  const drawHeight =
+    settings.rotation === 90 || settings.rotation === 270 ? rect.width : rect.height
+  ctx.drawImage(
+    image as CanvasImageSource,
+    -drawWidth / 2,
+    -drawHeight / 2,
+    drawWidth,
+    drawHeight,
+  )
+  ctx.restore()
+  const derived = new THREE.CanvasTexture(canvas)
+  derived.colorSpace = THREE.SRGBColorSpace
+  derived.anisotropy = 8
+  return derived
 }
 
 function Panel({
@@ -79,6 +163,7 @@ function Panel({
   position = [0, 0, 0],
   rotation = [0, 0, 0],
   texture,
+  artworkSettings = DEFAULT_FACE_ARTWORK_SETTINGS,
   color = '#2f80ed',
   showEdges,
   opacity = 1,
@@ -88,15 +173,29 @@ function Panel({
   position?: Vec3
   rotation?: Vec3
   texture?: THREE.Texture | null
+  artworkSettings?: FaceArtworkSettings
   color?: string
   showEdges: boolean
   opacity?: number
 }) {
+  const derivedTexture = useMemo(
+    () =>
+      texture
+        ? deriveArtworkTexture(texture, width, height, artworkSettings)
+        : null,
+    [artworkSettings, height, texture, width],
+  )
+  useEffect(
+    () => () => {
+      if (derivedTexture && derivedTexture !== texture) derivedTexture.dispose()
+    },
+    [derivedTexture, texture],
+  )
   const materials = useMemo(() => {
     const edge = new THREE.MeshStandardMaterial({ color: '#d8c7aa', roughness: 0.92 })
     const outside = new THREE.MeshStandardMaterial({
-      color: texture ? '#ffffff' : color,
-      map: texture ?? undefined,
+      color: derivedTexture ? '#ffffff' : color,
+      map: derivedTexture ?? undefined,
       roughness: 0.62,
       transparent: opacity < 1,
       opacity,
@@ -108,7 +207,7 @@ function Panel({
       opacity,
     })
     return [edge, edge, edge, edge, outside, inside]
-  }, [color, opacity, texture])
+  }, [color, derivedTexture, opacity])
 
   useEffect(
     () => () => {
@@ -184,16 +283,18 @@ function BoxModel({
   fold,
   lid,
   showEdges,
-  artworkUrl,
+  faceArtworkUrls,
+  faceArtworkSettings,
 }: {
   dieline: BoxDieline
   fold: number
   lid: number
   showEdges: boolean
-  artworkUrl: string | null
+  faceArtworkUrls: FaceArtworkUrls
+  faceArtworkSettings: FaceArtworkSettingsBySlot
 }) {
   const { lengthMm: L, widthMm: W, heightMm: H } = dieline
-  const artwork = useArtworkTexture(artworkUrl)
+  const faceTextures = useArtworkTextures(faceArtworkUrls)
   const textures = useMemo(
     () => ({
       front: makePanelTexture('BOARD GAME', `${L} × ${W} × ${H} mm`, ['#173a7a', '#2f80ed', '#7dd3fc']),
@@ -216,8 +317,12 @@ function BoxModel({
   const wallAngle = deg((1 - wallFold) * 90)
   const lidAngle = deg(flapFold * (90 - lid * 118))
   const tongueAngle = deg(flapFold * (90 - lid * 90))
-  const frontTexture = artwork ?? textures.front
-  const topTexture = artwork ?? textures.top
+  const frontTexture = faceTextures.front ?? textures.front
+  const backTexture = faceTextures.back ?? textures.back
+  const leftTexture = faceTextures.left ?? textures.side
+  const rightTexture = faceTextures.right ?? textures.side
+  const topTexture = faceTextures.top ?? textures.top
+  const bottomTexture = faceTextures.bottom ?? null
   const isMailer = dieline.boxType === 'mailer'
 
   return (
@@ -225,13 +330,13 @@ function BoxModel({
       {/* Bottom / base */}
       <mesh position={[0, 0, 0]} castShadow receiveShadow>
         <boxGeometry args={[L, 0.65, W]} />
-        <meshStandardMaterial color="#e9ddc9" roughness={0.92} />
+        <meshStandardMaterial color={bottomTexture ? "#ffffff" : "#e9ddc9"} map={bottomTexture ?? undefined} roughness={0.92} />
         {showEdges ? <Edges color="#334155" threshold={15} /> : null}
       </mesh>
 
       {/* Front wall + glue flap */}
       <group position={[0, 0, W / 2]} rotation={[wallAngle, 0, 0]}>
-        <Panel width={L} height={H} position={[0, H / 2, 0]} texture={frontTexture} showEdges={showEdges} />
+        <Panel width={L} height={H} position={[0, H / 2, 0]} texture={frontTexture} artworkSettings={faceArtworkSettings.front} showEdges={showEdges} />
         {!isMailer && dieline.glueFlapMm > 0 ? (
           <group position={[-L / 2, H / 2, -0.8]} rotation={[0, deg(-flapFold * 90), 0]}>
             <Panel
@@ -253,7 +358,7 @@ function BoxModel({
           height={H}
           position={[0, H / 2, 0]}
           rotation={[0, Math.PI, 0]}
-          texture={textures.back}
+          texture={backTexture} artworkSettings={faceArtworkSettings.back}
           showEdges={showEdges}
         />
         <group position={[0, H, 0]} rotation={[lidAngle, 0, 0]}>
@@ -262,7 +367,7 @@ function BoxModel({
             height={W}
             position={[0, W / 2, 0]}
             rotation={[0, Math.PI, 0]}
-            texture={topTexture}
+            texture={topTexture} artworkSettings={faceArtworkSettings.top}
             showEdges={showEdges}
           />
           {isMailer ? (
@@ -272,7 +377,7 @@ function BoxModel({
                   width={H}
                   height={W}
                   position={[-H / 2, 0, 0]}
-                  texture={textures.side}
+                  texture={leftTexture} artworkSettings={faceArtworkSettings.left}
                   showEdges={showEdges}
                 />
               </group>
@@ -281,7 +386,7 @@ function BoxModel({
                   width={H}
                   height={W}
                   position={[H / 2, 0, 0]}
-                  texture={textures.side}
+                  texture={rightTexture} artworkSettings={faceArtworkSettings.right}
                   showEdges={showEdges}
                 />
               </group>
@@ -308,7 +413,7 @@ function BoxModel({
             height={H}
             position={[0, H / 2, 0]}
             rotation={[0, sign > 0 ? Math.PI / 2 : -Math.PI / 2, 0]}
-            texture={textures.side}
+            texture={sign > 0 ? rightTexture : leftTexture} artworkSettings={sign > 0 ? faceArtworkSettings.right : faceArtworkSettings.left}
             showEdges={showEdges}
           />
           {!isMailer ? (
@@ -318,7 +423,7 @@ function BoxModel({
                 height={dieline.dustFlapMm}
                 position={[0, dieline.dustFlapMm / 2, 0]}
                 rotation={[0, sign > 0 ? Math.PI / 2 : -Math.PI / 2, 0]}
-                texture={textures.side}
+                texture={sign > 0 ? rightTexture : leftTexture} artworkSettings={sign > 0 ? faceArtworkSettings.right : faceArtworkSettings.left}
                 showEdges={showEdges}
               />
             </group>
@@ -334,7 +439,10 @@ function RigidTray({
   W,
   H,
   y,
-  texture,
+  faceTextures,
+  faceArtworkSettings,
+  prefix,
+  fallbackTexture,
   color,
   showEdges,
   wallFold,
@@ -344,7 +452,10 @@ function RigidTray({
   W: number
   H: number
   y: number
-  texture: THREE.Texture | null
+  faceTextures: Partial<Record<FaceArtworkSlot, THREE.Texture>>
+  faceArtworkSettings: FaceArtworkSettingsBySlot
+  prefix: 'lid' | 'base'
+  fallbackTexture?: THREE.Texture | null
   color: string
   showEdges: boolean
   wallFold: number
@@ -353,18 +464,24 @@ function RigidTray({
   const wallAngle = deg((1 - wallFold) * 90)
   const wallY = flipWalls ? -H / 2 : H / 2
   const wallSign = flipWalls ? -1 : 1
+  const topSlot = prefix === 'lid' ? 'lid_top' : 'base_bottom'
+  const frontSlot = prefix === 'lid' ? 'lid_front' : 'base_front'
+  const backSlot = prefix === 'lid' ? 'lid_back' : 'base_back'
+  const leftSlot = prefix === 'lid' ? 'lid_left' : 'base_left'
+  const rightSlot = prefix === 'lid' ? 'lid_right' : 'base_right'
+  const topTexture = faceTextures[topSlot] ?? fallbackTexture ?? null
   return (
     <group position={[0, y, 0]}>
       <mesh castShadow receiveShadow>
         <boxGeometry args={[L, 1.6, W]} />
-        <meshStandardMaterial color={texture ? '#ffffff' : color} map={texture ?? undefined} roughness={0.62} />
+        <meshStandardMaterial color={topTexture ? '#ffffff' : color} map={topTexture ?? undefined} roughness={0.62} />
         {showEdges ? <Edges color="#334155" threshold={15} /> : null}
       </mesh>
       <group position={[0, 0, W / 2]} rotation={[wallSign * wallAngle, 0, 0]}>
-        <Panel width={L} height={H} position={[0, wallY, 0]} texture={texture} color={color} showEdges={showEdges} />
+        <Panel width={L} height={H} position={[0, wallY, 0]} texture={faceTextures[frontSlot] ?? fallbackTexture} artworkSettings={faceArtworkSettings[frontSlot]} color={color} showEdges={showEdges} />
       </group>
       <group position={[0, 0, -W / 2]} rotation={[-wallSign * wallAngle, 0, 0]}>
-        <Panel width={L} height={H} position={[0, wallY, 0]} rotation={[0, Math.PI, 0]} texture={texture} color={color} showEdges={showEdges} />
+        <Panel width={L} height={H} position={[0, wallY, 0]} rotation={[0, Math.PI, 0]} texture={faceTextures[backSlot] ?? fallbackTexture} artworkSettings={faceArtworkSettings[backSlot]} color={color} showEdges={showEdges} />
       </group>
       {([1, -1] as const).map((sign) => (
         <group key={sign} position={[sign * L / 2, 0, 0]} rotation={[0, 0, sign > 0 ? -wallSign * wallAngle : wallSign * wallAngle]}>
@@ -373,7 +490,8 @@ function RigidTray({
             height={H}
             position={[0, wallY, 0]}
             rotation={[0, sign > 0 ? Math.PI / 2 : -Math.PI / 2, 0]}
-            texture={texture}
+            texture={faceTextures[sign > 0 ? rightSlot : leftSlot] ?? fallbackTexture}
+            artworkSettings={faceArtworkSettings[sign > 0 ? rightSlot : leftSlot]}
             color={color}
             showEdges={showEdges}
           />
@@ -388,15 +506,17 @@ function RigidModel({
   fold,
   lidOpen,
   showEdges,
-  artworkUrl,
+  faceArtworkUrls,
+  faceArtworkSettings,
 }: {
   rigid: RigidBoxDieline
   fold: number
   lidOpen: number
   showEdges: boolean
-  artworkUrl: string | null
+  faceArtworkUrls: FaceArtworkUrls
+  faceArtworkSettings: FaceArtworkSettingsBySlot
 }) {
-  const artwork = useArtworkTexture(artworkUrl)
+  const faceTextures = useArtworkTextures(faceArtworkUrls)
   const texture = useMemo(
     () => makePanelTexture('BOARD GAME', `${rigid.lid.lengthMm} x ${rigid.lid.widthMm} x ${rigid.lid.heightMm} mm`, ['#173a7a', '#2f80ed', '#7dd3fc']),
     [rigid],
@@ -411,7 +531,9 @@ function RigidModel({
         W={rigid.base.widthMm}
         H={rigid.base.heightMm}
         y={0}
-        texture={null}
+        faceTextures={faceTextures}
+        faceArtworkSettings={faceArtworkSettings}
+        prefix="base"
         color="#dbeafe"
         showEdges={showEdges}
         wallFold={wallFold}
@@ -421,7 +543,10 @@ function RigidModel({
         W={rigid.lid.widthMm}
         H={rigid.lid.heightMm}
         y={lidY}
-        texture={artwork ?? texture}
+        faceTextures={faceTextures}
+        faceArtworkSettings={faceArtworkSettings}
+        prefix="lid"
+        fallbackTexture={texture}
         color="#2f80ed"
         showEdges={showEdges}
         wallFold={wallFold}
@@ -435,19 +560,52 @@ function CardModel({
   card,
   fold,
   showEdges,
-  artworkUrl,
+  faceArtworkUrls,
+  faceArtworkSettings,
 }: {
   card: CardDieline
   fold: number
   showEdges: boolean
-  artworkUrl: string | null
+  faceArtworkUrls: FaceArtworkUrls
+  faceArtworkSettings: FaceArtworkSettingsBySlot
 }) {
-  const artwork = useArtworkTexture(artworkUrl)
+  const faceTextures = useArtworkTextures(faceArtworkUrls)
   const texture = useMemo(
     () => makePanelTexture('CARD', `${card.widthMm} x ${card.heightMm} mm R${card.radiusMm}`, ['#173a7a', '#2f80ed', '#7dd3fc']),
     [card],
   )
   useEffect(() => () => texture?.dispose(), [texture])
+  const frontTexture = useMemo(
+    () =>
+      faceTextures.front
+        ? deriveArtworkTexture(
+            faceTextures.front,
+            card.widthMm,
+            card.heightMm,
+            faceArtworkSettings.front ?? DEFAULT_FACE_ARTWORK_SETTINGS,
+          )
+        : texture,
+    [card.heightMm, card.widthMm, faceArtworkSettings.front, faceTextures.front, texture],
+  )
+  const backTexture = useMemo(
+    () =>
+      faceTextures.back
+        ? deriveArtworkTexture(
+            faceTextures.back,
+            card.widthMm,
+            card.heightMm,
+            faceArtworkSettings.back ?? DEFAULT_FACE_ARTWORK_SETTINGS,
+          )
+        : null,
+    [card.heightMm, card.widthMm, faceArtworkSettings.back, faceTextures.back],
+  )
+  useEffect(
+    () => () => {
+      if (frontTexture && frontTexture !== texture && frontTexture !== faceTextures.front) frontTexture.dispose()
+      if (backTexture && backTexture !== faceTextures.back) backTexture.dispose()
+    },
+    [backTexture, faceTextures.back, faceTextures.front, frontTexture, texture],
+  )
   const shape = useMemo(() => {
     const w = card.widthMm
     const h = card.heightMm
@@ -476,14 +634,19 @@ function CardModel({
           </mesh>
           <mesh position={[0, 0, 0.52]}>
             <shapeGeometry args={[shape]} />
-            <meshStandardMaterial color="#ffffff" map={(artwork ?? texture) ?? undefined} roughness={0.62} />
+            <meshStandardMaterial color="#ffffff" map={frontTexture ?? undefined} roughness={0.62} />
           </mesh>
+          {backTexture ? (
+            <mesh position={[0, 0, -0.07]} rotation={[0, Math.PI, 0]}>
+              <shapeGeometry args={[shape]} />
+              <meshStandardMaterial color="#ffffff" map={backTexture} roughness={0.62} />
+            </mesh>
+          ) : null}
         </group>
       ))}
     </group>
   )
 }
-
 
 function V2ModelScene({
   spec,
@@ -491,16 +654,39 @@ function V2ModelScene({
   lid,
   showEdges,
   xray,
-  artworkUrl,
+  faceArtworkUrls,
+  faceArtworkSettings,
 }: {
   spec: Dieline3dSpec
   fold: number
   lid: number
   showEdges: boolean
   xray: boolean
-  artworkUrl: string | null
+  faceArtworkUrls: FaceArtworkUrls
+  faceArtworkSettings: FaceArtworkSettingsBySlot
 }) {
-  const artwork = useArtworkTexture(artworkUrl)
+  const faceTextures = useArtworkTextures(faceArtworkUrls)
+  const artwork =
+    faceTextures.front ?? faceTextures.cover ?? faceTextures.lid_top ?? null
+  const artworkSettings =
+    faceArtworkSettings.front ?? faceArtworkSettings.cover ?? faceArtworkSettings.lid_top
+  const backArtwork =
+    faceTextures.back ?? faceTextures.back_cover ?? faceTextures.base_front ?? null
+  const backSettings =
+    faceArtworkSettings.back ?? faceArtworkSettings.back_cover ?? faceArtworkSettings.base_front
+  const leftArtwork = faceTextures.left ?? faceTextures.lid_left ?? faceTextures.base_left ?? null
+  const leftSettings =
+    faceArtworkSettings.left ?? faceArtworkSettings.lid_left ?? faceArtworkSettings.base_left
+  const rightArtwork =
+    faceTextures.right ?? faceTextures.lid_right ?? faceTextures.base_right ?? null
+  const rightSettings =
+    faceArtworkSettings.right ?? faceArtworkSettings.lid_right ?? faceArtworkSettings.base_right
+  const topArtwork = faceTextures.top ?? faceTextures.lid_top ?? null
+  const topSettings = faceArtworkSettings.top ?? faceArtworkSettings.lid_top
+  const bottomArtwork = faceTextures.bottom ?? faceTextures.base_bottom ?? null
+  const bottomSettings = faceArtworkSettings.bottom ?? faceArtworkSettings.base_bottom
+  const spineArtwork = faceTextures.spine ?? null
+  const innerArtwork = faceTextures.inner ?? null
   const op = xray ? 0.52 : 1
   const wallFold = deg(clamp01(fold / 0.55) * 90)
   const topFold = deg(clamp01((fold - 0.55) / 0.45) * 90)
@@ -515,15 +701,15 @@ function V2ModelScene({
     return (
       <group>
         {/* 外套筒 */}
-        <Panel width={sW} height={sL} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} color="#1e3a8a" opacity={op * 0.85} showEdges={showEdges} />
-        <Panel width={sW} height={sL} position={[0, sH, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} color="#2563eb" opacity={op * 0.85} showEdges={showEdges} />
-        <Panel width={sH} height={sL} position={[-sW / 2, sH / 2, 0]} rotation={[-Math.PI / 2, Math.PI / 2, 0]} color="#1d4ed8" opacity={op * 0.85} showEdges={showEdges} />
-        <Panel width={sH} height={sL} position={[sW / 2, sH / 2, 0]} rotation={[-Math.PI / 2, -Math.PI / 2, 0]} color="#1d4ed8" opacity={op * 0.85} showEdges={showEdges} />
+        <Panel width={sW} height={sL} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={bottomArtwork} artworkSettings={bottomSettings} color="#1e3a8a" opacity={op * 0.85} showEdges={showEdges} />
+        <Panel width={sW} height={sL} position={[0, sH, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={topArtwork ?? artwork} artworkSettings={topSettings ?? artworkSettings} color="#2563eb" opacity={op * 0.85} showEdges={showEdges} />
+        <Panel width={sH} height={sL} position={[-sW / 2, sH / 2, 0]} rotation={[-Math.PI / 2, Math.PI / 2, 0]} texture={leftArtwork} artworkSettings={leftSettings} color="#1d4ed8" opacity={op * 0.85} showEdges={showEdges} />
+        <Panel width={sH} height={sL} position={[sW / 2, sH / 2, 0]} rotation={[-Math.PI / 2, -Math.PI / 2, 0]} texture={rightArtwork} artworkSettings={rightSettings} color="#1d4ed8" opacity={op * 0.85} showEdges={showEdges} />
         {/* 内抽屉 */}
         <group position={[0, t, slideZ]}>
           <Panel width={W} height={L} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} color="#e2e8f0" opacity={op} showEdges={showEdges} />
-          <Panel width={W} height={H} position={[0, H / 2, L / 2]} color="#cbd5e1" opacity={op} showEdges={showEdges} />
-          <Panel width={W} height={H} position={[0, H / 2, -L / 2]} color="#cbd5e1" opacity={op} showEdges={showEdges} />
+          <Panel width={W} height={H} position={[0, H / 2, L / 2]} texture={artwork} artworkSettings={artworkSettings} color="#cbd5e1" opacity={op} showEdges={showEdges} />
+          <Panel width={W} height={H} position={[0, H / 2, -L / 2]} rotation={[0, Math.PI, 0]} texture={backArtwork} artworkSettings={backSettings} color="#cbd5e1" opacity={op} showEdges={showEdges} />
           <Panel width={H} height={L} position={[-W / 2, H / 2, 0]} rotation={[-Math.PI / 2, Math.PI / 2, 0]} color="#cbd5e1" opacity={op} showEdges={showEdges} />
           <Panel width={H} height={L} position={[W / 2, H / 2, 0]} rotation={[-Math.PI / 2, -Math.PI / 2, 0]} color="#cbd5e1" opacity={op} showEdges={showEdges} />
         </group>
@@ -541,7 +727,7 @@ function V2ModelScene({
     return (
       <group>
         {/* 底层板 + 内盒 */}
-        <Panel width={coverW} height={coverL} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} color="#1e293b" opacity={op} showEdges={showEdges} />
+        <Panel width={coverW} height={coverL} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={backArtwork} artworkSettings={backSettings} color="#1e293b" opacity={op} showEdges={showEdges} />
         <group position={[0, t, 0]}>
           <Panel width={W} height={H} position={[0, H / 2, L / 2]} color="#f8fafc" opacity={op} showEdges={showEdges} />
           <Panel width={W} height={H} position={[0, H / 2, -L / 2]} color="#f8fafc" opacity={op} showEdges={showEdges} />
@@ -550,11 +736,11 @@ function V2ModelScene({
         </group>
         {/* 书脊 + 翻盖 + 磁吸舌 */}
         <group position={[-coverW / 2, spineH / 2, 0]}>
-          <Panel width={spineH} height={coverL} position={[0, 0, 0]} rotation={[-Math.PI / 2, Math.PI / 2, 0]} color="#0f172a" opacity={op} showEdges={showEdges} />
+          <Panel width={spineH} height={coverL} position={[0, 0, 0]} rotation={[-Math.PI / 2, Math.PI / 2, 0]} texture={spineArtwork} artworkSettings={faceArtworkSettings.spine} color="#0f172a" opacity={op} showEdges={showEdges} />
           <group position={[0, spineH / 2, 0]} rotation={[0, 0, lidAngle]}>
-            <Panel width={coverW} height={coverL} position={[coverW / 2, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} color="#2563eb" opacity={op} showEdges={showEdges} />
+            <Panel width={coverW} height={coverL} position={[coverW / 2, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} artworkSettings={artworkSettings} color="#2563eb" opacity={op} showEdges={showEdges} />
             <group position={[coverW, 0, 0]} rotation={[0, 0, -flapAngle]}>
-              <Panel width={flapMm} height={coverL} position={[flapMm / 2, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} color={hasMagnet ? '#1d4ed8' : '#3b82f6'} opacity={op} showEdges={showEdges} />
+              <Panel width={flapMm} height={coverL} position={[flapMm / 2, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={innerArtwork} artworkSettings={faceArtworkSettings.inner} color={hasMagnet ? '#1d4ed8' : '#3b82f6'} opacity={op} showEdges={showEdges} />
             </group>
           </group>
         </group>
@@ -569,10 +755,10 @@ function V2ModelScene({
       <group>
         {/* 四壁围绕 L x W */}
         <group position={[0, H / 2, 0]}>
-          <Panel width={L} height={H} position={[0, 0, W / 2]} texture={artwork} color="#b45309" opacity={op} showEdges={showEdges} />
-          <Panel width={L} height={H} position={[0, 0, -W / 2]} color="#b45309" opacity={op} showEdges={showEdges} />
-          <Panel width={W} height={H} position={[-L / 2, 0, 0]} rotation={[0, -Math.PI / 2, 0]} color="#d97706" opacity={op} showEdges={showEdges} />
-          <Panel width={W} height={H} position={[L / 2, 0, 0]} rotation={[0, Math.PI / 2, 0]} color="#d97706" opacity={op} showEdges={showEdges} />
+          <Panel width={L} height={H} position={[0, 0, W / 2]} texture={artwork} artworkSettings={artworkSettings} color="#b45309" opacity={op} showEdges={showEdges} />
+          <Panel width={L} height={H} position={[0, 0, -W / 2]} rotation={[0, Math.PI, 0]} texture={backArtwork} artworkSettings={backSettings} color="#b45309" opacity={op} showEdges={showEdges} />
+          <Panel width={W} height={H} position={[-L / 2, 0, 0]} rotation={[0, -Math.PI / 2, 0]} texture={leftArtwork} artworkSettings={leftSettings} color="#d97706" opacity={op} showEdges={showEdges} />
+          <Panel width={W} height={H} position={[L / 2, 0, 0]} rotation={[0, Math.PI / 2, 0]} texture={rightArtwork} artworkSettings={rightSettings} color="#d97706" opacity={op} showEdges={showEdges} />
           {/* 顶底摇盖 */}
           <group position={[0, H / 2, W / 2]} rotation={[-topFold, 0, 0]}>
             <Panel width={L} height={flapH} position={[0, flapH / 2, 0]} color="#d97706" opacity={op} showEdges={showEdges} />
@@ -608,7 +794,7 @@ function V2ModelScene({
             const foldRotX = rows > 1 && r === 1 ? -angle * 0.45 : 0
             return (
               <group key={`${r}-${c}`} position={[x, r * 1.2, z]} rotation={[foldRotX, 0, foldRotZ]}>
-                <Panel width={pw - 1.5} height={ph - 1.5} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} color="#334155" opacity={op} showEdges={showEdges} />
+                <Panel width={pw - 1.5} height={ph - 1.5} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} artworkSettings={artworkSettings} color="#334155" opacity={op} showEdges={showEdges} />
               </group>
             )
           }),
@@ -650,7 +836,7 @@ function V2ModelScene({
     const tx = tabPosition === 'left' ? -W / 2 + tw / 2 : tabPosition === 'right' ? W / 2 - tw / 2 : 0
     return (
       <group position={[0, bh / 2, 0]}>
-        <Panel width={W} height={bh} position={[0, 0, 0]} texture={artwork} color="#0284c7" opacity={op} showEdges={showEdges} />
+        <Panel width={W} height={bh} position={[0, 0, 0]} texture={artwork} artworkSettings={artworkSettings} color="#0284c7" opacity={op} showEdges={showEdges} />
         <Panel width={tw} height={th} position={[tx, bh / 2 + th / 2, 0]} color="#38bdf8" opacity={op} showEdges={showEdges} />
       </group>
     )
@@ -662,7 +848,7 @@ function V2ModelScene({
       const a = deg(fold * 150)
       return (
         <group position={[0, ph / 2, 0]}>
-          <Panel width={pw} height={ph} position={[-pw / 2, ph / 2, 0]} texture={artwork} color="#e2e8f0" opacity={op} showEdges={showEdges} />
+          <Panel width={pw} height={ph} position={[-pw / 2, ph / 2, 0]} texture={artwork} artworkSettings={artworkSettings} color="#e2e8f0" opacity={op} showEdges={showEdges} />
           <group position={[0, ph / 2, 0]} rotation={[0, -a, 0]}>
             <Panel width={pw} height={ph} position={[pw / 2, 0, 0]} color="#f8fafc" opacity={op} showEdges={showEdges} />
           </group>
@@ -676,7 +862,7 @@ function V2ModelScene({
     const a = deg(fold * 135)
     return (
       <group position={[0, ph / 2, 0]}>
-        <Panel width={pw} height={ph} position={[0, 0, 0]} texture={artwork} color="#e2e8f0" opacity={op} showEdges={showEdges} />
+        <Panel width={pw} height={ph} position={[0, 0, 0]} texture={artwork} artworkSettings={artworkSettings} color="#e2e8f0" opacity={op} showEdges={showEdges} />
         <group position={[pw / 2, 0, 0]} rotation={[0, -a, 0]}>
           <Panel width={pw} height={ph} position={[pw / 2, 0, 0]} color="#f8fafc" opacity={op} showEdges={showEdges} />
         </group>
@@ -700,10 +886,10 @@ function V2ModelScene({
           {showEdges ? <Edges color="#94a3b8" /> : null}
         </mesh>
         {/* 环绕腰封 */}
-        <Panel width={bw} height={W + 1} position={[0, H / 2 + 0.6, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} color="#e11d48" opacity={op} showEdges={showEdges} />
-        <Panel width={bw} height={W + 1} position={[0, -H / 2 - 0.6, 0]} rotation={[-Math.PI / 2, 0, 0]} color="#be123c" opacity={op} showEdges={showEdges} />
-        <Panel width={bw} height={H + 1} position={[0, 0, W / 2 + 0.6]} color="#e11d48" opacity={op} showEdges={showEdges} />
-        <Panel width={bw} height={H + 1} position={[0, 0, -W / 2 - 0.6]} color="#be123c" opacity={op} showEdges={showEdges} />
+        <Panel width={bw} height={W + 1} position={[0, H / 2 + 0.6, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} artworkSettings={artworkSettings} color="#e11d48" opacity={op} showEdges={showEdges} />
+        <Panel width={bw} height={W + 1} position={[0, -H / 2 - 0.6, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={bottomArtwork} artworkSettings={bottomSettings} color="#be123c" opacity={op} showEdges={showEdges} />
+        <Panel width={bw} height={H + 1} position={[0, 0, W / 2 + 0.6]} texture={artwork} artworkSettings={artworkSettings} color="#e11d48" opacity={op} showEdges={showEdges} />
+        <Panel width={bw} height={H + 1} position={[0, 0, -W / 2 - 0.6]} rotation={[0, Math.PI, 0]} texture={backArtwork} artworkSettings={backSettings} color="#be123c" opacity={op} showEdges={showEdges} />
       </group>
     )
   }
@@ -751,13 +937,13 @@ function V2ModelScene({
         </mesh>
         {shape !== 'sleeve' && shape !== 'gable' ? (
           <group position={[0, bodyH + lift, 0]}>
-            <Panel width={W + 3} height={L + 3} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} color="#0f766e" opacity={op} showEdges={showEdges} />
+            <Panel width={W + 3} height={L + 3} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={topArtwork ?? artwork} artworkSettings={topSettings ?? artworkSettings} color="#0f766e" opacity={op} showEdges={showEdges} />
             {shape === 'telescopic' || shape === 'tray_sleeve' ? (
               <>
-                <Panel width={W + 3} height={lidDepthMm} position={[0, -lidDepthMm / 2, (L + 3) / 2]} color="#115e59" opacity={op} showEdges={showEdges} />
-                <Panel width={W + 3} height={lidDepthMm} position={[0, -lidDepthMm / 2, -(L + 3) / 2]} color="#115e59" opacity={op} showEdges={showEdges} />
-                <Panel width={L + 3} height={lidDepthMm} position={[(W + 3) / 2, -lidDepthMm / 2, 0]} rotation={[0, Math.PI / 2, 0]} color="#134e4a" opacity={op} showEdges={showEdges} />
-                <Panel width={L + 3} height={lidDepthMm} position={[-(W + 3) / 2, -lidDepthMm / 2, 0]} rotation={[0, Math.PI / 2, 0]} color="#134e4a" opacity={op} showEdges={showEdges} />
+                <Panel width={W + 3} height={lidDepthMm} position={[0, -lidDepthMm / 2, (L + 3) / 2]} texture={faceTextures.lid_front ?? artwork} artworkSettings={faceArtworkSettings.lid_front ?? artworkSettings} color="#115e59" opacity={op} showEdges={showEdges} />
+                <Panel width={W + 3} height={lidDepthMm} position={[0, -lidDepthMm / 2, -(L + 3) / 2]} rotation={[0, Math.PI, 0]} texture={faceTextures.lid_back ?? backArtwork} artworkSettings={faceArtworkSettings.lid_back ?? backSettings} color="#115e59" opacity={op} showEdges={showEdges} />
+                <Panel width={L + 3} height={lidDepthMm} position={[(W + 3) / 2, -lidDepthMm / 2, 0]} rotation={[0, Math.PI / 2, 0]} texture={rightArtwork} artworkSettings={rightSettings} color="#134e4a" opacity={op} showEdges={showEdges} />
+                <Panel width={L + 3} height={lidDepthMm} position={[-(W + 3) / 2, -lidDepthMm / 2, 0]} rotation={[0, -Math.PI / 2, 0]} texture={leftArtwork} artworkSettings={leftSettings} color="#134e4a" opacity={op} showEdges={showEdges} />
               </>
             ) : null}
           </group>
@@ -790,7 +976,7 @@ function V2ModelScene({
             <meshStandardMaterial color="#334155" roughness={0.7} transparent={xray} opacity={op} />
             {showEdges ? <Edges color="#0f172a" /> : null}
           </mesh>
-          <Panel width={W} height={H} position={[0, H / 2 + 6, 0]} texture={artwork} color="#7c3aed" opacity={op} showEdges={showEdges} />
+          <Panel width={W} height={H} position={[0, H / 2 + 6, 0]} texture={artwork} artworkSettings={artworkSettings} color="#7c3aed" opacity={op} showEdges={showEdges} />
           <Panel width={W * 0.5} height={12} position={[0, 8, 0]} color="#5b21b6" opacity={op} showEdges={showEdges} />
         </group>
       )
@@ -804,10 +990,10 @@ function V2ModelScene({
             <meshStandardMaterial color="#e2e8f0" roughness={0.75} transparent={xray} opacity={op} />
             {showEdges ? <Edges color="#64748b" /> : null}
           </mesh>
-          <Panel width={W} height={wallH} position={[0, wallH / 2, H / 2]} texture={artwork} color="#0f766e" opacity={op} showEdges={showEdges} />
-          <Panel width={W} height={wallH} position={[0, wallH / 2, -H / 2]} color="#115e59" opacity={op} showEdges={showEdges} />
-          <Panel width={H} height={wallH} position={[-W / 2, wallH / 2, 0]} rotation={[0, Math.PI / 2, 0]} color="#134e4a" opacity={op} showEdges={showEdges} />
-          <Panel width={H} height={wallH} position={[W / 2, wallH / 2, 0]} rotation={[0, Math.PI / 2, 0]} color="#134e4a" opacity={op} showEdges={showEdges} />
+          <Panel width={W} height={wallH} position={[0, wallH / 2, H / 2]} texture={artwork} artworkSettings={artworkSettings} color="#0f766e" opacity={op} showEdges={showEdges} />
+          <Panel width={W} height={wallH} position={[0, wallH / 2, -H / 2]} rotation={[0, Math.PI, 0]} texture={backArtwork} artworkSettings={backSettings} color="#115e59" opacity={op} showEdges={showEdges} />
+          <Panel width={H} height={wallH} position={[-W / 2, wallH / 2, 0]} rotation={[0, -Math.PI / 2, 0]} texture={leftArtwork} artworkSettings={leftSettings} color="#134e4a" opacity={op} showEdges={showEdges} />
+          <Panel width={H} height={wallH} position={[W / 2, wallH / 2, 0]} rotation={[0, Math.PI / 2, 0]} texture={rightArtwork} artworkSettings={rightSettings} color="#134e4a" opacity={op} showEdges={showEdges} />
           {Array.from({ length: Math.max(0, cols - 1) }).map((_, index) => (
             <Panel key={`col-${index}`} width={H} height={wallH * 0.82} position={[-W / 2 + (W * (index + 1)) / cols, wallH * 0.41, 0]} rotation={[0, Math.PI / 2, 0]} color="#99f6e4" opacity={op * 0.9} showEdges={showEdges} />
           ))}
@@ -860,7 +1046,7 @@ function V2ModelScene({
                 position={[(col - (cols - 1) / 2) * panelW, row * 1.5, (row - (rows - 1) / 2) * panelH]}
                 rotation={[rows > 1 && row === rows - 1 ? -angle * 0.35 : 0, 0, cols > 1 && col === cols - 1 ? angle * 0.45 : 0]}
               >
-                <Panel width={panelW - 2} height={panelH - 2} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} color="#15803d" opacity={op} showEdges={showEdges} />
+                <Panel width={panelW - 2} height={panelH - 2} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} artworkSettings={artworkSettings} color="#15803d" opacity={op} showEdges={showEdges} />
               </group>
             )),
           )}
@@ -877,7 +1063,7 @@ function V2ModelScene({
             {showEdges ? <Edges color="#94a3b8" /> : null}
           </mesh>
           <group position={[0, stackH + openRatio * 35, -H / 2]} rotation={[-deg(openRatio * 55), 0, 0]}>
-            <Panel width={W} height={H} position={[0, 0, H / 2]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} color="#e11d48" opacity={op} showEdges={showEdges} />
+            <Panel width={W} height={H} position={[0, 0, H / 2]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} artworkSettings={artworkSettings} color="#e11d48" opacity={op} showEdges={showEdges} />
           </group>
           <mesh position={[0, stackH + 1, -H / 2 + 7]}>
             <boxGeometry args={[W, 2, 14]} />
@@ -894,7 +1080,7 @@ function V2ModelScene({
           <meshStandardMaterial color={shape === 'standee_base' ? '#334155' : '#2563eb'} roughness={0.65} transparent={xray} opacity={op} />
           {showEdges ? <Edges color="#1e3a8a" /> : null}
         </mesh>
-        <Panel width={W - 4} height={H - 4} position={[0, Math.max(3, D * 2) + 0.6, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} color={shape === 'standee_base' ? '#475569' : '#3b82f6'} opacity={op} showEdges={showEdges} />
+        <Panel width={W - 4} height={H - 4} position={[0, Math.max(3, D * 2) + 0.6, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} artworkSettings={artworkSettings} color={shape === 'standee_base' ? '#475569' : '#3b82f6'} opacity={op} showEdges={showEdges} />
         {shape === 'standee_base' ? (
           <mesh position={[0, Math.max(3, D * 2) + 1.2, 0]}>
             <boxGeometry args={[W * 0.52, 1.4, Math.max(3, D + 0.4)]} />
@@ -914,7 +1100,7 @@ function V2ModelScene({
         <group position={[0, H / 2, 0]}>
           {Array.from({ length: shown }).map((_, index) => (
             <group key={index} position={[(index - (shown - 1) / 2) * W * 0.72, 0, (index % 2 === 0 ? -1 : 1) * W * 0.18]} rotation={[0, index % 2 === 0 ? angle : -angle, 0]}>
-              <Panel width={W} height={H} position={[0, 0, 0]} texture={artwork} color={index % 2 === 0 ? '#0ea5e9' : '#38bdf8'} opacity={op} showEdges={showEdges} />
+              <Panel width={W} height={H} position={[0, 0, 0]} texture={artwork} artworkSettings={artworkSettings} color={index % 2 === 0 ? '#0ea5e9' : '#38bdf8'} opacity={op} showEdges={showEdges} />
             </group>
           ))}
         </group>
@@ -923,7 +1109,7 @@ function V2ModelScene({
     if (shape === 'single_sheet_manual') {
       return (
         <group position={[0, 4, 0]}>
-          <Panel width={W} height={H} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} color="#f8fafc" opacity={op} showEdges={showEdges} />
+          <Panel width={W} height={H} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} artworkSettings={artworkSettings} color="#f8fafc" opacity={op} showEdges={showEdges} />
           <group position={[0, 2 + openRatio * 30, -H / 2]} rotation={[-deg(openRatio * 45), 0, 0]}>
             <Panel width={W} height={H} position={[0, 0, H / 2]} rotation={[-Math.PI / 2, 0, 0]} color="#e0f2fe" opacity={op * 0.92} showEdges={showEdges} />
           </group>
@@ -940,7 +1126,7 @@ function V2ModelScene({
           {showEdges ? <Edges color="#475569" /> : null}
         </mesh>
         <group position={[-W / 2, bookH + 1, 0]} rotation={[0, 0, deg(openRatio * 105)]}>
-          <Panel width={W} height={H} position={[W / 2, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} color={shape === 'dust_jacket' ? '#e11d48' : '#2563eb'} opacity={op} showEdges={showEdges} />
+          <Panel width={W} height={H} position={[W / 2, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} artworkSettings={artworkSettings} color={shape === 'dust_jacket' ? '#e11d48' : '#2563eb'} opacity={op} showEdges={showEdges} />
           {shape === 'dust_jacket' || shape === 'booklet_cover' ? (
             <Panel width={W * 0.42} height={H} position={[W + W * 0.21, -2, 0]} rotation={[-Math.PI / 2, 0, 0]} color="#f43f5e" opacity={op} showEdges={showEdges} />
           ) : null}
@@ -974,7 +1160,7 @@ function V2ModelScene({
     if (shape === 'envelope') {
       return (
         <group>
-          <Panel width={W} height={H} position={[0, H / 2, 0]} texture={artwork} color="#f8fafc" opacity={op} showEdges={showEdges} />
+          <Panel width={W} height={H} position={[0, H / 2, 0]} texture={artwork} artworkSettings={artworkSettings} color="#f8fafc" opacity={op} showEdges={showEdges} />
           <group position={[0, H, 2]} rotation={[-deg(20 + openRatio * 125), 0, 0]}>
             <Panel width={W} height={H * 0.42} position={[0, H * 0.21, 0]} color="#e0f2fe" opacity={op} showEdges={showEdges} />
           </group>
@@ -989,7 +1175,7 @@ function V2ModelScene({
       const cellH = H / Math.max(1, rows)
       return (
         <group position={[0, 3, 0]}>
-          <Panel width={W} height={H} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} color="#f8fafc" opacity={op} showEdges={showEdges} />
+          <Panel width={W} height={H} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} artworkSettings={artworkSettings} color="#f8fafc" opacity={op} showEdges={showEdges} />
           {Array.from({ length: cols * rowCount }).map((_, index) => {
             const col = index % cols
             const row = Math.floor(index / cols)
@@ -1006,7 +1192,7 @@ function V2ModelScene({
     }
     return (
       <group position={[0, 3, 0]}>
-        <Panel width={W} height={H} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} color="#ffffff" opacity={op} showEdges={showEdges} />
+        <Panel width={W} height={H} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} artworkSettings={artworkSettings} color="#ffffff" opacity={op} showEdges={showEdges} />
         <group position={[0, 2 + openRatio * 24, -H / 2]} rotation={[-deg(openRatio * 55), 0, 0]}>
           <Panel width={W} height={H} position={[0, 0, H / 2]} rotation={[-Math.PI / 2, 0, 0]} color={shape === 'label' ? '#fef3c7' : '#dbeafe'} opacity={op * 0.94} showEdges={showEdges} />
         </group>
@@ -1019,7 +1205,7 @@ function V2ModelScene({
   const foldAngle = folded ? deg(fold * 165) : 0
   return (
     <group position={[0, H / 2, 0]}>
-      <Panel width={W} height={H} position={[0, 0, 0]} texture={artwork} color="#f59e0b" opacity={op} showEdges={showEdges} />
+      <Panel width={W} height={H} position={[0, 0, 0]} texture={artwork} artworkSettings={artworkSettings} color="#f59e0b" opacity={op} showEdges={showEdges} />
       <mesh position={[0, H / 2 - ht, 0.5]} rotation={[Math.PI / 2, 0, 0]}>
         <cylinderGeometry args={[hd / 2, hd / 2, 1.2, 20]} />
         <meshStandardMaterial color="#1e293b" />
@@ -1044,7 +1230,8 @@ export function BoxScene({
   showEdges,
   xray = false,
   autoRotate,
-  artworkUrl,
+  faceArtworkUrls,
+  faceArtworkSettings,
   onCanvasReady,
 }: {
   dieline: BoxDieline | null
@@ -1057,7 +1244,8 @@ export function BoxScene({
   showEdges: boolean
   xray?: boolean
   autoRotate: boolean
-  artworkUrl: string | null
+  faceArtworkUrls: FaceArtworkUrls
+  faceArtworkSettings: FaceArtworkSettingsBySlot
   onCanvasReady: (canvas: HTMLCanvasElement | null) => void
 }) {
   let L = dieline?.lengthMm ?? rigid?.lid.lengthMm ?? card?.widthMm ?? 120
@@ -1141,15 +1329,15 @@ export function BoxScene({
             lid={lid}
             showEdges={showEdges}
             xray={xray}
-            artworkUrl={artworkUrl}
+            faceArtworkUrls={faceArtworkUrls} faceArtworkSettings={faceArtworkSettings}
           />
         ) : dieline ? (
-          <BoxModel dieline={dieline} fold={fold} lid={lid} showEdges={showEdges} artworkUrl={artworkUrl} />
+          <BoxModel dieline={dieline} fold={fold} lid={lid} showEdges={showEdges} faceArtworkUrls={faceArtworkUrls} faceArtworkSettings={faceArtworkSettings} />
         ) : rigid ? (
-          <RigidModel rigid={rigid} fold={fold} lidOpen={lid} showEdges={showEdges} artworkUrl={artworkUrl} />
+          <RigidModel rigid={rigid} fold={fold} lidOpen={lid} showEdges={showEdges} faceArtworkUrls={faceArtworkUrls} faceArtworkSettings={faceArtworkSettings} />
         ) : card ? (
           <group position={[0, H * 0.5 + 28, 0]}>
-            <CardModel card={card} fold={fold} showEdges={showEdges} artworkUrl={artworkUrl} />
+            <CardModel card={card} fold={fold} showEdges={showEdges} faceArtworkUrls={faceArtworkUrls} faceArtworkSettings={faceArtworkSettings} />
           </group>
         ) : null}
         {showDimensions ? (

@@ -3,6 +3,7 @@
 import dynamic from 'next/dynamic'
 
 import type { BoxDieline, CardDieline, RigidBoxDieline } from '@/lib/box-dieline'
+import type { FaceArtworkSettingsBySlot, FaceArtworkUrls } from '@/lib/dieline/face-artwork'
 import type { Dieline3dSpec } from '@/lib/dieline/types'
 
 const BoxScene = dynamic(() => import('./box-scene').then((module) => module.BoxScene), {
@@ -25,7 +26,8 @@ export function BoxView(props: {
   showEdges: boolean
   xray?: boolean
   autoRotate: boolean
-  artworkUrl: string | null
+  faceArtworkUrls: FaceArtworkUrls
+  faceArtworkSettings: FaceArtworkSettingsBySlot
   onCanvasReady: (canvas: HTMLCanvasElement | null) => void
 }) {
   return (

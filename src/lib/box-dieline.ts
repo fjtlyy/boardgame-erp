@@ -447,6 +447,7 @@ export type RigidBoxInput = {
   boardThicknessMm: number
   turnInMm?: number
   bleedMm?: number
+  clearanceMm?: number
 }
 
 export type RigidBoxPart = {
@@ -584,7 +585,7 @@ export function buildRigidBoxDieline(input: RigidBoxInput): RigidBoxDieline {
     }
   }
   const bt = input.boardThicknessMm
-  const clearancePerSideMm = 0.5
+  const clearancePerSideMm = Math.max(0, input.clearanceMm ?? 0.5)
   const lid = rigidPart('lid', input.lengthMm, input.widthMm, input.heightMm, turnIn, bleed)
   const base = rigidPart(
     'base',

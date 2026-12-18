@@ -1,4 +1,5 @@
 import { buildDielineDocument } from './build-document'
+import type { DielineCalibrationProfile } from './calibration'
 import { dielineDocToPdf } from './pdf-v2'
 import type { DielineProject } from './projects'
 import { createStoredZip, sheetToDxf, sheetToSvg } from './svg-dxf'
@@ -24,6 +25,7 @@ export type DielineProjectExportManifest = {
     name: string
     notes: string
   }
+  calibration?: DielineCalibrationProfile
   components: Array<{
     index: number
     id: string
@@ -85,6 +87,7 @@ export async function exportDielineProjectPack(
     layers?: DielineLayerOptions
     materialNames?: Record<string, string>
     exportedAt?: string
+    calibrationProfile?: DielineCalibrationProfile
   } = {},
 ): Promise<DielineProjectExportResult> {
   if (project.components.length === 0) {
@@ -189,6 +192,7 @@ export async function exportDielineProjectPack(
       name: project.name,
       notes: project.notes,
     },
+    calibration: options.calibrationProfile,
     components: manifestComponents,
   }
 
@@ -199,6 +203,9 @@ export async function exportDielineProjectPack(
     project.notes ? `Project notes: ${project.notes}` : '',
     `Exported at: ${exportedAt}`,
     `Components: ${manifestComponents.length}`,
+    options.calibrationProfile
+      ? `Calibration: ${options.calibrationProfile.name} (${options.calibrationProfile.status})${options.calibrationProfile.factoryName ? ` - ${options.calibrationProfile.factoryName}` : ''}`
+      : 'Calibration: not recorded',
     '',
     'Contents',
     '- 00-project-manifest.json: complete project/component manifest',

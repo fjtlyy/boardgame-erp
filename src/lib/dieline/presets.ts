@@ -77,9 +77,9 @@ export type DielineTemplateParams = Record<string, DielineParamValue>
 export type DielineParamsByTemplate = Record<V2TemplateId, DielineTemplateParams>
 
 export const DEFAULT_TEMPLATE_PARAMS: DielineParamsByTemplate = {
-  tuck_end: { lengthMm: 120, widthMm: 80, heightMm: 40, thicknessMm: 0.5 },
-  lock_bottom: { lengthMm: 120, widthMm: 80, heightMm: 40, thicknessMm: 0.5 },
-  mailer: { lengthMm: 120, widthMm: 80, heightMm: 40, thicknessMm: 0.5 },
+  tuck_end: { lengthMm: 120, widthMm: 80, heightMm: 40, thicknessMm: 0.5, glueFlapMm: 15, tongueMm: 16 },
+  lock_bottom: { lengthMm: 120, widthMm: 80, heightMm: 40, thicknessMm: 0.5, glueFlapMm: 15, tongueMm: 16 },
+  mailer: { lengthMm: 120, widthMm: 80, heightMm: 40, thicknessMm: 0.5, glueFlapMm: 0, tongueMm: 22 },
   rigid: {
     lengthMm: 150,
     widthMm: 100,
@@ -87,6 +87,7 @@ export const DEFAULT_TEMPLATE_PARAMS: DielineParamsByTemplate = {
     boardThicknessMm: 2,
     turnInMm: 15,
     bleedMm: 3,
+    clearanceMm: 0.5,
   },
   card: { widthMm: 63, heightMm: 88, radiusMm: 3, bleedMm: 3, safeMm: 3 },
   drawer: {
