@@ -8,6 +8,7 @@ import {
   type DielineDocument,
   type DielineSheet,
 } from './types'
+import { coreCrossSheet } from './templates-legacy'
 
 export type DrawerBoxInput = {
   lengthMm: number
@@ -58,14 +59,42 @@ export function buildDrawerDieline(input: DrawerBoxInput): DielineDocument {
     widthMm: sleeveFlatW,
     heightMm: sleeveFlatH,
     bleedPolygons: bleed > 0 ? [rectPolygon(-bleed, 0, sleeveFlatW + 2 * bleed, sleeveFlatH)] : [],
-    cutPolygons: [rectPolygon(0, bleed, sleeveFlatW, sleeveL)],
+    cutPolygons: thumbNotch ? [] : [rectPolygon(0, bleed, sleeveFlatW, sleeveL)],
     roundedRects: [],
-    circles: thumbNotch
+    circles: [],
+    paths: thumbNotch
       ? [
-          { cx: round2(sx1 + sleeveW / 2), cy: bleed, r: 9, layer: 'CUT' },
-          { cx: round2(sx3 + sleeveW / 2), cy: bleed, r: 9, layer: 'CUT' },
+          {
+            layer: 'CUT' as const,
+            commands: [
+              { type: 'move' as const, point: pt2(0, bleed) },
+              { type: 'line' as const, point: pt2(sx1 + sleeveW / 2 - 9, bleed) },
+              {
+                type: 'arc' as const,
+                center: pt2(sx1 + sleeveW / 2, bleed),
+                radius: 9,
+                startAngleDeg: 180,
+                endAngleDeg: 0,
+                sweep: 'counterclockwise' as const,
+              },
+              { type: 'line' as const, point: pt2(sx3 + sleeveW / 2 - 9, bleed) },
+              {
+                type: 'arc' as const,
+                center: pt2(sx3 + sleeveW / 2, bleed),
+                radius: 9,
+                startAngleDeg: 180,
+                endAngleDeg: 0,
+                sweep: 'counterclockwise' as const,
+              },
+              { type: 'line' as const, point: pt2(sleeveFlatW, bleed) },
+              { type: 'line' as const, point: pt2(sleeveFlatW, bleed + sleeveL) },
+              { type: 'line' as const, point: pt2(0, bleed + sleeveL) },
+              { type: 'close' as const },
+            ],
+          },
         ]
       : [],
+    guides: [],
     creases: [
       seg2(sx1, bleed, sx1, bleed + sleeveL),
       seg2(sx2, bleed, sx2, bleed + sleeveL),
@@ -131,6 +160,15 @@ export function buildDrawerDieline(input: DrawerBoxInput): DielineDocument {
     ],
   }
 
+  const trayCoreSheet = coreCrossSheet({
+    partCode: 'TRAY_CORE',
+    partName: '内抽屉灰板芯（V槽预览）',
+    lengthMm: L,
+    widthMm: W,
+    heightMm: H,
+    boardThicknessMm: t,
+  })
+
   return {
     templateId: 'drawer',
     titleZh: '抽屉盒',
@@ -138,16 +176,18 @@ export function buildDrawerDieline(input: DrawerBoxInput): DielineDocument {
     fileBase: `drawer-${L}x${W}x${H}`,
     finishedSizeLabel: `内径 ${L}×${W}×${H} mm / 套筒 ${sleeveL}×${sleeveW}×${sleeveH} mm`,
     flatSizeLabel: `套筒 ${sleeveFlatW}×${sleeveFlatH} / 内托 ${trayFlatW}×${trayFlatH} mm`,
-    netAreaM2: round2(polygonAreaM2(sleeveSheet.cutPolygons[0]) + polygonAreaM2(traySheet.cutPolygons[0])),
-    sheets: [sleeveSheet, traySheet],
+    netAreaM2: round2((sleeveFlatW * sleeveL + polygonAreaM2(traySheet.cutPolygons[0]) * 1_000_000 + polygonAreaM2(trayCoreSheet.cutPolygons[0]) * 1_000_000) / 1_000_000),
+    sheets: [sleeveSheet, traySheet, trayCoreSheet],
     warnings: [
       `抽拉间隙按 ${clearance} mm 与灰板 ${t} mm 推导，打样前请向工厂确认抽拉阻尼与拇指扣位置。`,
+      '已增加内抽屉灰板芯与 V 槽位置预览；槽宽、槽深仍须待工厂工艺确认。',
     ],
     meta: [
       { label: '内盒净尺寸', value: `${L} × ${W} × ${H} mm` },
       { label: '外套筒外径', value: `${sleeveL} × ${sleeveW} × ${sleeveH} mm` },
       { label: '套筒展开尺寸', value: `${sleeveFlatW} × ${sleeveFlatH} mm` },
       { label: '内托面纸展开', value: `${trayFlatW} × ${trayFlatH} mm` },
+      { label: '部件', value: '外套筒、内抽屉面纸、内抽屉灰板芯' },
     ],
     preview3d: {
       kind: 'drawer',
@@ -281,6 +321,55 @@ export function buildBookBoxDieline(input: BookBoxInput): DielineDocument {
     ],
   }
 
+  const shellCoreSheet: DielineSheet = {
+    partCode: 'SHELL_CORE',
+    partName: '书型外壳灰板芯（分片预览）',
+    widthMm: shellInnerW,
+    heightMm: coverL,
+    bleedPolygons: [],
+    cutPolygons: [
+      rectPolygon(0, 0, coverW, coverL),
+      rectPolygon(coverW + hingeGap, 0, spineH, coverL),
+      rectPolygon(coverW + hingeGap + spineH + hingeGap, 0, coverW, coverL),
+      rectPolygon(coverW + hingeGap + spineH + hingeGap + coverW + hingeGap, 0, flap, coverL),
+    ],
+    roundedRects: [],
+    circles: hasMagnet
+      ? [
+          { cx: round2(coverW + hingeGap + spineH + hingeGap + coverW + hingeGap + flap / 2), cy: round2(coverL * 0.25), r: 5, layer: 'MAGNET' },
+          { cx: round2(coverW + hingeGap + spineH + hingeGap + coverW + hingeGap + flap / 2), cy: round2(coverL * 0.75), r: 5, layer: 'MAGNET' },
+        ]
+      : [],
+    creases: [],
+    perforations: [],
+    glueAreas: [],
+    nicks: [],
+    dimensions: [
+      { from: pt2(0, -10), to: pt2(shellInnerW, -10), label: `${shellInnerW} core W`, orientation: 'horizontal' },
+      { from: pt2(shellInnerW + 10, 0), to: pt2(shellInnerW + 10, coverL), label: `${coverL} core H`, orientation: 'vertical' },
+    ],
+    labels: [
+      { x: coverW / 2, y: coverL / 2, text: `BASE CORE ${coverW}x${coverL}` },
+      { x: coverW + hingeGap + spineH / 2, y: coverL / 2, text: `SPINE ${spineH}` },
+      { x: coverW + hingeGap + spineH + hingeGap + coverW / 2, y: coverL / 2, text: `LID CORE ${coverW}x${coverL}` },
+      { x: coverW + hingeGap + spineH + hingeGap + coverW + hingeGap + flap / 2, y: coverL / 2, text: `FLAP CORE ${flap}` },
+    ],
+    paths: [],
+    guides: [
+      seg2(coverW + hingeGap / 2, 0, coverW + hingeGap / 2, coverL),
+      seg2(coverW + hingeGap + spineH + hingeGap / 2, 0, coverW + hingeGap + spineH + hingeGap / 2, coverL),
+      seg2(coverW + hingeGap + spineH + hingeGap + coverW + hingeGap / 2, 0, coverW + hingeGap + spineH + hingeGap + coverW + hingeGap / 2, coverL),
+    ],
+  }
+  const innerCoreSheet = coreCrossSheet({
+    partCode: 'INNER_CORE',
+    partName: '内盒灰板芯（V槽预览）',
+    lengthMm: L,
+    widthMm: W,
+    heightMm: H,
+    boardThicknessMm: t,
+  })
+
   return {
     templateId: 'book_box',
     titleZh: '书型磁吸盒',
@@ -289,15 +378,17 @@ export function buildBookBoxDieline(input: BookBoxInput): DielineDocument {
     finishedSizeLabel: `内径 ${L}×${W}×${H} mm / 书壳 ${coverL}×${coverW}×${spineH} mm`,
     flatSizeLabel: `书壳 ${shellFlatW}×${shellFlatH} / 内盒 ${innerFlatW}×${innerFlatH} mm`,
     netAreaM2: round2(polygonAreaM2(shellSheet.cutPolygons[0]) + polygonAreaM2(innerSheet.cutPolygons[0])),
-    sheets: [shellSheet, innerSheet],
+    sheets: [shellSheet, innerSheet, shellCoreSheet, innerCoreSheet],
     warnings: [
       `书脊槽隙按 ${hingeGap} mm（1.5×灰板厚）预留，${hasMagnet ? '含 2 处 Ø10 mm 磁铁埋孔示意（待工艺确认）' : '无磁吸翻盖'}。`,
+      '已增加外壳分片灰板芯与内盒灰板芯预览；磁铁孔深、槽隙和 V 槽仍须待工厂工艺确认。',
     ],
     meta: [
       { label: '内盒净尺寸', value: `${L} × ${W} × ${H} mm` },
       { label: '书壳尺寸', value: `${coverL} × ${coverW} × ${spineH} mm` },
       { label: '书壳面纸展开', value: `${shellFlatW} × ${shellFlatH} mm` },
       { label: '内盒面纸展开', value: `${innerFlatW} × ${innerFlatH} mm` },
+      { label: '部件', value: '外壳面纸、内盒面纸、外壳灰板芯、内盒灰板芯' },
     ],
     preview3d: {
       kind: 'book_box',

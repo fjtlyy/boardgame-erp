@@ -31,25 +31,36 @@ import {
   buildBoxDieline,
   buildCardDieline,
   buildRigidBoxDieline,
-  cardToDxf,
-  cardToSvg,
-  dielineToDxf,
-  dielineToSvg,
-  rigidPartToDxf,
-  rigidPartToSvg,
   type BoxType,
 } from '@/lib/box-dieline'
-import { dielineDocToPdf } from '@/lib/dieline/pdf-v2'
+import { dielineDocToPdf, dielinePdfPreflight } from '@/lib/dieline/pdf-v2'
 import {
+  DEFAULT_TEMPLATE_PARAMS,
+  defaultParamsByTemplate,
   exportPresetJson,
   importPresetJson,
+  LEGACY_TOOL_STATE_STORAGE_KEY,
+  MAX_USER_PRESETS,
   parseSavedToolState,
   parseUserPresets,
+  presetParamsForTemplate,
   TOOL_STATE_STORAGE_KEY,
   USER_PRESETS_STORAGE_KEY,
+  type DielineParamsByTemplate,
+  type DielineParamValue,
   type DielineUserPreset,
 } from '@/lib/dieline/presets'
-import { sheetToDxf, sheetToSvg } from '@/lib/dieline/svg-dxf'
+import {
+  dielineDocToDxfZip,
+  dielineDocToSvgZip,
+  sheetToDxf,
+  sheetToSvg,
+} from '@/lib/dieline/svg-dxf'
+import {
+  boxDielineToDocument,
+  cardDielineToDocument,
+  rigidBoxToDocument,
+} from '@/lib/dieline/templates-legacy'
 import {
   buildBoardDieline,
   buildCardDividerDieline,
@@ -78,7 +89,6 @@ import {
   type PdfExportMode,
   type V2TemplateId,
 } from '@/lib/dieline/types'
-import { boxDielineToPdf, cardToPdf, rigidBoxToPdf } from '@/lib/dieline-pdf'
 
 import { BoxView } from './box-view'
 
@@ -143,6 +153,8 @@ const LAYER_LABELS: Array<{ key: keyof DielineLayerOptions; label: string }> = [
   { key: 'bleed', label: '出血 BLEED' },
   { key: 'safe', label: '安全区 SAFE' },
   { key: 'glue', label: '粘口 GLUE' },
+  { key: 'nick', label: '桥位 NICK' },
+  { key: 'guide', label: '辅助线 GUIDE' },
   { key: 'dimensions', label: '尺寸标注' },
 ]
 
@@ -150,69 +162,137 @@ export function BoxTool() {
   const [category, setCategory] = useState<'all' | DielineCategory>('all')
   const [search, setSearch] = useState('')
   const [template, setTemplate] = useState<V2TemplateId>('tuck_end')
-
-  // Legacy 5 模板参数（保持原默认值零变化）
-  const [lengthMm, setLengthMm] = useState(120)
-  const [widthMm, setWidthMm] = useState(80)
-  const [heightMm, setHeightMm] = useState(40)
-  const [thicknessMm, setThicknessMm] = useState(0.5)
-
-  const [rigidLengthMm, setRigidLengthMm] = useState(150)
-  const [rigidWidthMm, setRigidWidthMm] = useState(100)
-  const [rigidHeightMm, setRigidHeightMm] = useState(50)
-  const [boardThicknessMm, setBoardThicknessMm] = useState(2)
-  const [turnInMm, setTurnInMm] = useState(15)
-  const [rigidBleedMm, setRigidBleedMm] = useState(3)
+  const [paramsByTemplate, setParamsByTemplate] =
+    useState<DielineParamsByTemplate>(defaultParamsByTemplate)
   const [rigidPart, setRigidPart] = useState<'lid' | 'base'>('lid')
 
-  const [cardWidthMm, setCardWidthMm] = useState(63)
-  const [cardHeightMm, setCardHeightMm] = useState(88)
-  const [cardRadiusMm, setCardRadiusMm] = useState(3)
-  const [cardBleedMm, setCardBleedMm] = useState(3)
-  const [cardSafeMm, setCardSafeMm] = useState(3)
+  const params = paramsByTemplate[template]
+  const numParam = (key: string, fallback = 0) =>
+    typeof params[key] === 'number' ? (params[key] as number) : fallback
+  const strParam = (key: string, fallback: string) =>
+    typeof params[key] === 'string' ? (params[key] as string) : fallback
+  const boolParam = (key: string, fallback = false) =>
+    typeof params[key] === 'boolean' ? (params[key] as boolean) : fallback
+  function setParam(key: string, value: DielineParamValue) {
+    setParamsByTemplate((prev) => ({
+      ...prev,
+      [template]: { ...prev[template], [key]: value },
+    }))
+  }
+  const setNumParam = (key: string) => (value: number) => setParam(key, value)
 
-  // V2 包装参数（drawer / book_box / fefco_0201）
-  const [v2L, setV2L] = useState(180)
-  const [v2W, setV2W] = useState(130)
-  const [v2H, setV2H] = useState(45)
-  const [v2Clearance, setV2Clearance] = useState(1.5)
-  const [v2Flap, setV2Flap] = useState(45)
-  const [v2HasMagnet, setV2HasMagnet] = useState(true)
-  const [v2ThumbNotch, setV2ThumbNotch] = useState(true)
-  const [fluteThicknessMm, setFluteThicknessMm] = useState(3)
-  const [glueFlapMm, setGlueFlapMm] = useState(35)
-  const [slotWidthMm, setSlotWidthMm] = useState(6)
+  // Aliases keep each template's fields bound to its own parameter bucket.
+  const lengthMm = numParam('lengthMm')
+  const widthMm = numParam('widthMm')
+  const heightMm = numParam('heightMm')
+  const thicknessMm = numParam('thicknessMm')
+  const setLengthMm = setNumParam('lengthMm')
+  const setWidthMm = setNumParam('widthMm')
+  const setHeightMm = setNumParam('heightMm')
+  const setThicknessMm = setNumParam('thicknessMm')
 
-  // V2 桌游配件参数（board / punchboard / card_divider）
-  const [boardW, setBoardW] = useState(420)
-  const [boardH, setBoardH] = useState(420)
-  const [boardFold, setBoardFold] = useState<BoardFoldType>('quad_fold')
-  const [punchW, setPunchW] = useState(280)
-  const [punchH, setPunchH] = useState(200)
-  const [punchMargin, setPunchMargin] = useState(12)
-  const [tokenShape, setTokenShape] = useState<TokenShape>('circle')
-  const [tokenSize, setTokenSize] = useState(25)
-  const [tokenGap, setTokenGap] = useState(3)
-  const [nickCount, setNickCount] = useState(2)
-  const [divW, setDivW] = useState(66)
-  const [divH, setDivH] = useState(93)
-  const [divTabH, setDivTabH] = useState(12)
-  const [divTabW, setDivTabW] = useState(30)
-  const [divTabPos, setDivTabPos] = useState<'left' | 'center' | 'right'>('left')
+  const rigidLengthMm = numParam('lengthMm')
+  const rigidWidthMm = numParam('widthMm')
+  const rigidHeightMm = numParam('heightMm')
+  const setRigidLengthMm = setNumParam('lengthMm')
+  const setRigidWidthMm = setNumParam('widthMm')
+  const setRigidHeightMm = setNumParam('heightMm')
+  const boardThicknessMm = numParam('boardThicknessMm', 2)
+  const setBoardThicknessMm = setNumParam('boardThicknessMm')
+  const turnInMm = template === 'board' ? numParam('wrapMm', 15) : numParam('turnInMm', 15)
+  const setTurnInMm = setNumParam(template === 'board' ? 'wrapMm' : 'turnInMm')
+  const rigidBleedMm = numParam('bleedMm', 3)
+  const setRigidBleedMm = setNumParam('bleedMm')
 
-  // V2 书刊/商业印刷参数（leaflet / belly_band / hang_tag）
-  const [leafW, setLeafW] = useState(120)
-  const [leafH, setLeafH] = useState(170)
-  const [leafFold, setLeafFold] = useState<LeafletFoldType>('tri_roll')
-  const [leafPages, setLeafPages] = useState(12)
-  const [paperT, setPaperT] = useState(0.12)
-  const [bandW, setBandW] = useState(50)
-  const [bandOverlap, setBandOverlap] = useState(20)
-  const [tagW, setTagW] = useState(50)
-  const [tagH, setTagH] = useState(90)
-  const [tagHoleD, setTagHoleD] = useState(4)
-  const [tagHoleTop, setTagHoleTop] = useState(10)
-  const [tagFolded, setTagFolded] = useState(false)
+  const cardWidthMm = numParam('widthMm')
+  const cardHeightMm = numParam('heightMm')
+  const cardRadiusMm = numParam('radiusMm')
+  const cardBleedMm = numParam('bleedMm', 3)
+  const cardSafeMm = numParam('safeMm', 3)
+  const setCardWidthMm = setNumParam('widthMm')
+  const setCardHeightMm = setNumParam('heightMm')
+  const setCardRadiusMm = setNumParam('radiusMm')
+  const setCardBleedMm = setNumParam('bleedMm')
+  const setCardSafeMm = setNumParam('safeMm')
+
+  const v2L = numParam('lengthMm')
+  const v2W = numParam('widthMm')
+  const v2H = numParam('heightMm')
+  const v2Clearance = numParam('clearanceMm', 1.5)
+  const v2Flap = numParam('flapWidthMm', 45)
+  const v2HasMagnet = boolParam('hasMagnet', true)
+  const v2ThumbNotch = boolParam('thumbNotch', true)
+  const fluteThicknessMm = numParam('fluteThicknessMm', 3)
+  const glueFlapMm = numParam('overlapMm', 35)
+  const slotWidthMm = numParam('slotWidthMm', 6)
+  const setV2L = setNumParam('lengthMm')
+  const setV2W = setNumParam('widthMm')
+  const setV2H = setNumParam('heightMm')
+  const setV2Clearance = setNumParam('clearanceMm')
+  const setV2Flap = setNumParam('flapWidthMm')
+  const setV2HasMagnet = (value: boolean) => setParam('hasMagnet', value)
+  const setV2ThumbNotch = (value: boolean) => setParam('thumbNotch', value)
+  const setFluteThicknessMm = setNumParam('fluteThicknessMm')
+  const setGlueFlapMm = setNumParam('overlapMm')
+  const setSlotWidthMm = setNumParam('slotWidthMm')
+
+  const boardW = numParam('widthMm')
+  const boardH = numParam('heightMm')
+  const boardFold = strParam('foldType', 'quad_fold') as BoardFoldType
+  const boardCoreGapMm = numParam('coreGapMm', 3)
+  const punchW = numParam('sheetWidthMm')
+  const punchH = numParam('sheetHeightMm')
+  const punchMargin = numParam('marginMm', 12)
+  const tokenShape = strParam('tokenShape', 'circle') as TokenShape
+  const tokenSize = numParam('tokenSizeMm')
+  const tokenGap = numParam('gapMm', 3)
+  const nickCount = numParam('nickCount', 2)
+  const divW = numParam('widthMm')
+  const divH = numParam('bodyHeightMm')
+  const divTabH = numParam('tabHeightMm', 12)
+  const divTabW = numParam('tabWidthMm', 30)
+  const divTabPos = strParam('tabPosition', 'left') as 'left' | 'center' | 'right'
+  const setBoardW = setNumParam('widthMm')
+  const setBoardH = setNumParam('heightMm')
+  const setBoardFold = (value: BoardFoldType) => setParam('foldType', value)
+  const setBoardCoreGapMm = setNumParam('coreGapMm')
+  const setPunchW = setNumParam('sheetWidthMm')
+  const setPunchH = setNumParam('sheetHeightMm')
+  const setPunchMargin = setNumParam('marginMm')
+  const setTokenShape = (value: TokenShape) => setParam('tokenShape', value)
+  const setTokenSize = setNumParam('tokenSizeMm')
+  const setTokenGap = setNumParam('gapMm')
+  const setNickCount = setNumParam('nickCount')
+  const setDivW = setNumParam('widthMm')
+  const setDivH = setNumParam('bodyHeightMm')
+  const setDivTabH = setNumParam('tabHeightMm')
+  const setDivTabW = setNumParam('tabWidthMm')
+  const setDivTabPos = (value: 'left' | 'center' | 'right') => setParam('tabPosition', value)
+
+  const leafW = numParam('pageWidthMm')
+  const leafH = numParam('pageHeightMm')
+  const leafFold = strParam('foldType', 'tri_roll') as LeafletFoldType
+  const leafPages = numParam('pages', 12)
+  const paperT = numParam('paperThicknessMm', 0.12)
+  const bandW = numParam('bandWidthMm')
+  const bandOverlap = numParam('overlapMm', 20)
+  const tagW = numParam('widthMm')
+  const tagH = numParam('heightMm')
+  const tagHoleD = numParam('holeDiameterMm', 4)
+  const tagHoleTop = numParam('holeOffsetMm', 10)
+  const tagFolded = boolParam('folded')
+  const setLeafW = setNumParam('pageWidthMm')
+  const setLeafH = setNumParam('pageHeightMm')
+  const setLeafFold = (value: LeafletFoldType) => setParam('foldType', value)
+  const setLeafPages = setNumParam('pages')
+  const setPaperT = setNumParam('paperThicknessMm')
+  const setBandW = setNumParam('bandWidthMm')
+  const setBandOverlap = setNumParam('overlapMm')
+  const setTagW = setNumParam('widthMm')
+  const setTagH = setNumParam('heightMm')
+  const setTagHoleD = setNumParam('holeDiameterMm')
+  const setTagHoleTop = setNumParam('holeOffsetMm')
+  const setTagFolded = (value: boolean) => setParam('folded', value)
 
   // 视图、图层、PDF 模式与预设
   const [sheetIndex, setSheetIndex] = useState(0)
@@ -238,11 +318,18 @@ export function BoxTool() {
   useEffect(() => {
     try {
       const loadedPresets = parseUserPresets(localStorage.getItem(USER_PRESETS_STORAGE_KEY))
-      const saved = parseSavedToolState(localStorage.getItem(TOOL_STATE_STORAGE_KEY))
+      const saved =
+        parseSavedToolState(localStorage.getItem(TOOL_STATE_STORAGE_KEY)) ??
+        parseSavedToolState(localStorage.getItem(LEGACY_TOOL_STATE_STORAGE_KEY))
       startTransition(() => {
         setPresets(loadedPresets)
         if (saved) {
           setTemplate(saved.templateId)
+          setParamsByTemplate(saved.paramsByTemplate)
+          setLayers(saved.layers)
+          setPdfMode(saved.pdfMode)
+          setCategory(saved.category)
+          setSearch(saved.search)
         }
       })
     } catch {
@@ -258,15 +345,18 @@ export function BoxTool() {
       localStorage.setItem(
         TOOL_STATE_STORAGE_KEY,
         JSON.stringify({
-          schemaVersion: 2,
+          schemaVersion: 3,
           templateId: template,
-          params: { lengthMm, widthMm, heightMm, thicknessMm },
+                layers,
+          pdfMode,
+          category,
+          search,
         }),
       )
     } catch {
       /* 忽略 */
     }
-  }, [template, lengthMm, widthMm, heightMm, thicknessMm])
+  }, [template, paramsByTemplate, layers, pdfMode, category, search])
 
   const filteredCatalog = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -283,7 +373,6 @@ export function BoxTool() {
 
   const currentCatalog = DIELINE_CATALOG.find((c) => c.id === template) ?? DIELINE_CATALOG[0]
   const isLegacyCarton = template === 'tuck_end' || template === 'lock_bottom' || template === 'mailer'
-  const isLegacy = isLegacyCarton || template === 'rigid' || template === 'card'
 
   const result = useMemo<{
     dieline: ReturnType<typeof buildBoxDieline> | null
@@ -294,48 +383,51 @@ export function BoxTool() {
   }>(() => {
     try {
       if (template === 'card') {
-        return {
-          dieline: null,
-          rigid: null,
-          v2Doc: null,
-          card: buildCardDieline({
+        const card = buildCardDieline({
             widthMm: cardWidthMm,
             heightMm: cardHeightMm,
             radiusMm: cardRadiusMm,
             bleedMm: cardBleedMm,
             safeMm: cardSafeMm,
-          }),
+          })
+        return {
+          dieline: null,
+          rigid: null,
+          v2Doc: cardDielineToDocument(card),
+          card,
           error: '',
         }
       }
       if (template === 'rigid') {
-        return {
-          dieline: null,
-          card: null,
-          v2Doc: null,
-          rigid: buildRigidBoxDieline({
+        const rigid = buildRigidBoxDieline({
             lengthMm: rigidLengthMm,
             widthMm: rigidWidthMm,
             heightMm: rigidHeightMm,
             boardThicknessMm,
             turnInMm,
             bleedMm: rigidBleedMm,
-          }),
+          })
+        return {
+          dieline: null,
+          card: null,
+          v2Doc: rigidBoxToDocument(rigid),
+          rigid,
           error: '',
         }
       }
       if (isLegacyCarton) {
-        return {
-          card: null,
-          rigid: null,
-          v2Doc: null,
-          dieline: buildBoxDieline({
+        const dieline = buildBoxDieline({
             boxType: template as BoxType,
             lengthMm,
             widthMm,
             heightMm,
             thicknessMm,
-          }),
+          })
+        return {
+          card: null,
+          rigid: null,
+          v2Doc: boxDielineToDocument(dieline),
+          dieline,
           error: '',
         }
       }
@@ -381,6 +473,7 @@ export function BoxTool() {
           boardThicknessMm,
           wrapMm: turnInMm,
           bleedMm: rigidBleedMm,
+          coreGapMm: boardCoreGapMm,
         })
       } else if (template === 'punchboard') {
         v2Doc = buildPunchboardDieline({
@@ -478,6 +571,7 @@ export function BoxTool() {
     boardW,
     boardH,
     boardFold,
+    boardCoreGapMm,
     punchW,
     punchH,
     punchMargin,
@@ -506,33 +600,24 @@ export function BoxTool() {
 
   const { dieline, card, rigid, v2Doc } = result
   const activeSheetIdx = v2Doc ? Math.min(sheetIndex, Math.max(0, v2Doc.sheets.length - 1)) : 0
-  const activeRigidPart = rigid ? rigid[rigidPart] : null
 
-  const svg = useMemo(() => {
-    if (v2Doc) return sheetToSvg(v2Doc, activeSheetIdx, layers)
-    if (dieline) return dielineToSvg(dieline)
-    if (card) return cardToSvg(card)
-    if (rigid && activeRigidPart) return rigidPartToSvg(rigid, activeRigidPart)
-    return ''
-  }, [v2Doc, activeSheetIdx, layers, dieline, card, rigid, activeRigidPart])
+  const svg = useMemo(
+    () => (v2Doc ? sheetToSvg(v2Doc, activeSheetIdx, layers) : ''),
+    [v2Doc, activeSheetIdx, layers],
+  )
+  const preflight = useMemo(
+    () => (v2Doc ? dielinePdfPreflight(v2Doc, pdfMode, layers) : []),
+    [v2Doc, pdfMode, layers],
+  )
 
   const svgUrl = useMemo(
     () => (svg ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` : ''),
     [svg],
   )
 
-  const fileBase = v2Doc
-    ? v2Doc.fileBase
-    : dieline
-      ? `${dieline.boxType}-${dieline.lengthMm}x${dieline.widthMm}x${dieline.heightMm}-dieline`
-      : card
-        ? `card-${card.widthMm}x${card.heightMm}-R${card.radiusMm}-dieline`
-        : rigid
-          ? `rigid-box-${rigid.lid.lengthMm}x${rigid.lid.widthMm}x${rigid.lid.heightMm}-dieline`
-          : 'dieline'
-
-  const warnings = v2Doc?.warnings ?? dieline?.warnings ?? card?.warnings ?? rigid?.warnings ?? []
-  const hasPreview = Boolean(v2Doc || dieline || card || rigid)
+  const fileBase = v2Doc?.fileBase ?? 'dieline'
+  const warnings = v2Doc?.warnings ?? []
+  const hasPreview = Boolean(v2Doc)
 
   useEffect(
     () => () => {
@@ -545,19 +630,6 @@ export function BoxTool() {
   function switchTemplate(id: V2TemplateId) {
     setTemplate(id)
     setSheetIndex(0)
-    if (id === 'fefco_0201') {
-      setV2L(300)
-      setV2W(220)
-      setV2H(180)
-    } else if (id === 'drawer') {
-      setV2L(140)
-      setV2W(100)
-      setV2H(40)
-    } else if (id === 'book_box') {
-      setV2L(180)
-      setV2W(130)
-      setV2H(45)
-    }
   }
 
   function playFoldAnimation() {
@@ -576,23 +648,12 @@ export function BoxTool() {
   }
 
   function reset() {
-    setTemplate('tuck_end')
-    setLengthMm(120)
-    setWidthMm(80)
-    setHeightMm(40)
-    setThicknessMm(0.5)
-    setRigidLengthMm(150)
-    setRigidWidthMm(100)
-    setRigidHeightMm(50)
-    setBoardThicknessMm(2)
-    setTurnInMm(15)
-    setRigidBleedMm(3)
+    setParamsByTemplate((prev) => ({
+      ...prev,
+      [template]: { ...DEFAULT_TEMPLATE_PARAMS[template] },
+    }))
+    setSheetIndex(0)
     setRigidPart('lid')
-    setCardWidthMm(63)
-    setCardHeightMm(88)
-    setCardRadiusMm(3)
-    setCardBleedMm(3)
-    setCardSafeMm(3)
     setFold(1)
     setLid(0)
     setXray(false)
@@ -601,104 +662,54 @@ export function BoxTool() {
     setShowDimensions(true)
     setShowEdges(true)
     setAutoRotate(false)
+    if (artworkUrl) URL.revokeObjectURL(artworkUrl)
+    setArtworkUrl(null)
   }
 
   function downloadPdf() {
-    if (v2Doc) {
-      downloadBlob(
-        dielineDocToPdf(v2Doc, { mode: pdfMode, layers }),
-        `${fileBase}-${pdfMode}-1to1.pdf`,
-      )
-    } else if (dieline) {
-      downloadBlob(boxDielineToPdf(dieline), `${fileBase}-1to1.pdf`)
-    } else if (card) {
-      downloadBlob(cardToPdf(card), `${fileBase}-1to1.pdf`)
-    } else if (rigid) {
-      downloadBlob(rigidBoxToPdf(rigid), `${fileBase}-1to1.pdf`)
+    if (!v2Doc) return
+    downloadBlob(
+      dielineDocToPdf(v2Doc, { mode: pdfMode, layers }),
+      `${fileBase}-${pdfMode}-1to1.pdf`,
+    )
+  }
+
+  function downloadSvg() {
+    if (!v2Doc) return
+    if (v2Doc.sheets.length > 1) {
+      downloadBlob(dielineDocToSvgZip(v2Doc, layers), `${fileBase}-all-parts-svg.zip`)
+    } else {
+      downloadBlob(new Blob([svg], { type: 'image/svg+xml' }), `${fileBase}.svg`)
     }
   }
 
   function downloadDxf() {
-    const dxf = v2Doc
-      ? sheetToDxf(v2Doc, activeSheetIdx)
-      : dieline
-        ? dielineToDxf(dieline)
-        : card
-          ? cardToDxf(card)
-          : rigid && activeRigidPart
-            ? rigidPartToDxf(activeRigidPart)
-            : ''
-    if (dxf) {
-      const suffix = rigid ? `-${rigidPart}` : v2Doc ? `-${v2Doc.sheets[activeSheetIdx]?.partCode.toLowerCase() ?? 'p1'}` : ''
-      downloadBlob(new Blob([dxf], { type: 'application/dxf' }), `${fileBase}${suffix}.dxf`)
+    if (!v2Doc) return
+    if (v2Doc.sheets.length > 1) {
+      downloadBlob(dielineDocToDxfZip(v2Doc, layers), `${fileBase}-all-parts-dxf.zip`)
+    } else {
+      downloadBlob(
+        new Blob([sheetToDxf(v2Doc, activeSheetIdx, layers)], { type: 'application/dxf' }),
+        `${fileBase}.dxf`,
+      )
     }
   }
 
   function saveUserPreset() {
-    const name = presetName.trim() || `${currentCatalog.nameZh} 预设`
-    const params: Record<string, number | string | boolean> = {
-      lengthMm,
-      widthMm,
-      heightMm,
-      thicknessMm,
-      rigidLengthMm,
-      rigidWidthMm,
-      rigidHeightMm,
-      boardThicknessMm,
-      turnInMm,
-      rigidBleedMm,
-      cardWidthMm,
-      cardHeightMm,
-      cardRadiusMm,
-      cardBleedMm,
-      cardSafeMm,
-      v2L,
-      v2W,
-      v2H,
-      v2Clearance,
-      v2Flap,
-      v2HasMagnet,
-      v2ThumbNotch,
-      fluteThicknessMm,
-      glueFlapMm,
-      slotWidthMm,
-      boardW,
-      boardH,
-      boardFold,
-      punchW,
-      punchH,
-      punchMargin,
-      tokenShape,
-      tokenSize,
-      tokenGap,
-      nickCount,
-      divW,
-      divH,
-      divTabH,
-      divTabW,
-      divTabPos,
-      leafW,
-      leafH,
-      leafFold,
-      leafPages,
-      paperT,
-      bandW,
-      bandOverlap,
-      tagW,
-      tagH,
-      tagHoleD,
-      tagHoleTop,
-      tagFolded,
+    if (presets.length >= MAX_USER_PRESETS) {
+      setPresetMsg(`预设已达上限 ${MAX_USER_PRESETS} 个，请先删除旧预设`)
+      return
     }
+    const name = presetName.trim() || `${currentCatalog.nameZh} 预设`
     const nextPreset: DielineUserPreset = {
       schemaVersion: 2,
       id: `${template}-${Date.now()}`,
       name,
       templateId: template,
-      params,
+      params: { ...params },
       updatedAt: new Date().toISOString().slice(0, 10),
     }
-    const updated = [nextPreset, ...presets].slice(0, 50)
+    const updated = [nextPreset, ...presets]
     setPresets(updated)
     setPresetName('')
     setPresetMsg(`已保存预设「${name}」`)
@@ -711,69 +722,17 @@ export function BoxTool() {
 
   function applyPreset(preset: DielineUserPreset) {
     setTemplate(preset.templateId)
-    const p = preset.params
-    const num = (k: string, fn: (v: number) => void) => {
-      if (typeof p[k] === 'number' && Number.isFinite(p[k])) fn(p[k] as number)
-    }
-    const bool = (k: string, fn: (v: boolean) => void) => {
-      if (typeof p[k] === 'boolean') fn(p[k] as boolean)
-    }
-    num('lengthMm', setLengthMm)
-    num('widthMm', setWidthMm)
-    num('heightMm', setHeightMm)
-    num('thicknessMm', setThicknessMm)
-    num('rigidLengthMm', setRigidLengthMm)
-    num('rigidWidthMm', setRigidWidthMm)
-    num('rigidHeightMm', setRigidHeightMm)
-    num('boardThicknessMm', setBoardThicknessMm)
-    num('turnInMm', setTurnInMm)
-    num('rigidBleedMm', setRigidBleedMm)
-    num('cardWidthMm', setCardWidthMm)
-    num('cardHeightMm', setCardHeightMm)
-    num('cardRadiusMm', setCardRadiusMm)
-    num('cardBleedMm', setCardBleedMm)
-    num('cardSafeMm', setCardSafeMm)
-    num('v2L', setV2L)
-    num('v2W', setV2W)
-    num('v2H', setV2H)
-    num('v2Clearance', setV2Clearance)
-    num('v2Flap', setV2Flap)
-    bool('v2HasMagnet', setV2HasMagnet)
-    bool('v2ThumbNotch', setV2ThumbNotch)
-    num('fluteThicknessMm', setFluteThicknessMm)
-    num('glueFlapMm', setGlueFlapMm)
-    num('slotWidthMm', setSlotWidthMm)
-    num('boardW', setBoardW)
-    num('boardH', setBoardH)
-    if (typeof p.boardFold === 'string') setBoardFold(p.boardFold as BoardFoldType)
-    num('punchW', setPunchW)
-    num('punchH', setPunchH)
-    num('punchMargin', setPunchMargin)
-    if (typeof p.tokenShape === 'string') setTokenShape(p.tokenShape as TokenShape)
-    num('tokenSize', setTokenSize)
-    num('tokenGap', setTokenGap)
-    num('nickCount', setNickCount)
-    num('divW', setDivW)
-    num('divH', setDivH)
-    num('divTabH', setDivTabH)
-    num('divTabW', setDivTabW)
-    if (typeof p.divTabPos === 'string') setDivTabPos(p.divTabPos as 'left' | 'center' | 'right')
-    num('leafW', setLeafW)
-    num('leafH', setLeafH)
-    if (typeof p.leafFold === 'string') setLeafFold(p.leafFold as LeafletFoldType)
-    num('leafPages', setLeafPages)
-    num('paperT', setPaperT)
-    num('bandW', setBandW)
-    num('bandOverlap', setBandOverlap)
-    num('tagW', setTagW)
-    num('tagH', setTagH)
-    num('tagHoleD', setTagHoleD)
-    num('tagHoleTop', setTagHoleTop)
-    bool('tagFolded', setTagFolded)
+    setSheetIndex(0)
+    setParamsByTemplate((prev) => ({
+      ...prev,
+      [preset.templateId]: presetParamsForTemplate(preset),
+    }))
     setPresetMsg(`已加载预设「${preset.name}」`)
   }
 
   function deletePreset(id: string) {
+    const preset = presets.find((item) => item.id === id)
+    if (preset && !window.confirm(`确定删除预设「${preset.name}」吗？`)) return
     const updated = presets.filter((p) => p.id !== id)
     setPresets(updated)
     try {
@@ -902,8 +861,8 @@ export function BoxTool() {
                   ))}
                 </div>
                 <div className="flex gap-2">
-                  <Button type="button" size="sm" variant={rigidPart === 'lid' ? 'default' : 'outline'} onClick={() => setRigidPart('lid')}>天盖刀线</Button>
-                  <Button type="button" size="sm" variant={rigidPart === 'base' ? 'default' : 'outline'} onClick={() => setRigidPart('base')}>地盒刀线</Button>
+                  <Button type="button" size="sm" variant={rigidPart === 'lid' ? 'default' : 'outline'} onClick={() => { setRigidPart('lid'); setSheetIndex(0) }}>天盖包纸</Button>
+                  <Button type="button" size="sm" variant={rigidPart === 'base' ? 'default' : 'outline'} onClick={() => { setRigidPart('base'); setSheetIndex(1) }}>地盒包纸</Button>
                 </div>
               </div>
             ) : null}
@@ -1015,6 +974,7 @@ export function BoxTool() {
                 </div>
                 <NumberField label="灰板厚 (mm)" value={boardThicknessMm} onChange={setBoardThicknessMm} min={1.5} max={3} step={0.5} />
                 <NumberField label="包边 (mm)" value={turnInMm} onChange={setTurnInMm} min={12} max={25} />
+                <NumberField label="灰板中缝" value={boardCoreGapMm} onChange={setBoardCoreGapMm} min={0} max={8} step={0.5} />
                 <NumberField label="出血 (mm)" value={rigidBleedMm} onChange={setRigidBleedMm} min={0} max={10} />
               </div>
             )}
@@ -1039,6 +999,7 @@ export function BoxTool() {
                 <NumberField label="板边距" value={punchMargin} onChange={setPunchMargin} min={8} max={30} />
                 <NumberField label="桥位数/枚" value={nickCount} onChange={setNickCount} min={0} max={4} />
                 <NumberField label="板厚 (mm)" value={boardThicknessMm} onChange={setBoardThicknessMm} min={1} max={3} step={0.5} />
+                <NumberField label="出血 (mm)" value={cardBleedMm} onChange={setCardBleedMm} min={0} max={6} step={0.5} />
               </div>
             )}
 
@@ -1078,6 +1039,7 @@ export function BoxTool() {
                       <SelectItem value="tri_roll">荷包三折</SelectItem>
                       <SelectItem value="tri_z">风琴三折</SelectItem>
                       <SelectItem value="gate_fold">对开门折</SelectItem>
+                      <SelectItem value="cross_fold">十字折</SelectItem>
                       <SelectItem value="saddle_booklet">骑马钉书册</SelectItem>
                     </SelectContent>
                   </Select>
@@ -1087,6 +1049,7 @@ export function BoxTool() {
                 )}
                 <NumberField label="纸厚 (mm)" value={paperT} onChange={setPaperT} min={0.08} max={0.35} step={0.01} />
                 <NumberField label="出血 (mm)" value={cardBleedMm} onChange={setCardBleedMm} min={0} max={6} step={0.5} />
+                <NumberField label="安全区" value={cardSafeMm} onChange={setCardSafeMm} min={2} max={15} step={0.5} />
               </div>
             )}
 
@@ -1098,6 +1061,7 @@ export function BoxTool() {
                 <NumberField label="腰封带宽" value={bandW} onChange={setBandW} min={20} max={180} />
                 <NumberField label="粘口搭接" value={bandOverlap} onChange={setBandOverlap} min={10} max={35} />
                 <NumberField label="纸厚 (mm)" value={paperT} onChange={setPaperT} min={0.15} max={1} step={0.05} />
+                <NumberField label="出血 (mm)" value={cardBleedMm} onChange={setCardBleedMm} min={0} max={6} step={0.5} />
               </div>
             )}
 
@@ -1110,6 +1074,7 @@ export function BoxTool() {
                   <NumberField label="挂孔直径" value={tagHoleD} onChange={setTagHoleD} min={2} max={12} step={0.5} />
                   <NumberField label="孔距顶边" value={tagHoleTop} onChange={setTagHoleTop} min={6} max={120} />
                   <NumberField label="出血 (mm)" value={cardBleedMm} onChange={setCardBleedMm} min={0} max={6} step={0.5} />
+                  <NumberField label="安全区" value={cardSafeMm} onChange={setCardSafeMm} min={2} max={15} step={0.5} />
                 </div>
                 <label className="flex items-center gap-2 text-xs">
                   <input type="checkbox" checked={tagFolded} onChange={(e) => setTagFolded(e.target.checked)} />
@@ -1145,8 +1110,7 @@ export function BoxTool() {
 
             {/* 导出与模式区 */}
             <div className="space-y-2 border-t pt-3">
-              {!isLegacy && (
-                <div className="flex flex-wrap items-center gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span className="text-muted-foreground">PDF 模式：</span>
                   <Button type="button" size="sm" variant={pdfMode === 'annotated' ? 'default' : 'outline'} onClick={() => setPdfMode('annotated')}>
                     标注说明版（含公司信息+100mm标尺）
@@ -1154,6 +1118,14 @@ export function BoxTool() {
                   <Button type="button" size="sm" variant={pdfMode === 'production' ? 'default' : 'outline'} onClick={() => setPdfMode('production')}>
                     纯生产刀线版（专色 1:1）
                   </Button>
+              </div>
+              {preflight.length > 0 && (
+                <div className="space-y-1 rounded-lg border bg-muted/30 p-3 text-xs text-muted-foreground">
+                  <p className="font-medium text-foreground">导出前检查</p>
+                  {preflight.map((line) => (
+                    <p key={line}>{line}</p>
+                  ))}
+                  <p>SVG/DXF 多部件时自动打包全部部件 ZIP；PDF 全部部件分页。</p>
                 </div>
               )}
               <div className="flex flex-wrap gap-2">
@@ -1165,18 +1137,18 @@ export function BoxTool() {
                   type="button"
                   variant="outline"
                   disabled={!svg}
-                  onClick={() => downloadBlob(new Blob([svg], { type: 'image/svg+xml' }), `${fileBase}.svg`)}
+                  onClick={downloadSvg}
                 >
                   <Download className="mr-1.5 size-4" />
-                  SVG
+                  {v2Doc && v2Doc.sheets.length > 1 ? 'SVG 全部部件 ZIP' : 'SVG'}
                 </Button>
                 <Button type="button" variant="outline" disabled={!hasPreview} onClick={downloadDxf}>
                   <Download className="mr-1.5 size-4" />
-                  DXF
+                  {v2Doc && v2Doc.sheets.length > 1 ? 'DXF 全部部件 ZIP' : 'DXF'}
                 </Button>
                 <Button type="button" variant="ghost" onClick={reset}>
                   <RotateCcw className="mr-1.5 size-4" />
-                  重置
+                  重置当前模板
                 </Button>
               </div>
             </div>
@@ -1205,7 +1177,11 @@ export function BoxTool() {
                       setPresetMsg(res.error)
                       return
                     }
-                    const next = [res.preset, ...presets.filter((p) => p.id !== res.preset.id)].slice(0, 50)
+                    const next = [res.preset, ...presets.filter((p) => p.id !== res.preset.id)]
+                    if (next.length > MAX_USER_PRESETS) {
+                      setPresetMsg(`预设已达上限 ${MAX_USER_PRESETS} 个，请先删除旧预设`)
+                      return
+                    }
                     setPresets(next)
                     try {
                       localStorage.setItem(USER_PRESETS_STORAGE_KEY, JSON.stringify(next))
@@ -1400,8 +1376,7 @@ export function BoxTool() {
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
-            {!isLegacy && (
-              <div className="flex flex-wrap gap-3 text-xs">
+            <div className="flex flex-wrap gap-3 text-xs">
                 {LAYER_LABELS.map((item) => (
                   <label key={item.key} className="flex items-center gap-1.5">
                     <input
@@ -1414,8 +1389,7 @@ export function BoxTool() {
                     {item.label}
                   </label>
                 ))}
-              </div>
-            )}
+            </div>
             <div className="overflow-auto rounded-lg border bg-white p-3">
               {svgUrl ? (
                 // eslint-disable-next-line @next/next/no-img-element

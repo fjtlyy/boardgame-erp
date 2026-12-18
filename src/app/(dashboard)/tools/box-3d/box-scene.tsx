@@ -658,6 +658,20 @@ function V2ModelScene({
 
   if (spec.kind === 'leaflet') {
     const { panelWidthMm: pw, panelHeightMm: ph, foldType } = spec
+    if (foldType === 'cross_fold') {
+      const a = deg(fold * 150)
+      return (
+        <group position={[0, ph / 2, 0]}>
+          <Panel width={pw} height={ph} position={[-pw / 2, ph / 2, 0]} texture={artwork} color="#e2e8f0" opacity={op} showEdges={showEdges} />
+          <group position={[0, ph / 2, 0]} rotation={[0, -a, 0]}>
+            <Panel width={pw} height={ph} position={[pw / 2, 0, 0]} color="#f8fafc" opacity={op} showEdges={showEdges} />
+          </group>
+          <group position={[-pw / 2, 0, 0]} rotation={[a, 0, 0]}>
+            <Panel width={pw} height={ph} position={[0, -ph / 2, 0]} color="#f1f5f9" opacity={op} showEdges={showEdges} />
+          </group>
+        </group>
+      )
+    }
     const count = foldType === 'tri_roll' || foldType === 'tri_z' || foldType === 'gate_fold' ? 3 : 2
     const a = deg(fold * 135)
     return (
@@ -780,7 +794,7 @@ export function BoxScene({
 
   return (
     <Canvas
-      key={`${v2Preview?.kind ?? dieline?.boxType ?? (rigid ? 'rigid' : 'card')}-${L}-${W}-${H}`}
+      key={v2Preview?.kind ?? dieline?.boxType ?? (rigid ? 'rigid' : 'card')}
       shadows
       dpr={[1, 1.75]}
       camera={{ position: [distance, distance * 0.72, distance * 1.15], fov: 42, near: 0.05, far: 100 }}

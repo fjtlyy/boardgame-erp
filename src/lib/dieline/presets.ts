@@ -1,10 +1,18 @@
 import { z } from 'zod'
 
-import type { V2TemplateId } from './types'
+import {
+  DEFAULT_LAYER_OPTIONS,
+  type DielineCategory,
+  type DielineLayerOptions,
+  type PdfExportMode,
+  type V2TemplateId,
+} from './types'
 
 export const USER_PRESETS_STORAGE_KEY = 'haochi-dieline-user-presets-v2'
-export const TOOL_STATE_STORAGE_KEY = 'haochi-dieline-tool-state-v2'
+export const TOOL_STATE_STORAGE_KEY = 'haochi-dieline-tool-state-v3'
+export const LEGACY_TOOL_STATE_STORAGE_KEY = 'haochi-dieline-tool-state-v2'
 export const MAX_USER_PRESETS = 50
+export const MAX_PRESET_IMPORT_BYTES = 64 * 1024
 
 const VALID_TEMPLATES = [
   'tuck_end',
@@ -23,12 +31,168 @@ const VALID_TEMPLATES = [
   'hang_tag',
 ] as const
 
+export type DielineParamValue = number | string | boolean
+export type DielineTemplateParams = Record<string, DielineParamValue>
+export type DielineParamsByTemplate = Record<V2TemplateId, DielineTemplateParams>
+
+export const DEFAULT_TEMPLATE_PARAMS: DielineParamsByTemplate = {
+  tuck_end: { lengthMm: 120, widthMm: 80, heightMm: 40, thicknessMm: 0.5 },
+  lock_bottom: { lengthMm: 120, widthMm: 80, heightMm: 40, thicknessMm: 0.5 },
+  mailer: { lengthMm: 120, widthMm: 80, heightMm: 40, thicknessMm: 0.5 },
+  rigid: {
+    lengthMm: 150,
+    widthMm: 100,
+    heightMm: 50,
+    boardThicknessMm: 2,
+    turnInMm: 15,
+    bleedMm: 3,
+  },
+  card: { widthMm: 63, heightMm: 88, radiusMm: 3, bleedMm: 3, safeMm: 3 },
+  drawer: {
+    lengthMm: 140,
+    widthMm: 100,
+    heightMm: 40,
+    boardThicknessMm: 2,
+    turnInMm: 15,
+    bleedMm: 3,
+    clearanceMm: 1.5,
+    thumbNotch: true,
+  },
+  book_box: {
+    lengthMm: 180,
+    widthMm: 130,
+    heightMm: 45,
+    boardThicknessMm: 2,
+    turnInMm: 15,
+    bleedMm: 3,
+    flapWidthMm: 45,
+    hasMagnet: true,
+  },
+  fefco_0201: {
+    lengthMm: 300,
+    widthMm: 220,
+    heightMm: 180,
+    fluteThicknessMm: 3,
+    overlapMm: 35,
+    slotWidthMm: 6,
+  },
+  card_divider: {
+    widthMm: 66,
+    bodyHeightMm: 93,
+    tabHeightMm: 12,
+    tabWidthMm: 30,
+    tabPosition: 'left',
+    radiusMm: 3,
+    bleedMm: 3,
+    safeMm: 3,
+  },
+  board: {
+    widthMm: 420,
+    heightMm: 420,
+    foldType: 'quad_fold',
+    boardThicknessMm: 2,
+    wrapMm: 15,
+    bleedMm: 3,
+    coreGapMm: 3,
+  },
+  punchboard: {
+    sheetWidthMm: 280,
+    sheetHeightMm: 200,
+    boardThicknessMm: 2,
+    marginMm: 12,
+    tokenShape: 'circle',
+    tokenSizeMm: 25,
+    gapMm: 3,
+    nickCount: 2,
+    bleedMm: 3,
+  },
+  leaflet: {
+    pageWidthMm: 120,
+    pageHeightMm: 170,
+    foldType: 'tri_roll',
+    pages: 12,
+    paperThicknessMm: 0.12,
+    bleedMm: 3,
+    safeMm: 3,
+  },
+  belly_band: {
+    lengthMm: 150,
+    widthMm: 100,
+    heightMm: 50,
+    bandWidthMm: 50,
+    overlapMm: 20,
+    paperThicknessMm: 0.3,
+    bleedMm: 3,
+  },
+  hang_tag: {
+    widthMm: 50,
+    heightMm: 90,
+    radiusMm: 4,
+    holeDiameterMm: 4,
+    holeOffsetMm: 10,
+    folded: false,
+    bleedMm: 3,
+    safeMm: 3,
+  },
+}
+
+const ENUM_PARAMS: Record<string, readonly string[]> = {
+  tabPosition: ['left', 'center', 'right'],
+  foldType: ['flat', 'half_fold', 'quad_fold', 'six_fold', 'bi_fold', 'tri_roll', 'tri_z', 'gate_fold', 'cross_fold', 'saddle_booklet'],
+  tokenShape: ['circle', 'square', 'hex'],
+}
+
+function isValidParamValue(key: string, value: unknown, fallback: DielineParamValue): value is DielineParamValue {
+  if (typeof fallback === 'number') {
+    return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 10000
+  }
+  if (typeof fallback === 'boolean') return typeof value === 'boolean'
+  if (typeof value !== 'string' || value.length > 40) return false
+  const allowed = ENUM_PARAMS[key]
+  return allowed ? allowed.includes(value) : true
+}
+
+export function sanitizeTemplateParams(
+  templateId: V2TemplateId,
+  params: Record<string, unknown> | null | undefined,
+): DielineTemplateParams {
+  const defaults = DEFAULT_TEMPLATE_PARAMS[templateId]
+  const out: DielineTemplateParams = { ...defaults }
+  if (!params) return out
+  for (const [key, fallback] of Object.entries(defaults)) {
+    const value = params[key]
+    if (isValidParamValue(key, value, fallback)) out[key] = value
+  }
+  return out
+}
+
+export function defaultParamsByTemplate(): DielineParamsByTemplate {
+  return Object.fromEntries(
+    VALID_TEMPLATES.map((templateId) => [templateId, { ...DEFAULT_TEMPLATE_PARAMS[templateId] }]),
+  ) as DielineParamsByTemplate
+}
+
+function sanitizeParamsByTemplate(value: unknown): DielineParamsByTemplate {
+  const source =
+    value && typeof value === 'object' ? (value as Record<string, Record<string, unknown>>) : {}
+  return Object.fromEntries(
+    VALID_TEMPLATES.map((templateId) => [
+      templateId,
+      sanitizeTemplateParams(templateId, source[templateId]),
+    ]),
+  ) as DielineParamsByTemplate
+}
+
+const ParamRecordSchema = z
+  .record(z.string().max(60), z.union([z.number().finite(), z.string().max(80), z.boolean()]))
+  .refine((params) => Object.keys(params).length <= 80, '参数数量过多')
+
 export const DielinePresetSchema = z.object({
   schemaVersion: z.literal(2),
   id: z.string().min(1).max(80),
   name: z.string().trim().min(1).max(80),
   templateId: z.enum(VALID_TEMPLATES),
-  params: z.record(z.string(), z.union([z.number(), z.string(), z.boolean()])),
+  params: ParamRecordSchema,
   updatedAt: z.string().max(40),
 })
 
@@ -57,6 +221,9 @@ export function exportPresetJson(preset: DielineUserPreset): string {
 export function importPresetJson(
   raw: string,
 ): { ok: true; preset: DielineUserPreset } | { ok: false; error: string } {
+  if (new TextEncoder().encode(raw).length > MAX_PRESET_IMPORT_BYTES) {
+    return { ok: false, error: '模板 JSON 文件过大（上限 64KB）' }
+  }
   try {
     const parsed = JSON.parse(raw) as unknown
     const check = DielinePresetSchema.safeParse(parsed)
@@ -69,24 +236,153 @@ export function importPresetJson(
   }
 }
 
-export type SavedToolState = {
-  schemaVersion: 2
-  templateId: V2TemplateId
-  params: Record<string, number | string | boolean>
+const LEGACY_PARAM_MAP: Record<string, string> = {
+  lengthMm: 'lengthMm',
+  widthMm: 'widthMm',
+  heightMm: 'heightMm',
+  thicknessMm: 'thicknessMm',
+  boardThicknessMm: 'boardThicknessMm',
+  turnInMm: 'turnInMm',
+  bleedMm: 'bleedMm',
+  safeMm: 'safeMm',
+  radiusMm: 'radiusMm',
+  v2LengthMm: 'lengthMm',
+  v2WidthMm: 'widthMm',
+  v2HeightMm: 'heightMm',
+  clearanceMm: 'clearanceMm',
+  thumbNotch: 'thumbNotch',
+  flapWidthMm: 'flapWidthMm',
+  hasMagnet: 'hasMagnet',
+  fluteThicknessMm: 'fluteThicknessMm',
+  overlapMm: 'overlapMm',
+  slotWidthMm: 'slotWidthMm',
+  dividerBodyHeightMm: 'bodyHeightMm',
+  dividerTabHeightMm: 'tabHeightMm',
+  dividerTabWidthMm: 'tabWidthMm',
+  dividerTabPosition: 'tabPosition',
+  boardWidthMm: 'widthMm',
+  boardHeightMm: 'heightMm',
+  boardFoldType: 'foldType',
+  punchSheetWidthMm: 'sheetWidthMm',
+  punchSheetHeightMm: 'sheetHeightMm',
+  punchMarginMm: 'marginMm',
+  tokenShape: 'tokenShape',
+  tokenSizeMm: 'tokenSizeMm',
+  tokenGapMm: 'gapMm',
+  nickCount: 'nickCount',
+  leafletPageWidthMm: 'pageWidthMm',
+  leafletPageHeightMm: 'pageHeightMm',
+  leafletFoldType: 'foldType',
+  leafletPages: 'pages',
+  leafletPaperThicknessMm: 'paperThicknessMm',
+  bandWidthMm: 'bandWidthMm',
+  bandOverlapMm: 'overlapMm',
+  bandPaperThicknessMm: 'paperThicknessMm',
+  tagWidthMm: 'widthMm',
+  tagHeightMm: 'heightMm',
+  tagHoleDiameterMm: 'holeDiameterMm',
+  tagHoleOffsetMm: 'holeOffsetMm',
+  tagFolded: 'folded',
 }
+
+/** Converts both current per-template presets and v1.2 flat presets to safe params. */
+export function presetParamsForTemplate(preset: DielineUserPreset): DielineTemplateParams {
+  const mapped: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(preset.params)) {
+    const mappedKey = LEGACY_PARAM_MAP[key] ?? key
+    mapped[mappedKey] = value
+  }
+  // v1.2 card/divider/tag shared radius/bleed/safe and board/punch shared thickness.
+  if (
+    (preset.templateId === 'board' || preset.templateId === 'punchboard') &&
+    mapped.boardThicknessMm === undefined &&
+    typeof preset.params.boardThicknessMm === 'number'
+  ) {
+    mapped.boardThicknessMm = preset.params.boardThicknessMm
+  }
+  return sanitizeTemplateParams(preset.templateId, mapped)
+}
+
+export type SavedToolState = {
+  schemaVersion: 3
+  templateId: V2TemplateId
+  paramsByTemplate: DielineParamsByTemplate
+  layers: DielineLayerOptions
+  pdfMode: PdfExportMode
+  category: 'all' | DielineCategory
+  search: string
+}
+
+const LayerSchema = z
+  .object({
+    cut: z.boolean().optional(),
+    crease: z.boolean().optional(),
+    bleed: z.boolean().optional(),
+    safe: z.boolean().optional(),
+    glue: z.boolean().optional(),
+    nick: z.boolean().optional(),
+    guide: z.boolean().optional(),
+    dimensions: z.boolean().optional(),
+  })
+  .optional()
 
 export function parseSavedToolState(raw: string | null): SavedToolState | null {
   if (!raw) return null
   try {
     const parsed = JSON.parse(raw) as unknown
-    const check = z
+    const current = z
+      .object({
+        schemaVersion: z.literal(3),
+        templateId: z.enum(VALID_TEMPLATES),
+        paramsByTemplate: z.record(z.string(), ParamRecordSchema),
+        layers: LayerSchema,
+        pdfMode: z.enum(['annotated', 'production']).optional(),
+        category: z
+          .enum(['all', 'packaging', 'cards', 'boardgame', 'publishing', 'commercial'])
+          .optional(),
+        search: z.string().max(80).optional(),
+      })
+      .safeParse(parsed)
+    if (current.success) {
+      return {
+        schemaVersion: 3,
+        templateId: current.data.templateId,
+        paramsByTemplate: sanitizeParamsByTemplate(current.data.paramsByTemplate),
+        layers: { ...DEFAULT_LAYER_OPTIONS, ...current.data.layers },
+        pdfMode: current.data.pdfMode ?? 'annotated',
+        category: current.data.category ?? 'all',
+        search: current.data.search ?? '',
+      }
+    }
+
+    const legacy = z
       .object({
         schemaVersion: z.literal(2),
         templateId: z.enum(VALID_TEMPLATES),
-        params: z.record(z.string(), z.union([z.number(), z.string(), z.boolean()])),
+        params: ParamRecordSchema,
       })
       .safeParse(parsed)
-    return check.success ? check.data : null
+    if (!legacy.success) return null
+    const paramsByTemplate = defaultParamsByTemplate()
+    const legacyParams = legacy.data.params
+    for (const templateId of ['tuck_end', 'lock_bottom', 'mailer', 'rigid'] as const) {
+      paramsByTemplate[templateId] = sanitizeTemplateParams(templateId, {
+        ...paramsByTemplate[templateId],
+        lengthMm: legacyParams.lengthMm,
+        widthMm: legacyParams.widthMm,
+        heightMm: legacyParams.heightMm,
+        thicknessMm: legacyParams.thicknessMm,
+      })
+    }
+    return {
+      schemaVersion: 3,
+      templateId: legacy.data.templateId,
+      paramsByTemplate,
+      layers: { ...DEFAULT_LAYER_OPTIONS },
+      pdfMode: 'annotated',
+      category: 'all',
+      search: '',
+    }
   } catch {
     return null
   }

@@ -7,6 +7,7 @@ import {
   seg2,
   type DielineCircle,
   type DielineDocument,
+  type DielinePath,
   type DielineSheet,
   type Point2D,
   type Segment2D,
@@ -21,6 +22,7 @@ export type BoardDielineInput = {
   boardThicknessMm?: number
   wrapMm?: number
   bleedMm?: number
+  coreGapMm?: number
 }
 
 export function buildBoardDieline(input: BoardDielineInput): DielineDocument {
@@ -30,12 +32,14 @@ export function buildBoardDieline(input: BoardDielineInput): DielineDocument {
   const t = input.boardThicknessMm ?? 2
   const wrap = input.wrapMm ?? 15
   const bleed = input.bleedMm ?? 3
+  const coreGap = input.coreGapMm ?? 3
 
   assertRange('展开宽 W', W, 120, 1000)
   assertRange('展开高 H', H, 120, 1000)
   assertRange('灰板厚度', t, 1.5, 3)
   assertRange('包边', wrap, 12, 25)
   assertRange('出血', bleed, 0, 10)
+  assertRange('灰板中缝间隙', coreGap, 0, 8)
 
   const totalMargin = round2(wrap + bleed)
   const flatW = round2(W + 2 * totalMargin)
@@ -96,6 +100,82 @@ export function buildBoardDieline(input: BoardDielineInput): DielineDocument {
     ],
   }
 
+  const cols = foldType === 'flat' ? 1 : foldType === 'six_fold' ? 3 : 2
+  const rows = foldType === 'quad_fold' || foldType === 'six_fold' ? 2 : 1
+  const corePanelW = round2((W - (cols - 1) * coreGap) / cols)
+  const corePanelH = round2((H - (rows - 1) * coreGap) / rows)
+  const corePolygons: Point2D[][] = []
+  const coreLabels: DielineSheet['labels'] = []
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) {
+      const x = round2(col * (corePanelW + coreGap))
+      const y = round2(row * (corePanelH + coreGap))
+      corePolygons.push(rectPolygon(x, y, corePanelW, corePanelH))
+      coreLabels.push({
+        x: round2(x + corePanelW / 2),
+        y: round2(y + corePanelH / 2),
+        text: `CORE ${corePanelW}x${corePanelH} T${t}`,
+      })
+    }
+  }
+  const coreSheet: DielineSheet = {
+    partCode: 'BOARD_CORE',
+    partName: `棋板灰板分片（${cols}×${rows}，中缝 ${coreGap}mm）`,
+    widthMm: W,
+    heightMm: H,
+    bleedPolygons: [],
+    cutPolygons: corePolygons,
+    roundedRects: [],
+    circles: [],
+    creases: [],
+    perforations: [],
+    glueAreas: [],
+    nicks: [],
+    dimensions: [
+      { from: pt2(0, -10), to: pt2(W, -10), label: `${W} core W`, orientation: 'horizontal' },
+      { from: pt2(W + 10, 0), to: pt2(W + 10, H), label: `${H} core H`, orientation: 'vertical' },
+    ],
+    labels: coreLabels,
+    paths: [],
+    guides: [],
+  }
+  const backingSheet: DielineSheet = {
+    partCode: 'BOARD_BACKING',
+    partName: `棋板背纸（${foldLabel}）`,
+    widthMm: round2(W + 2 * bleed),
+    heightMm: round2(H + 2 * bleed),
+    bleedPolygons: bleed > 0 ? [rectPolygon(0, 0, W + 2 * bleed, H + 2 * bleed)] : [],
+    cutPolygons: [rectPolygon(bleed, bleed, W, H)],
+    roundedRects: [],
+    circles: [],
+    creases: creases
+      .filter((crease) => {
+        const verticalFold =
+          crease.from.x === crease.to.x &&
+          crease.from.x > totalMargin &&
+          crease.from.x < totalMargin + W
+        const horizontalFold =
+          crease.from.y === crease.to.y &&
+          crease.from.y > totalMargin &&
+          crease.from.y < totalMargin + H
+        return verticalFold || horizontalFold
+      })
+      .map((crease) => ({
+        from: pt2(crease.from.x - wrap, crease.from.y - wrap),
+        to: pt2(crease.to.x - wrap, crease.to.y - wrap),
+      })),
+    perforations: [],
+    glueAreas: [],
+    nicks: [],
+    dimensions: [
+      { from: pt2(bleed, -10), to: pt2(bleed + W, -10), label: `${W} backing W`, orientation: 'horizontal' },
+      { from: pt2(W + 2 * bleed + 10, bleed), to: pt2(W + 2 * bleed + 10, bleed + H), label: `${H} backing H`, orientation: 'vertical' },
+    ],
+    labels: [{ x: bleed + W / 2, y: bleed + H / 2, text: `BACKING ${W}x${H}` }],
+    paths: [],
+    guides: [],
+  }
+
   return {
     templateId: 'board',
     titleZh: '桌游棋板',
@@ -104,15 +184,17 @@ export function buildBoardDieline(input: BoardDielineInput): DielineDocument {
     finishedSizeLabel: `展开 ${W}×${H} mm / 收纳 ${foldedW}×${foldedH} mm`,
     flatSizeLabel: `面纸含包边出血 ${flatW}×${flatH} mm`,
     netAreaM2: round2(polygonAreaM2(sheet.cutPolygons[0])),
-    sheets: [sheet],
+    sheets: [sheet, coreSheet, backingSheet],
     warnings: [
-      `灰板厚 ${t} mm（${foldLabel}），多折灰板中缝间隙（一般 2–4 mm）与背纸搭接须待工厂工艺确认。`,
+      `灰板厚 ${t} mm（${foldLabel}），已按中缝 ${coreGap} mm 输出灰板分片与背纸；间隙与背纸搭接仍须待工厂工艺确认。`,
     ],
     meta: [
       { label: '棋板展开净尺寸', value: `${W} × ${H} mm` },
       { label: '折叠收纳尺寸', value: `${foldedW} × ${foldedH} mm` },
       { label: '包边/出血', value: `${wrap} mm / ${bleed} mm` },
       { label: '面纸展开总尺寸', value: `${flatW} × ${flatH} mm` },
+      { label: '灰板分片', value: `${cols}×${rows} 片，每片 ${corePanelW}×${corePanelH} mm，中缝 ${coreGap} mm` },
+      { label: '部件', value: '面纸、灰板分片、背纸' },
     ],
     preview3d: {
       kind: 'board',
@@ -148,6 +230,113 @@ function hexPolygon(cx: number, cy: number, flatToFlat: number): Point2D[] {
   return pts
 }
 
+
+const NICK_HALF_MM = 0.8
+
+function circleTokenPath(cx: number, cy: number, radius: number, nickCount: number): DielinePath {
+  if (nickCount === 0) {
+    return {
+      layer: 'CUT',
+      commands: [
+        { type: 'move', point: pt2(cx + radius, cy) },
+        {
+          type: 'arc',
+          center: pt2(cx, cy),
+          radius: round2(radius),
+          startAngleDeg: 0,
+          endAngleDeg: 360,
+          sweep: 'clockwise',
+        },
+        { type: 'close' },
+      ],
+    }
+  }
+  const centers = [-90, 90, 180, 0].slice(0, nickCount).sort((a, b) => a - b)
+  const halfAngle = (Math.asin(Math.min(NICK_HALF_MM, radius * 0.4) / radius) * 180) / Math.PI
+  const commands: DielinePath['commands'] = []
+  centers.forEach((center, index) => {
+    const start = center + halfAngle
+    const nextCenter = centers[(index + 1) % centers.length] + (index === centers.length - 1 ? 360 : 0)
+    const end = nextCenter - halfAngle
+    const startRad = (start * Math.PI) / 180
+    commands.push({
+      type: 'move',
+      point: pt2(cx + radius * Math.cos(startRad), cy + radius * Math.sin(startRad)),
+    })
+    commands.push({
+      type: 'arc',
+      center: pt2(cx, cy),
+      radius: round2(radius),
+      startAngleDeg: round2(start),
+      endAngleDeg: round2(end),
+      sweep: 'clockwise',
+    })
+  })
+  return { layer: 'CUT', commands }
+}
+
+function circleNickSegments(cx: number, cy: number, radius: number, nickCount: number): Segment2D[] {
+  return [-90, 90, 180, 0].slice(0, nickCount).map((angle) => {
+    const rad = (angle * Math.PI) / 180
+    const px = cx + radius * Math.cos(rad)
+    const py = cy + radius * Math.sin(rad)
+    const tx = -Math.sin(rad)
+    const ty = Math.cos(rad)
+    return seg2(px - tx * NICK_HALF_MM, py - ty * NICK_HALF_MM, px + tx * NICK_HALF_MM, py + ty * NICK_HALF_MM)
+  })
+}
+
+function polygonTokenPath(points: Point2D[], nickEdgeIndexes: number[]): DielinePath {
+  const commands: DielinePath['commands'] = []
+  points.forEach((from, index) => {
+    const to = points[(index + 1) % points.length]
+    if (index === 0) commands.push({ type: 'move', point: from })
+    if (!nickEdgeIndexes.includes(index)) {
+      commands.push({ type: 'line', point: to })
+      return
+    }
+    const dx = to.x - from.x
+    const dy = to.y - from.y
+    const length = Math.hypot(dx, dy)
+    const ux = dx / length
+    const uy = dy / length
+    const midX = (from.x + to.x) / 2
+    const midY = (from.y + to.y) / 2
+    commands.push({
+      type: 'line',
+      point: pt2(midX - ux * NICK_HALF_MM, midY - uy * NICK_HALF_MM),
+    })
+    commands.push({
+      type: 'move',
+      point: pt2(midX + ux * NICK_HALF_MM, midY + uy * NICK_HALF_MM),
+    })
+    commands.push({ type: 'line', point: to })
+  })
+  // Do not emit close: after a nick gap, PDF/SVG close would join to the
+  // current subpath start and create a diagonal across the token.
+  return { layer: 'CUT', commands }
+}
+
+function polygonNickSegments(points: Point2D[], nickEdgeIndexes: number[]): Segment2D[] {
+  return nickEdgeIndexes.map((index) => {
+    const from = points[index]
+    const to = points[(index + 1) % points.length]
+    const dx = to.x - from.x
+    const dy = to.y - from.y
+    const length = Math.hypot(dx, dy)
+    const ux = dx / length
+    const uy = dy / length
+    const midX = (from.x + to.x) / 2
+    const midY = (from.y + to.y) / 2
+    return seg2(
+      midX - ux * NICK_HALF_MM,
+      midY - uy * NICK_HALF_MM,
+      midX + ux * NICK_HALF_MM,
+      midY + uy * NICK_HALF_MM,
+    )
+  })
+}
+
 export function buildPunchboardDieline(input: PunchboardInput): DielineDocument {
   const sw = input.sheetWidthMm
   const sh = input.sheetHeightMm
@@ -175,6 +364,7 @@ export function buildPunchboardDieline(input: PunchboardInput): DielineDocument 
 
   const circles: DielineCircle[] = []
   const cutPolygons: Point2D[][] = [rectPolygon(0, 0, sw, sh)]
+  const cutPaths: DielinePath[] = []
   const nicks: Segment2D[] = []
 
   let cols = 0
@@ -195,7 +385,10 @@ export function buildPunchboardDieline(input: PunchboardInput): DielineDocument 
         const cx = margin + size / 2 + offsetX + c * stepX
         const cy = margin + hexR + r * stepY
         if (cx + size / 2 > sw - margin + 0.01 || cy + hexR > sh - margin + 0.01) continue
-        cutPolygons.push(hexPolygon(cx, cy, size))
+        const points = hexPolygon(cx, cy, size)
+        const nickEdges = [0, 3, 1, 4].slice(0, nickCount)
+        cutPaths.push(polygonTokenPath(points, nickEdges))
+        nicks.push(...polygonNickSegments(points, nickEdges))
         totalTokens++
       }
     }
@@ -210,15 +403,13 @@ export function buildPunchboardDieline(input: PunchboardInput): DielineDocument 
         const cx = x + size / 2
         const cy = y + size / 2
         if (shape === 'circle') {
-          circles.push({ cx: round2(cx), cy: round2(cy), r: round2(size / 2), layer: 'CUT' })
+          cutPaths.push(circleTokenPath(cx, cy, size / 2, nickCount))
+          nicks.push(...circleNickSegments(cx, cy, size / 2, nickCount))
         } else {
-          cutPolygons.push(rectPolygon(x, y, size, size))
-        }
-        if (nickCount > 0) {
-          nicks.push(seg2(cx - 0.8, y - 0.6, cx + 0.8, y + 0.6))
-          if (nickCount >= 2) nicks.push(seg2(cx - 0.8, y + size - 0.6, cx + 0.8, y + size + 0.6))
-          if (nickCount >= 3) nicks.push(seg2(x - 0.6, cy - 0.8, x + 0.6, cy + 0.8))
-          if (nickCount >= 4) nicks.push(seg2(x + size - 0.6, cy - 0.8, x + size + 0.6, cy + 0.8))
+          const points = rectPolygon(x, y, size, size)
+          const nickEdges = [0, 2, 3, 1].slice(0, nickCount)
+          cutPaths.push(polygonTokenPath(points, nickEdges))
+          nicks.push(...polygonNickSegments(points, nickEdges))
         }
         totalTokens++
       }
@@ -234,7 +425,11 @@ export function buildPunchboardDieline(input: PunchboardInput): DielineDocument 
   if (gap > 0 && gap < 2.5) {
     warnings.push(`当前刀距 ${gap} mm 偏窄，${t} mm 灰板留缝模切建议刀距 ≥ 2.5 mm，共刀模切则设为 0 mm。`)
   }
-  warnings.push(`每枚筹码标注 ${nickCount} 处桥位点（默认 0.8–1.2 mm），具体桥位宽请与模切厂确认。`)
+  warnings.push(
+    nickCount > 0
+      ? `每枚筹码刀线已留 ${nickCount} 处 1.6 mm 桥位缺口，并输出 NICK 图层；桥位宽仍须与模切厂确认。`
+      : '当前桥位数为 0，筹码会完全切断，请确认是否需要防冲散桥位。',
+  )
 
   const sheet: DielineSheet = {
     partCode: 'PUNCHBOARD',
@@ -256,6 +451,8 @@ export function buildPunchboardDieline(input: PunchboardInput): DielineDocument 
     labels: [
       { x: sw / 2, y: margin / 2 + 1, text: `PUNCHBOARD ${sw}x${sh} | ${totalTokens} PCS (${shape.toUpperCase()} ${size}mm, GAP ${gap}mm)` },
     ],
+    paths: cutPaths,
+    guides: [],
   }
 
   return {
@@ -323,26 +520,75 @@ export function buildCardDividerDieline(input: CardDividerInput): DielineDocumen
     tabPos === 'left' ? 0 : tabPos === 'right' ? round2(W - tabW) : round2((W - tabW) / 2)
   const tabX1 = round2(tabX0 + tabW)
 
-  // 闭合凸耳分隔片轮廓
-  const cutPoly: Point2D[] = []
-  if (tabX0 > 0) {
-    cutPoly.push(pt2(0, tabH), pt2(tabX0, tabH))
+  const dividerPath = (
+    offset: number,
+    radius: number,
+    layer: 'CUT' | 'BLEED',
+  ): DielinePath => {
+    const x0 = -offset
+    const x1 = W + offset
+    const y0 = -offset
+    const y1 = totalH + offset
+    const shoulderY = tabH - offset
+    const tx0 = tabX0 - offset
+    const tx1 = tabX1 + offset
+    const rr = Math.max(0, Math.min(radius, tabW / 2 + offset, tabH + offset))
+    return {
+      layer,
+      commands: [
+        { type: 'move', point: pt2(tx0 + rr, y0) },
+        { type: 'line', point: pt2(tx1 - rr, y0) },
+        {
+          type: 'arc',
+          center: pt2(tx1 - rr, y0 + rr),
+          radius: round2(rr),
+          startAngleDeg: -90,
+          endAngleDeg: 0,
+          sweep: 'clockwise',
+        },
+        { type: 'line', point: pt2(tx1, shoulderY) },
+        { type: 'line', point: pt2(x1, shoulderY) },
+        { type: 'line', point: pt2(x1, y1 - rr) },
+        {
+          type: 'arc',
+          center: pt2(x1 - rr, y1 - rr),
+          radius: round2(rr),
+          startAngleDeg: 0,
+          endAngleDeg: 90,
+          sweep: 'clockwise',
+        },
+        { type: 'line', point: pt2(x0 + rr, y1) },
+        {
+          type: 'arc',
+          center: pt2(x0 + rr, y1 - rr),
+          radius: round2(rr),
+          startAngleDeg: 90,
+          endAngleDeg: 180,
+          sweep: 'clockwise',
+        },
+        { type: 'line', point: pt2(x0, shoulderY) },
+        { type: 'line', point: pt2(tx0, shoulderY) },
+        { type: 'line', point: pt2(tx0, y0 + rr) },
+        {
+          type: 'arc',
+          center: pt2(tx0 + rr, y0 + rr),
+          radius: round2(rr),
+          startAngleDeg: 180,
+          endAngleDeg: 270,
+          sweep: 'clockwise',
+        },
+        { type: 'close' },
+      ],
+    }
   }
-  cutPoly.push(pt2(tabX0, 0), pt2(tabX1, 0))
-  if (tabX1 < W) {
-    cutPoly.push(pt2(tabX1, tabH), pt2(W, tabH))
-  }
-  cutPoly.push(pt2(W, totalH), pt2(0, totalH))
-
-  const bleedPoly = rectPolygon(-bleed, -bleed, W + 2 * bleed, totalH + 2 * bleed)
 
   const sheet: DielineSheet = {
     partCode: 'CARD_DIVIDER',
     partName: '卡牌分隔片',
     widthMm: W,
     heightMm: totalH,
-    bleedPolygons: bleed > 0 ? [bleedPoly] : [],
-    cutPolygons: [cutPoly],
+    bleedPolygons: [],
+    cutPolygons: [],
     roundedRects: [
       {
         x: safe,
@@ -355,7 +601,7 @@ export function buildCardDividerDieline(input: CardDividerInput): DielineDocumen
     ],
     circles: [],
     creases: [],
-    perforations: [seg2(0, tabH, W, tabH)],
+    perforations: [],
     glueAreas: [],
     nicks: [],
     dimensions: [
@@ -366,6 +612,11 @@ export function buildCardDividerDieline(input: CardDividerInput): DielineDocumen
     labels: [
       { x: W / 2, y: tabH + bodyH / 2, text: `DIVIDER ${W}x${bodyH}+${tabH}` },
     ],
+    paths: [
+      ...(bleed > 0 ? [dividerPath(bleed, r + bleed, 'BLEED')] : []),
+      dividerPath(0, r, 'CUT'),
+    ],
+    guides: [seg2(0, tabH, W, tabH)],
   }
 
   return {
@@ -375,7 +626,7 @@ export function buildCardDividerDieline(input: CardDividerInput): DielineDocumen
     fileBase: `card-divider-${W}x${totalH}-${tabPos}`,
     finishedSizeLabel: `${W} × ${totalH} mm（主体 ${bodyH} + 凸耳 ${tabH}）`,
     flatSizeLabel: `含出血 ${round2(W + 2 * bleed)} × ${round2(totalH + 2 * bleed)} mm`,
-    netAreaM2: round2(polygonAreaM2(cutPoly)),
+    netAreaM2: round2((W * bodyH + tabW * tabH) / 1_000_000),
     sheets: [sheet],
     warnings: [
       `凸耳位置：${tabPos === 'left' ? '居左' : tabPos === 'center' ? '居中' : '居右'}（${tabW}×${tabH} mm），请确认卡盒内高能容纳总高 ${totalH} mm。`,

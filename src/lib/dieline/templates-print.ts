@@ -1,16 +1,16 @@
 import {
   assertRange,
-  polygonAreaM2,
   pt2,
   rectPolygon,
   round2,
   seg2,
   type DielineDocument,
+  type DielinePath,
   type DielineSheet,
   type Segment2D,
 } from './types'
 
-export type LeafletFoldType = 'bi_fold' | 'tri_roll' | 'tri_z' | 'gate_fold' | 'saddle_booklet'
+export type LeafletFoldType = 'bi_fold' | 'tri_roll' | 'tri_z' | 'gate_fold' | 'cross_fold' | 'saddle_booklet'
 
 export type LeafletInput = {
   panelWidthMm: number
@@ -63,6 +63,11 @@ export function buildLeafletDieline(input: LeafletInput): DielineDocument {
     panels = [wing, pw, wing]
     flatW = round2(pw + 2 * wing)
     label = '对开门折'
+  } else if (foldType === 'cross_fold') {
+    panels = [pw, pw]
+    flatW = round2(pw * 2)
+    label = '十字折'
+    warnings.push('十字折展开为 2×2 面板，折向与面板页序须在打样时确认。')
   } else if (foldType === 'saddle_booklet') {
     panels = [pw, pw]
     flatW = round2(pw * 2)
@@ -73,43 +78,99 @@ export function buildLeafletDieline(input: LeafletInput): DielineDocument {
     )
   }
 
+  const sheetHeight = foldType === 'cross_fold' ? round2(ph * 2) : ph
   const creases: Segment2D[] = []
   let accX = 0
   for (let i = 0; i < panels.length - 1; i++) {
     accX = round2(accX + panels[i])
-    creases.push(seg2(accX, 0, accX, ph))
+    creases.push(seg2(accX, 0, accX, sheetHeight))
   }
+  if (foldType === 'cross_fold') creases.push(seg2(0, ph, flatW, ph))
 
-  const sheet: DielineSheet = {
-    partCode: 'LEAFLET',
-    partName: `说明书（${label}）`,
+  const makeSheet = (
+    partCode: string,
+    partName: string,
+    sheetCreases: Segment2D[],
+    labels: DielineSheet['labels'],
+  ): DielineSheet => ({
+    partCode,
+    partName,
     widthMm: flatW,
-    heightMm: ph,
-    bleedPolygons: bleed > 0 ? [rectPolygon(-bleed, -bleed, flatW + 2 * bleed, ph + 2 * bleed)] : [],
-    cutPolygons: [rectPolygon(0, 0, flatW, ph)],
-    roundedRects: [
-      {
-        x: safe,
-        y: safe,
-        width: round2(flatW - 2 * safe),
+    heightMm: sheetHeight,
+    bleedPolygons:
+      bleed > 0 ? [rectPolygon(-bleed, -bleed, flatW + 2 * bleed, sheetHeight + 2 * bleed)] : [],
+    cutPolygons: [rectPolygon(0, 0, flatW, sheetHeight)],
+    roundedRects: panels.flatMap((panelW, idx) => {
+      const startX = panels.slice(0, idx).reduce((sum, value) => sum + value, 0)
+      const rows = foldType === 'cross_fold' ? [0, ph] : [0]
+      return rows.map((startY) => ({
+        x: round2(startX + safe),
+        y: round2(startY + safe),
+        width: round2(panelW - 2 * safe),
         height: round2(ph - 2 * safe),
         radius: 0,
-        layer: 'SAFE',
-      },
-    ],
+        layer: 'SAFE' as const,
+      }))
+    }),
     circles: [],
-    creases,
+    creases: sheetCreases,
     perforations: [],
     glueAreas: [],
     nicks: [],
     dimensions: [
       { from: pt2(0, -10), to: pt2(flatW, -10), label: `${flatW} flat W`, orientation: 'horizontal' },
-      { from: pt2(flatW + 10, 0), to: pt2(flatW + 10, ph), label: `${ph} H`, orientation: 'vertical' },
+      {
+        from: pt2(flatW + 10, 0),
+        to: pt2(flatW + 10, sheetHeight),
+        label: `${sheetHeight} H`,
+        orientation: 'vertical',
+      },
     ],
-    labels: panels.map((w, idx) => {
-      const start = panels.slice(0, idx).reduce((s, v) => s + v, 0)
-      return { x: round2(start + w / 2), y: ph / 2, text: `P${idx + 1} (${w}mm)` }
-    }),
+    labels,
+    paths: [],
+    guides: [],
+  })
+
+  let sheets: DielineSheet[]
+  if (foldType === 'saddle_booklet') {
+    const sheetCount = pages / 4
+    sheets = Array.from({ length: sheetCount }, (_, sheetIndex) => {
+      const leftPage = pages - sheetIndex * 2
+      const rightPage = sheetIndex * 2 + 1
+      const creep = round2(sheetIndex * paperT)
+      const foldX = round2(pw - creep)
+      return makeSheet(
+        `SPREAD_${String(sheetIndex + 1).padStart(2, '0')}`,
+        `骑马钉第 ${sheetIndex + 1} 张（P${leftPage}/P${rightPage}，爬移 ${creep}mm）`,
+        [seg2(foldX, 0, foldX, ph)],
+        [
+          { x: pw / 2, y: ph / 2, text: `P${leftPage}` },
+          { x: pw + pw / 2, y: ph / 2, text: `P${rightPage}` },
+          { x: foldX, y: 8, text: `CREEP ${creep}` },
+        ],
+      )
+    })
+  } else if (foldType === 'cross_fold') {
+    sheets = [
+      makeSheet('CROSS_FOLD', `说明书（${label}）`, creases, [
+        { x: pw / 2, y: ph / 2, text: 'P1' },
+        { x: pw + pw / 2, y: ph / 2, text: 'P2' },
+        { x: pw / 2, y: ph + ph / 2, text: 'P3' },
+        { x: pw + pw / 2, y: ph + ph / 2, text: 'P4' },
+      ]),
+    ]
+  } else {
+    sheets = [
+      makeSheet(
+        'LEAFLET',
+        `说明书（${label}）`,
+        creases,
+        panels.map((w, idx) => {
+          const start = panels.slice(0, idx).reduce((sum, value) => sum + value, 0)
+          return { x: round2(start + w / 2), y: ph / 2, text: `P${idx + 1} (${w}mm)` }
+        }),
+      ),
+    ]
   }
 
   return {
@@ -118,14 +179,15 @@ export function buildLeafletDieline(input: LeafletInput): DielineDocument {
     titleEn: 'Leaflet & Booklet',
     fileBase: `leaflet-${foldType}-${pw}x${ph}`,
     finishedSizeLabel: `成品 ${pw}×${ph} mm（${label}）`,
-    flatSizeLabel: `展开 ${flatW}×${ph} mm（含出血 ${round2(flatW + 2 * bleed)}×${round2(ph + 2 * bleed)}）`,
-    netAreaM2: round2(polygonAreaM2(sheet.cutPolygons[0])),
-    sheets: [sheet],
+    flatSizeLabel: `展开 ${flatW}×${sheetHeight} mm（含出血 ${round2(flatW + 2 * bleed)}×${round2(sheetHeight + 2 * bleed)}）`,
+    netAreaM2: round2((flatW * sheetHeight * sheets.length) / 1_000_000),
+    sheets,
     warnings,
     meta: [
       { label: '单页成品尺寸', value: `${pw} × ${ph} mm` },
       { label: '折法 / 页数', value: label },
-      { label: '展开净尺寸', value: `${flatW} × ${ph} mm` },
+      { label: '展开净尺寸', value: `${flatW} × ${sheetHeight} mm` },
+      { label: '部件页数', value: `${sheets.length} 页` },
       { label: '安全边距 / 出血', value: `${safe} mm / ${bleed} mm` },
     ],
     preview3d: {
@@ -165,6 +227,7 @@ export function buildBellyBandDieline(input: BellyBandInput): DielineDocument {
   assertRange('纸张厚度', paperT, 0.15, 1)
   assertRange('粘口搭接', overlap, 10, 35)
   assertRange('出血', bleed, 0, 6)
+  if (bandW > L) throw new Error('腰封带宽不能大于被套盒长 L')
 
   const comp = round2(paperT * 2)
   const wSpan = round2(W + comp)
@@ -213,7 +276,7 @@ export function buildBellyBandDieline(input: BellyBandInput): DielineDocument {
     fileBase: `belly-band-${W}x${H}-band${bandW}`,
     finishedSizeLabel: `套环周长 ${round2(2 * wSpan + 2 * hSpan)} mm × 宽 ${bandW} mm`,
     flatSizeLabel: `展开 ${flatW}×${bandW} mm（含搭接 ${overlap} mm）`,
-    netAreaM2: round2(polygonAreaM2(sheet.cutPolygons[0])),
+    netAreaM2: round2((flatW * bandW) / 1_000_000),
     sheets: [sheet],
     warnings: [
       `已按纸厚 ${paperT} mm 预留 ${comp} mm 折弯松紧余量，建议打样实测避免过紧起皱或滑脱。`,
@@ -270,6 +333,47 @@ export function buildHangTagDieline(input: HangTagInput): DielineDocument {
       ]
     : [{ cx: round2(W / 2), cy: holeTop, r: round2(holeD / 2), layer: 'HOLE' as const }]
 
+  const tagPath = (offset: number, radius: number, layer: 'CUT' | 'BLEED'): DielinePath => {
+    const x0 = -offset
+    const x1 = flatW + offset
+    const y0 = -offset
+    const y1 = H + offset
+    const rr = Math.max(0, Math.min(radius, W / 2 + offset, H / 2 + offset))
+    if (!folded) {
+      return {
+        layer,
+        commands: [
+          { type: 'move', point: pt2(x0 + rr, y0) },
+          { type: 'line', point: pt2(x1 - rr, y0) },
+          { type: 'arc', center: pt2(x1 - rr, y0 + rr), radius: round2(rr), startAngleDeg: -90, endAngleDeg: 0, sweep: 'clockwise' },
+          { type: 'line', point: pt2(x1, y1 - rr) },
+          { type: 'arc', center: pt2(x1 - rr, y1 - rr), radius: round2(rr), startAngleDeg: 0, endAngleDeg: 90, sweep: 'clockwise' },
+          { type: 'line', point: pt2(x0 + rr, y1) },
+          { type: 'arc', center: pt2(x0 + rr, y1 - rr), radius: round2(rr), startAngleDeg: 90, endAngleDeg: 180, sweep: 'clockwise' },
+          { type: 'line', point: pt2(x0, y0 + rr) },
+          { type: 'arc', center: pt2(x0 + rr, y0 + rr), radius: round2(rr), startAngleDeg: 180, endAngleDeg: 270, sweep: 'clockwise' },
+          { type: 'close' },
+        ],
+      }
+    }
+    // Folded tag: only the two outer vertical edges are rounded; the fold edge stays square.
+    return {
+      layer,
+      commands: [
+        { type: 'move', point: pt2(x0 + rr, y0) },
+        { type: 'line', point: pt2(x1 - rr, y0) },
+        { type: 'arc', center: pt2(x1 - rr, y0 + rr), radius: round2(rr), startAngleDeg: -90, endAngleDeg: 0, sweep: 'clockwise' },
+        { type: 'line', point: pt2(x1, y1 - rr) },
+        { type: 'arc', center: pt2(x1 - rr, y1 - rr), radius: round2(rr), startAngleDeg: 0, endAngleDeg: 90, sweep: 'clockwise' },
+        { type: 'line', point: pt2(x0 + rr, y1) },
+        { type: 'arc', center: pt2(x0 + rr, y1 - rr), radius: round2(rr), startAngleDeg: 90, endAngleDeg: 180, sweep: 'clockwise' },
+        { type: 'line', point: pt2(x0, y0 + rr) },
+        { type: 'arc', center: pt2(x0 + rr, y0 + rr), radius: round2(rr), startAngleDeg: 180, endAngleDeg: 270, sweep: 'clockwise' },
+        { type: 'close' },
+      ],
+    }
+  }
+
   const sheet: DielineSheet = {
     partCode: 'HANG_TAG',
     partName: folded ? '对折吊牌' : '单片吊牌',
@@ -277,29 +381,14 @@ export function buildHangTagDieline(input: HangTagInput): DielineDocument {
     heightMm: H,
     bleedPolygons: [],
     cutPolygons: [],
-    roundedRects: [
-      ...(bleed > 0
-        ? [
-            {
-              x: -bleed,
-              y: -bleed,
-              width: round2(flatW + 2 * bleed),
-              height: round2(H + 2 * bleed),
-              radius: round2(r + bleed),
-              layer: 'BLEED' as const,
-            },
-          ]
-        : []),
-      { x: 0, y: 0, width: flatW, height: H, radius: r, layer: 'CUT' },
-      {
-        x: safe,
-        y: safe,
-        width: round2(flatW - 2 * safe),
-        height: round2(H - 2 * safe),
-        radius: Math.max(0, round2(r - safe)),
-        layer: 'SAFE',
-      },
-    ],
+    roundedRects: (folded ? [0, W] : [0]).map((panelX) => ({
+      x: round2(panelX + safe),
+      y: safe,
+      width: round2(W - 2 * safe),
+      height: round2(H - 2 * safe),
+      radius: Math.max(0, round2(r - safe)),
+      layer: 'SAFE' as const,
+    })),
     circles,
     creases: folded ? [seg2(W, 0, W, H)] : [],
     perforations: [],
@@ -309,9 +398,12 @@ export function buildHangTagDieline(input: HangTagInput): DielineDocument {
       { from: pt2(0, -10), to: pt2(flatW, -10), label: `${flatW} W`, orientation: 'horizontal' },
       { from: pt2(flatW + 10, 0), to: pt2(flatW + 10, H), label: `${H} H`, orientation: 'vertical' },
     ],
-    labels: [
-      { x: flatW / 2, y: H / 2, text: `TAG ${W}x${H} Ø${holeD}` },
+    labels: [{ x: flatW / 2, y: H / 2, text: `TAG ${W}x${H} DIA ${holeD}` }],
+    paths: [
+      ...(bleed > 0 ? [tagPath(bleed, r + bleed, 'BLEED')] : []),
+      tagPath(0, r, 'CUT'),
     ],
+    guides: [],
   }
 
   return {

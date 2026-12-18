@@ -227,6 +227,8 @@ export type DielineLayerOptions = {
   bleed: boolean
   safe: boolean
   glue: boolean
+  nick: boolean
+  guide: boolean
   dimensions: boolean
 }
 
@@ -236,6 +238,8 @@ export const DEFAULT_LAYER_OPTIONS: DielineLayerOptions = {
   bleed: true,
   safe: true,
   glue: true,
+  nick: true,
+  guide: true,
   dimensions: true,
 }
 
@@ -271,6 +275,34 @@ export type DielineDimension = {
   orientation: 'horizontal' | 'vertical'
 }
 
+export type DielinePathLayer =
+  | 'CUT'
+  | 'CREASE'
+  | 'PERFORATION'
+  | 'BLEED'
+  | 'SAFE'
+  | 'GLUE'
+  | 'GUIDE'
+
+export type DielinePathCommand =
+  | { type: 'move'; point: Point2D }
+  | { type: 'line'; point: Point2D }
+  | {
+      type: 'arc'
+      center: Point2D
+      radius: number
+      startAngleDeg: number
+      endAngleDeg: number
+      /** Visual direction in the y-down dieline coordinate system. */
+      sweep: 'clockwise' | 'counterclockwise'
+    }
+  | { type: 'close' }
+
+export type DielinePath = {
+  layer: DielinePathLayer
+  commands: DielinePathCommand[]
+}
+
 export type DielineTextLabel = {
   x: number
   y: number
@@ -293,6 +325,10 @@ export type DielineSheet = {
   nicks: Segment2D[]
   dimensions: DielineDimension[]
   labels: DielineTextLabel[]
+  /** Arc-aware paths for thumb notches, rounded tabs and punchboard bridges. */
+  paths?: DielinePath[]
+  /** Non-production construction guides; never part of the cut geometry. */
+  guides?: Segment2D[]
 }
 
 export type Dieline3dSpec =
@@ -351,7 +387,7 @@ export type Dieline3dSpec =
       kind: 'leaflet'
       panelWidthMm: number
       panelHeightMm: number
-      foldType: 'bi_fold' | 'tri_roll' | 'tri_z' | 'gate_fold' | 'saddle_booklet'
+      foldType: 'bi_fold' | 'tri_roll' | 'tri_z' | 'gate_fold' | 'cross_fold' | 'saddle_booklet'
       pages: number
       paperThicknessMm: number
     }
@@ -382,7 +418,7 @@ export type DielineDocument = {
   sheets: DielineSheet[]
   warnings: string[]
   meta: Array<{ label: string; value: string }>
-  preview3d: Dieline3dSpec
+  preview3d: Dieline3dSpec | null
 }
 
 export const round2 = (n: number): number => Math.round(n * 100) / 100

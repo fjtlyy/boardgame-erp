@@ -31,13 +31,14 @@ describe('HaoChi Die-Line Studio V2 目录与新模板几何', () => {
     expect(new Set(DIELINE_CATALOG.map((c) => c.category)).size).toBe(5)
   })
 
-  it('包装新模板：抽屉盒/书型磁吸盒双部件，FEFCO 0201 含瓦楞加放', () => {
+  it('包装新模板：抽屉盒/书型磁吸盒含面纸与灰板芯部件，FEFCO 0201 含瓦楞加放', () => {
     const drawer = buildDrawerDieline({ lengthMm: 140, widthMm: 100, heightMm: 40 })
-    expect(drawer.sheets).toHaveLength(2)
-    expect(drawer.sheets[0].circles.length).toBe(2)
+    expect(drawer.sheets).toHaveLength(3)
+    expect(drawer.sheets[0].circles).toHaveLength(0)
+    expect(drawer.sheets[0].paths?.[0].commands.filter((c) => c.type === 'arc')).toHaveLength(2)
 
     const book = buildBookBoxDieline({ lengthMm: 180, widthMm: 130, heightMm: 45, hasMagnet: true })
-    expect(book.sheets).toHaveLength(2)
+    expect(book.sheets).toHaveLength(4)
     expect(book.sheets[0].circles.filter((c) => c.layer === 'MAGNET')).toHaveLength(2)
 
     const rsc = buildFefco0201Dieline({
@@ -63,8 +64,8 @@ describe('HaoChi Die-Line Studio V2 目录与新模板几何', () => {
       tokenSizeMm: 25,
       gapMm: 3,
     })
-    expect(pbCircle.sheets[0].circles.length).toBe(9 * 6)
-    expect(pbCircle.sheets[0].nicks.length).toBeGreaterThan(0)
+    expect(pbCircle.sheets[0].paths).toHaveLength(9 * 6)
+    expect(pbCircle.sheets[0].nicks).toHaveLength(9 * 6 * 2)
 
     const pbHex = buildPunchboardDieline({
       sheetWidthMm: 280,
@@ -73,7 +74,8 @@ describe('HaoChi Die-Line Studio V2 目录与新模板几何', () => {
       tokenSizeMm: 30,
       gapMm: 2,
     })
-    expect(pbHex.sheets[0].cutPolygons.length).toBeGreaterThan(1)
+    expect(pbHex.sheets[0].paths?.length).toBeGreaterThan(1)
+    expect(pbHex.sheets[0].nicks.length).toBe((pbHex.sheets[0].paths?.length ?? 0) * 2)
     expect(() =>
       buildPunchboardDieline({ sheetWidthMm: 100, sheetHeightMm: 100, tokenSizeMm: 95, marginMm: 12 }),
     ).toThrow()
@@ -106,6 +108,7 @@ describe('HaoChi Die-Line Studio V2 目录与新模板几何', () => {
       paperThicknessMm: 0.12,
     })
     expect(booklet.warnings[0]).toContain('爬移量')
+    expect(booklet.sheets).toHaveLength(4)
 
     const band = buildBellyBandDieline({
       boxLengthMm: 150,
@@ -146,8 +149,8 @@ describe('SVG / DXF 图层与 1:1 专色矢量 PDF V2', () => {
   it('dielineDocToPdf 输出真实 1:1 MediaBox、印前专色 /Separation、双页与生产模式', async () => {
     const book = buildBookBoxDieline({ lengthMm: 180, widthMm: 130, heightMm: 45 })
     const annotatedPdf = await dielineDocToPdf(book, { mode: 'annotated' }).text()
-    expect(annotatedPdf.startsWith('%PDF-1.4')).toBe(true)
-    expect(annotatedPdf).toContain('/Count 2')
+    expect(annotatedPdf.startsWith('%PDF-1.5')).toBe(true)
+    expect(annotatedPdf).toContain('/Count 4')
     expect(annotatedPdf).toContain('/Separation /DieCut')
     expect(annotatedPdf).toContain('/Separation /Crease')
     expect(annotatedPdf).toContain('/Separation /Bleed')
