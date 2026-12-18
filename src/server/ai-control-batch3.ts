@@ -1539,7 +1539,7 @@ async function buildMiscQueryReply(ctx: Ctx): Promise<AssistantReply | null> {
       return reply(
         {
           intent: 'misc_query',
-          message: `共有产品模板 ${templates.length} 个：`,
+          message: `商品库共有商品 ${templates.length} 个（产品模板已退役，改查商品库）：`,
           summaryLines: templates
             .slice(0, 12)
             .map((t) => `${t.name} · ${t.sets ? `${fmt(t.sets)} 套` : '套数未填'} · ${t.componentCount} 个部件 · 用过 ${t.usageCount} 次`),

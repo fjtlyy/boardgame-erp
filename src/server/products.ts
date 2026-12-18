@@ -6,6 +6,8 @@ import { ACCESSORY_REGISTRY } from '@/config/accessoryConfig'
 import { query, withTransaction } from '@/lib/db'
 import { recordEntityAudit } from './entity-audit'
 import { requireAdmin, requireUser } from './auth'
+import { resolveComponentKind } from '@/lib/component-kind'
+import { normalizeProductName } from '@/lib/product-identity'
 import {
   componentLabelFromValues,
   sortComponentsByAccessoryOrder,
@@ -13,8 +15,25 @@ import {
 
 export type ProductTemplateComponent = {
   accessoryCode: string
+  /** 受控种类码（kind_code）；旧数据可空，读取时按 kindLabel 映射补齐 */
+  kindCode?: string
   alias?: string | null
   values: Record<string, unknown>
+}
+
+/** 部件集读取时补齐 kindCode（旧商品库/历史部件无码按 kindLabel 映射，未知 custom） */
+function stampProductComponents(
+  components: ProductTemplateComponent[],
+): ProductTemplateComponent[] {
+  return components.map((c) => ({
+    ...c,
+    kindCode: resolveComponentKind({
+      type: c.accessoryCode,
+      kindCode: c.kindCode ?? null,
+      alias: c.alias ?? null,
+      values: c.values ?? {},
+    }).kindCode,
+  }))
 }
 
 export type ProductTemplateSummary = {
@@ -31,37 +50,31 @@ export type ProductTemplate = ProductTemplateSummary & {
   components: ProductTemplateComponent[]
 }
 
-type Row = {
-  id: string
-  name: string
-  customer_id: string | null
-  sets: number | null
-  components: ProductTemplateComponent[]
-  usage_count: number
-  last_used_at: string
-}
-
-const ALL_COLS = 'id, name, customer_id, sets, components, usage_count, last_used_at'
-
+/**
+ * product_templates 已退役（DB 审计第 4 批，迁移 0050）：
+ *  - 订单保存不再写模板（消除 products/templates/最近值三写漂移）；
+ *  - 通用模板（customer_id 为空）已归档隔离，任何读取都不再回退通用行，
+ *    消除串客户带规格；客户专属模板在迁移时合并进 erp.products（缺失才补）；
+ *  - 下列兼容入口改读商品库 erp.products，返回形状不变，旧调用方不回归。
+ * 模板表保留只读归档（retired_at 标记），回滚只需恢复旧代码读取，不删数据。
+ */
 export async function listProductTemplates(): Promise<ProductTemplateSummary[]> {
-  await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
-  const r = await query<Row>(
-    `SELECT ${ALL_COLS} FROM erp.product_templates ORDER BY usage_count DESC, last_used_at DESC`,
-  )
-  return r.rows.map((row) => ({
-    id: row.id,
-    name: row.name,
-    customerId: row.customer_id,
-    sets: row.sets,
-    componentCount: Array.isArray(row.components) ? row.components.length : 0,
-    usageCount: row.usage_count,
-    lastUsedAt: row.last_used_at,
+  const products = await listCustomerProducts({ limit: 500 })
+  return products.map((prod) => ({
+    id: prod.id,
+    name: prod.name,
+    customerId: prod.customerId,
+    sets: null,
+    componentCount: prod.components.length,
+    usageCount: prod.usageCount,
+    lastUsedAt: prod.lastUsedAt,
   }))
 }
 
 /**
  * 已在业务数据中出现、且带有非空 SKU 的配件 type（标准 + custom）。
- * 来源：商品模板 `product_templates.components` 与历史订单 `orders.components.items`。
+ * 来源：商品库 `erp.products.components` 与历史订单 `orders.components.items`
+ * （模板退役后不再读 product_templates）。
  */
 export async function listAccessoryCodesWithPersistedSku(): Promise<string[]> {
   await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
@@ -71,7 +84,7 @@ export async function listAccessoryCodesWithPersistedSku(): Promise<string[]> {
     SELECT DISTINCT lower(btrim(code)) AS code
     FROM (
       SELECT elem ->> 'accessoryCode' AS code
-      FROM erp.product_templates t
+      FROM erp.products t
       CROSS JOIN LATERAL jsonb_array_elements(
         CASE WHEN jsonb_typeof(t.components) = 'array' THEN t.components ELSE '[]'::jsonb END
       ) AS elem
@@ -97,69 +110,50 @@ export async function listAccessoryCodesWithPersistedSku(): Promise<string[]> {
   return Array.from(out).sort()
 }
 
+/**
+ * 兼容入口：按客户+商品名读商品库整套部件。
+ * 无客户上下文时返回 null——同名可能属于不同客户，绝不回退通用模板猜一家。
+ */
 export async function getProductTemplate(
   name: string,
   customerId?: string | null,
 ): Promise<ProductTemplate | null> {
   await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
   const trimmed = name.trim()
-  if (!trimmed) return null
-  // 客户专属模板优先，其次通用模板，避免串客户
-  const r = await query<Row>(
-    `SELECT ${ALL_COLS} FROM erp.product_templates
-     WHERE name = $1 AND (customer_id = $2 OR customer_id IS NULL)
-     ORDER BY (customer_id IS NOT NULL) DESC, last_used_at DESC
-     LIMIT 1`,
-    [trimmed, customerId ?? null],
+  if (!trimmed || !customerId) return null
+  const products = await listCustomerProducts({
+    customerId,
+    normalizedNames: [normalizeProductName(trimmed)],
+    limit: 1,
+  })
+  const prod = products[0]
+  if (!prod) return null
+  const components = sortComponentsByAccessoryOrder(
+    stampProductComponents(prod.components),
+    (c) => ({
+      type: c.accessoryCode,
+      label: componentLabelFromValues(
+        typeof c.values?.alias === 'string' ? c.values.alias : null,
+        c.values,
+      ),
+    }),
   )
-  if (r.rows.length === 0) return null
-  const row = r.rows[0]
-  const components = Array.isArray(row.components)
-    ? sortComponentsByAccessoryOrder(row.components, (c) => ({
-        type: c.accessoryCode,
-        label: componentLabelFromValues(
-          typeof c.values?.alias === 'string' ? c.values.alias : null,
-          c.values,
-        ),
-      }))
-    : []
   return {
-    id: row.id,
-    name: row.name,
-    customerId: row.customer_id,
-    sets: row.sets,
+    id: prod.id,
+    name: prod.name,
+    customerId: prod.customerId,
+    sets: null,
     components,
     componentCount: components.length,
-    usageCount: row.usage_count,
-    lastUsedAt: row.last_used_at,
+    usageCount: prod.usageCount,
+    lastUsedAt: prod.lastUsedAt,
   }
-}
-
-/**
- * 在事务里 upsert 商品模板：name 已存在 → 覆盖 components + usage_count++；否则插入。
- * 同事务内调用，避免提交失败时模板被脏写。
- */
-export async function touchProductTemplateInTx(
-  client: PoolClient,
-  name: string,
-  components: ProductTemplateComponent[],
-  opts?: { customerId?: string | null; sets?: number | null; sourceOrderId?: string | null },
-): Promise<void> {
-  const trimmed = name.trim()
-  if (!trimmed) return
-  await client.query(`SELECT erp.product_template_touch($1, $2::jsonb, $3, $4, $5)`, [
-    trimmed,
-    JSON.stringify(components),
-    opts?.customerId ?? null,
-    opts?.sets ?? null,
-    opts?.sourceOrderId ?? null,
-  ])
 }
 
 // ─── 商品身份层（erp.products，迁移 0046） ────────────────────────────────────
 // (customer_id, normalized_name) 唯一：同名跨客户隔离。订单保存时 upsert
 // 最新完整部件集；人工维护（manually_maintained）后订单保存不覆盖部件集。
-// product_templates 保留并存（模板/最近值），本表是 AI 建单优先引用的商品库。
+// product_templates 已退役停写（0050），本表是唯一商品身份与部件集来源。
 
 export type CustomerProduct = {
   id: string
@@ -202,7 +196,7 @@ function toCustomerProduct(row: ProductRow): CustomerProduct {
     customerName: row.customer_name,
     name: row.name,
     normalizedName: row.normalized_name,
-    components: Array.isArray(row.components) ? row.components : [],
+    components: stampProductComponents(Array.isArray(row.components) ? row.components : []),
     sourceOrderId: row.source_order_id,
     sourceOrderCode: row.source_order_code,
     usageCount: row.usage_count,
@@ -345,6 +339,167 @@ export async function setCustomerProductActive(
       customerId: cur.rows[0].customer_id,
       before: { active: cur.rows[0].active },
       after: { active },
+    })
+    return { ok: true as const }
+  })
+}
+
+// ─── 命名词典：商品改名 / 合并（DB 审计第 4 批） ─────────────────────────────
+// 疑似重复（如「80 S」与「80s」）只由数据质量报告列候选，绝不自动合并；
+// 管理员确认后经下列入口改名/合并：同事务写别名（旧名→新名，客户维度）
+// 与 entity_audit，历史订单 productName 快照不动，AI 按别名仍能找到。
+
+type ProductAdminRow = {
+  id: string
+  customer_id: string
+  name: string
+  normalized_name: string
+  components: ProductTemplateComponent[]
+  usage_count: number
+  active: boolean
+}
+
+async function rememberProductNameAliasInTx(
+  client: PoolClient,
+  customerId: string,
+  alias: string,
+  target: string,
+  actorId: string,
+): Promise<void> {
+  if (normalizeProductName(alias) === normalizeProductName(target)) return
+  await client.query(
+    `INSERT INTO erp.aliases (kind, alias, target, customer_id, created_by)
+     VALUES ('product', $1, $2, $3, $4)
+     ON CONFLICT (customer_id, kind, alias) WHERE customer_id IS NOT NULL
+     DO UPDATE SET target = EXCLUDED.target, usage_count = erp.aliases.usage_count + 1`,
+    [alias.trim(), target.trim(), customerId, actorId],
+  )
+}
+
+/** 商品改名（仅管理员）：新名与同客户已有商品冲突时拒绝（请改走合并）。 */
+export async function renameCustomerProduct(
+  productId: string,
+  newName: string,
+): Promise<{ ok: true } | { ok: false; errors: string[] }> {
+  const admin = await requireAdmin()
+  const trimmed = newName.trim()
+  if (!trimmed) return { ok: false, errors: ['新商品名不能为空'] }
+  return withTransaction(async (client) => {
+    const cur = await client.query<ProductAdminRow>(
+      `SELECT id, customer_id, name, normalized_name, components, usage_count, active
+       FROM erp.products WHERE id = $1 FOR UPDATE`,
+      [productId],
+    )
+    const row = cur.rows[0]
+    if (!row) return { ok: false as const, errors: ['商品不存在'] }
+    const normalized = normalizeProductName(trimmed)
+    if (normalized !== row.normalized_name) {
+      const clash = await client.query<{ id: string; name: string }>(
+        `SELECT id, name FROM erp.products
+         WHERE customer_id = $1 AND normalized_name = $2 AND id <> $3`,
+        [row.customer_id, normalized, productId],
+      )
+      if (clash.rows[0]) {
+        return {
+          ok: false as const,
+          errors: [`同客户已有商品「${clash.rows[0].name}」，改名会撞身份；如是同一商品请用合并`],
+        }
+      }
+    }
+    await client.query(
+      `UPDATE erp.products
+       SET name = $2, normalized_name = $3, manually_maintained = true, updated_at = now()
+       WHERE id = $1`,
+      [productId, trimmed, normalized],
+    )
+    await rememberProductNameAliasInTx(client, row.customer_id, row.name, trimmed, admin.id)
+    await recordEntityAudit(client, {
+      entityType: 'product',
+      entityId: productId,
+      entityLabel: trimmed,
+      action: 'update',
+      actorId: admin.id,
+      customerId: row.customer_id,
+      before: { name: row.name, normalizedName: row.normalized_name },
+      after: { name: trimmed, normalizedName: normalized },
+    })
+    return { ok: true as const }
+  })
+}
+
+/**
+ * 商品合并（仅管理员）：source 并入 target（同客户）。
+ * target 保留自身部件集（为空才用 source 的）；usage 累加；
+ * source 停用并记 merged_into_id（0050），旧名记别名指向 target；
+ * 历史订单快照不动。不可跨客户合并。
+ */
+export async function mergeCustomerProducts(
+  sourceProductId: string,
+  targetProductId: string,
+): Promise<{ ok: true } | { ok: false; errors: string[] }> {
+  const admin = await requireAdmin()
+  if (sourceProductId === targetProductId) {
+    return { ok: false, errors: ['不能把商品合并到自己'] }
+  }
+  return withTransaction(async (client) => {
+    const rows = await client.query<ProductAdminRow>(
+      `SELECT id, customer_id, name, normalized_name, components, usage_count, active
+       FROM erp.products WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE`,
+      [[sourceProductId, targetProductId]],
+    )
+    const source = rows.rows.find((r) => r.id === sourceProductId)
+    const target = rows.rows.find((r) => r.id === targetProductId)
+    if (!source || !target) return { ok: false as const, errors: ['源商品或目标商品不存在'] }
+    if (source.customer_id !== target.customer_id) {
+      return { ok: false as const, errors: ['不能跨客户合并商品'] }
+    }
+    const targetComponents =
+      Array.isArray(target.components) && target.components.length > 0
+        ? target.components
+        : source.components
+    await client.query(
+      `UPDATE erp.products
+       SET components = $2::jsonb, usage_count = usage_count + $3,
+           manually_maintained = true, active = true, updated_at = now()
+       WHERE id = $1`,
+      [targetProductId, JSON.stringify(targetComponents ?? []), source.usage_count],
+    )
+    await client.query(
+      `UPDATE erp.products
+       SET active = false, merged_into_id = $2, updated_at = now()
+       WHERE id = $1`,
+      [sourceProductId, targetProductId],
+    )
+    await rememberProductNameAliasInTx(
+      client,
+      source.customer_id,
+      source.name,
+      target.name,
+      admin.id,
+    )
+    await recordEntityAudit(client, {
+      entityType: 'product',
+      entityId: sourceProductId,
+      entityLabel: source.name,
+      action: 'archive',
+      actorId: admin.id,
+      customerId: source.customer_id,
+      before: { name: source.name, active: source.active, usageCount: source.usage_count },
+      after: { name: source.name, active: false, mergedInto: target.name },
+    })
+    await recordEntityAudit(client, {
+      entityType: 'product',
+      entityId: targetProductId,
+      entityLabel: target.name,
+      action: 'update',
+      actorId: admin.id,
+      customerId: target.customer_id,
+      before: { usageCount: target.usage_count, componentCount: target.components?.length ?? 0 },
+      after: {
+        usageCount: target.usage_count + source.usage_count,
+        componentCount: targetComponents?.length ?? 0,
+        mergedFrom: source.name,
+      },
     })
     return { ok: true as const }
   })

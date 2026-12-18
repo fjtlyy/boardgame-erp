@@ -51,6 +51,7 @@ async function listAliases(): Promise<AliasEntry[]> {
 
 type OrderBomItem = {
   type?: string
+  kindCode?: string | null
   alias?: string | null
   values?: Record<string, unknown>
   productGroup?: string | null
@@ -85,6 +86,7 @@ async function fetchProductCandidates(
       totalAmount: null,
       components: prod.components.map((c) => ({
         type: c.accessoryCode,
+        kindCode: c.kindCode,
         alias:
           c.alias ?? (typeof c.values?.alias === 'string' ? c.values.alias : null),
         values: c.values ?? {},
@@ -136,6 +138,7 @@ async function fetchHistoryCandidates(customerId?: string | null): Promise<Histo
       const first = groupItems[0]
       const components: HistoryComponent[] = groupItems.map((it) => ({
         type: it.type ?? 'custom',
+        kindCode: it.kindCode ?? undefined,
         alias: it.alias ?? (typeof it.values?.alias === 'string' ? it.values.alias : null),
         values: it.values ?? {},
       }))
@@ -169,7 +172,7 @@ export async function searchHistoryProducts(input: {
     fetchHistoryCandidates(input.customerId),
     listAliases(),
     query<{ name: string; usage_count: number }>(
-      `SELECT name, MAX(usage_count) AS usage_count FROM erp.product_templates GROUP BY name`,
+      `SELECT name, MAX(usage_count) AS usage_count FROM erp.products WHERE active GROUP BY name`,
     ),
   ])
   const usageByProductName = new Map(usageRows.rows.map((r) => [r.name, r.usage_count]))
@@ -190,8 +193,8 @@ export async function searchHistoryProducts(input: {
 
 /**
  * 游戏名自动加载查询：只填名称即可，不要求先选客户。
- * 历史订单商品为第一来源（最近一次同名），product_templates 兜底
- * （如历史订单已被清理但模板还在）；选了客户则该客户优先。
+ * 商品库（选客户时）与历史订单商品为来源；product_templates 已退役
+ * （第 4 批），不再有通用模板兜底串客户。选了客户则该客户优先。
  */
 export async function lookupGameName(input: {
   name: string
@@ -210,53 +213,15 @@ export async function lookupGameName(input: {
         normalizeProductName(a.alias) === normalizeProductName(name),
     )
     .map((a) => a.target)
-  const [productCandidates, history, aliases, templateRows] = await Promise.all([
+  const [productCandidates, history, aliases] = await Promise.all([
     input.customerId
       ? fetchProductCandidates(input.customerId, [name, ...aliasTargetNames])
       : Promise.resolve([] as HistoryCandidate[]),
     fetchHistoryCandidates(input.customerId),
     Promise.resolve(aliasesForLookup),
-    query<{
-      id: string
-      name: string
-      customer_id: string | null
-      customer_name: string | null
-      sets: number | null
-      components: Array<{ accessoryCode: string; values: Record<string, unknown> }> | null
-      last_used_at: string
-    }>(
-      `SELECT t.id, t.name, t.customer_id, c.name AS customer_name, t.sets,
-              t.components, t.last_used_at
-       FROM erp.product_templates t
-       LEFT JOIN erp.customers c ON c.id = t.customer_id
-       WHERE t.name ILIKE $1 OR $2 ILIKE '%' || t.name || '%'
-       ORDER BY (t.customer_id = $3) DESC, t.last_used_at DESC
-       LIMIT 20`,
-      [`%${name.replace(/[%_\\]/g, '\\$&')}%`, name, input.customerId ?? null],
-    ),
   ])
 
-  const templateCandidates: HistoryCandidate[] = templateRows.rows.map((row) => ({
-    productName: row.name,
-    orderId: `template:${row.id}`,
-    orderCode: '商品模板',
-    orderTitle: row.name,
-    orderDate: new Date(row.last_used_at).toISOString().slice(0, 10),
-    customerId: row.customer_id ?? '',
-    customerName: row.customer_name ?? '通用模板',
-    sameCustomer: !!input.customerId && row.customer_id === input.customerId,
-    sets: row.sets,
-    currency: '',
-    totalAmount: null,
-    components: (Array.isArray(row.components) ? row.components : []).map((c) => ({
-      type: c.accessoryCode,
-      alias: typeof c.values?.alias === 'string' ? c.values.alias : null,
-      values: c.values ?? {},
-    })),
-    source: 'template',
-  }))
-
-  return resolveGameNameMatch([...productCandidates, ...history, ...templateCandidates], {
+  return resolveGameNameMatch([...productCandidates, ...history], {
     name,
     customerId: input.customerId,
     aliases,

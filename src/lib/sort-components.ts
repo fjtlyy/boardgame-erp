@@ -3,10 +3,13 @@
  * 同优先级保持原相对顺序（稳定排序）。
  */
 
+import { resolveComponentKind } from './component-kind'
+
 const TYPE_RANK: Record<string, number> = {
   box: 10,
   card: 20,
   manual: 30,
+  board: 40,
 }
 
 /** 自定义配件中识别为「说明类」的种类文案 */
@@ -29,16 +32,20 @@ function isManualLabel(label: string | null | undefined): boolean {
   return !!label && MANUAL_LABEL_RE.test(label)
 }
 
-export function accessorySortRank(type: string, label?: string | null): number {
-  const t = type.trim().toLowerCase()
-  if (t in TYPE_RANK) return TYPE_RANK[t]
-  if (t === 'custom' && isManualLabel(label)) return TYPE_RANK.manual
+export function accessorySortRank(
+  type: string,
+  label?: string | null,
+  kindCode?: string | null,
+): number {
+  const resolved = resolveComponentKind({ type, kindCode, kindLabel: label })
+  if (resolved.kindCode in TYPE_RANK) return TYPE_RANK[resolved.kindCode]
+  if (isManualLabel(label)) return TYPE_RANK.manual
   return OTHER_RANK
 }
 
 export function sortComponentsByAccessoryOrder<T>(
   items: readonly T[],
-  getMeta: (item: T) => { type: string; label?: string | null },
+  getMeta: (item: T) => { type: string; label?: string | null; kindCode?: string | null },
 ): T[] {
   return items
     .map((item, index) => {
@@ -46,7 +53,7 @@ export function sortComponentsByAccessoryOrder<T>(
       return {
         item,
         index,
-        rank: accessorySortRank(meta.type, meta.label),
+        rank: accessorySortRank(meta.type, meta.label, meta.kindCode),
       }
     })
     .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.index - b.index))
@@ -57,6 +64,7 @@ export function sortComponentsByAccessoryOrder<T>(
 export function sortBomItemsWithinProducts<
   T extends {
     type: string
+    kindCode?: string | null
     alias?: string | null
     values?: Record<string, unknown>
     productGroup?: string | null
@@ -78,6 +86,7 @@ export function sortBomItemsWithinProducts<
   return order.flatMap((key) =>
     sortComponentsByAccessoryOrder(map.get(key)!, (c) => ({
       type: c.type,
+      kindCode: c.kindCode ?? null,
       label: componentLabelFromValues(c.alias, c.values),
     })),
   )

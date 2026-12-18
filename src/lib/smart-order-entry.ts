@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+import { resolveComponentKind } from './component-kind'
 import { normalizeProductName } from './product-identity'
 
 export { normalizeProductName } from './product-identity'
@@ -16,6 +17,8 @@ export type HistoryComponent = {
   type: string
   alias: string | null
   values: Record<string, unknown>
+  /** 受控种类码（kind_code）；历史旧数据可空，判断时 resolveComponentKind 映射 */
+  kindCode?: string
 }
 
 export type HistoryProductCard = {
@@ -360,11 +363,13 @@ export function resolveGameNameMatch(
 /** 深拷贝配件全部字段（卡牌/盒子/说明书等自定义配件），仅去掉实例 SKU */
 export function cloneHistoryComponents(
   components: HistoryComponent[],
-): Array<{ type: string; alias: string | null; values: Record<string, unknown> }> {
+): Array<{ type: string; alias: string | null; values: Record<string, unknown>; kindCode: string }> {
   return components.map((c) => {
     const values = JSON.parse(JSON.stringify(c.values ?? {})) as Record<string, unknown>
     delete values.sku
-    return { type: c.type, alias: c.alias, values }
+    // 历史部件按 kind_code 归类（旧数据无码时按 kindLabel 映射，未知保留 custom）
+    const kindCode = resolveComponentKind(c).kindCode
+    return { type: c.type, alias: c.alias, values, kindCode }
   })
 }
 
@@ -372,7 +377,7 @@ export function cloneHistoryComponents(
 export function draftFromHistoryCard(card: HistoryProductCard): {
   name: string | null
   sets: number
-  components: Array<{ type: string; alias: string | null; values: Record<string, unknown> }>
+  components: Array<{ type: string; alias: string | null; values: Record<string, unknown>; kindCode: string }>
 } {
   return {
     name: card.productName,
@@ -412,6 +417,7 @@ export type SmartComponentDraft = {
   type: string
   alias: string | null
   values: Record<string, unknown>
+  kindCode?: string
 }
 
 export type SmartCardFields = {
@@ -1886,6 +1892,7 @@ function manualComponent(
   add('remark', '备注', manual.remark)
   return {
     type: 'custom',
+    kindCode: 'manual',
     alias: '说明书',
     values: {
       kindLabel: '说明书',
@@ -1919,7 +1926,7 @@ function componentsFromExplicit(
       independentPack: false,
     }
     if (product.card.finish) values.finish = product.card.finish
-    components.push({ type: 'card', alias: '卡牌', values })
+    components.push({ type: 'card', kindCode: 'card', alias: '卡牌', values })
     const defaulted: string[] = []
     if (product.card.quantity == null) defaulted.push('每套张数54')
     if (!product.card.sizeMm) defaulted.push('尺寸63x88')
@@ -1961,7 +1968,7 @@ function componentsFromExplicit(
     if (product.box.boxType) values.boxType = product.box.boxType
     if (product.box.finish) values.finish = product.box.finish
     if (product.box.remark) values.remark = product.box.remark
-    components.push({ type: 'box', alias: '外盒', values })
+    components.push({ type: 'box', kindCode: 'box', alias: '外盒', values })
     if (!product.box.outerSizeMm) {
       outSources[`${prefix}.box.defaults`] = '盒子外尺寸未识别，请补填；外纸/芯纸为默认值'
     } else if (product.box.outerPaper || isWhiteCard) {
@@ -1974,11 +1981,14 @@ function componentsFromExplicit(
   return components
 }
 
-function isManualComponent(c: { type: string; alias: string | null; values: Record<string, unknown> }): boolean {
-  return (
-    c.type === 'custom' &&
-    (c.alias === '说明书' || c.values.kindLabel === '说明书' || c.values.alias === '说明书')
-  )
+function isManualComponent(c: {
+  type: string
+  alias: string | null
+  values: Record<string, unknown>
+  kindCode?: string
+}): boolean {
+  // 按 kind_code 判断（规则书/manual 等历史写法映射后同为 manual），不再只认「说明书」字面
+  return resolveComponentKind(c).kindCode === 'manual'
 }
 
 function componentSignature(components: HistoryComponent[]): string {
@@ -2006,6 +2016,7 @@ function mergeHistoryComponents(
   const explicit = componentsFromExplicit(product, outSources, index)
   const merged: SmartComponentDraft[] = cloneHistoryComponents(history.components).map((c) => ({
     type: c.type,
+    kindCode: c.kindCode,
     alias: c.alias,
     values: c.values,
   }))

@@ -1,3 +1,4 @@
+import { componentKindLabel, resolveComponentKind } from './component-kind'
 import type { OrderFileCategory } from './order-files'
 import { componentLabelFromValues, sortComponentsByAccessoryOrder } from './sort-components'
 
@@ -7,12 +8,15 @@ export type OrderFileScopeOption = {
   productName: string | null
   componentId: string
   componentType: string
+  /** 受控种类码（kind_code）：文件归属判断走种类码，不靠标签字符串 */
+  kindCode: string
   label: string
 }
 
 export type BomComponentLike = {
   id: string
   type: string
+  kindCode?: string | null
   alias?: string | null
   values?: Record<string, unknown> | null
   productGroup?: string | null
@@ -26,8 +30,13 @@ const TYPE_LABELS: Record<string, string> = {
   custom: '其他配件',
 }
 
-export function componentTypeLabel(type: string, label?: string | null): string {
-  if (type === 'custom' && label && /说明书|规则书|manual|rule/i.test(label)) return '说明书'
+export function componentTypeLabel(
+  type: string,
+  label?: string | null,
+  kindCode?: string | null,
+): string {
+  const resolved = resolveComponentKind({ type, kindCode, kindLabel: label })
+  if (resolved.known) return componentKindLabel(resolved.kindCode) ?? label ?? type
   return TYPE_LABELS[type] ?? label ?? type
 }
 
@@ -37,12 +46,19 @@ export function scopeOptionsFromBom(items: readonly BomComponentLike[]): OrderFi
     label: componentLabelFromValues(c.alias, c.values),
   })).map((it) => {
     const alias = componentLabelFromValues(it.alias, it.values)
-    const typeLabel = componentTypeLabel(it.type, alias)
+    const kindCode = resolveComponentKind({
+      type: it.type,
+      kindCode: it.kindCode ?? null,
+      alias: it.alias ?? null,
+      values: it.values ?? {},
+    }).kindCode
+    const typeLabel = componentTypeLabel(it.type, alias, kindCode)
     return {
       productGroup: it.productGroup?.trim() || null,
       productName: it.productName?.trim() || null,
       componentId: it.id,
       componentType: it.type,
+      kindCode,
       label: alias && alias !== typeLabel ? `${typeLabel}（${alias}）` : typeLabel,
     }
   })
@@ -150,10 +166,13 @@ export function orderFilePath(file: {
   return `${file.productName ?? '未命名游戏'} / ${file.componentLabel ?? '部件'}`
 }
 
-const COMPONENT_KEYWORDS: Array<{ re: RegExp; types: string[]; labelRe?: RegExp }> = [
-  { re: /盒子|盒|box/i, types: ['box'] },
-  { re: /卡牌|卡片|牌|cards?/i, types: ['card'] },
-  { re: /说明书|规则书|手册|manual|rule\s*book/i, types: ['manual', 'custom'], labelRe: /说明书|规则|manual/i },
+const COMPONENT_KEYWORDS: Array<{ re: RegExp; kindCodes: string[] }> = [
+  { re: /盒子|盒|box/i, kindCodes: ['box'] },
+  { re: /卡牌|卡片|牌|cards?/i, kindCodes: ['card'] },
+  { re: /说明书|规则书|手册|manual|rule\s*book/i, kindCodes: ['manual'] },
+  { re: /棋盘|版图|board/i, kindCodes: ['board'] },
+  { re: /骰子|dice/i, kindCodes: ['dice'] },
+  { re: /棋子|meeple|pawn/i, kindCodes: ['pawn'] },
 ]
 
 /**
@@ -181,11 +200,7 @@ export function resolveScopeFromText(
   )
   const kw = COMPONENT_KEYWORDS.filter((k) => k.re.test(t))
   if (kw.length !== 1) return labelHits.length === 1 ? labelHits[0] : null
-  const hits = pool.filter(
-    (o) =>
-      kw[0].types.includes(o.componentType) &&
-      (!kw[0].labelRe || o.componentType !== 'custom' || kw[0].labelRe.test(o.label)),
-  )
+  const hits = pool.filter((o) => kw[0].kindCodes.includes(o.kindCode))
   return hits.length === 1 ? hits[0] : null
 }
 

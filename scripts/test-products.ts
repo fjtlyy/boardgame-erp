@@ -1,7 +1,7 @@
 /**
  * 商品（Product）层测试：
  *   - createOrder 写入带 productGroup/productName 的 components
- *   - product_templates 自动 upsert（首次插入、再次提交时更新 + usage_count++）
+ *   - 商品库 erp.products 自动 upsert（首次插入、再次提交时更新 + usage_count++；模板已退役停写）
  *   - bom_total_quantity 按商品组取套数（不再是配件 quantity 之和）
  *   - dictionary 自动收集 product_name
  *   - 整套发货：一个 group 的输入套数应被 fan-out 到该 group 所有 component
@@ -128,11 +128,11 @@ async function main() {
     it.productName === productName))
 
   // 模板 upsert
-  const tpl1 = await getProductTemplate(productName)
-  check('product_template 已写入', tpl1 !== null && tpl1.name === productName)
-  check('模板 components.length = 2', tpl1?.components.length === 2)
-  check('模板 usage_count = 1', tpl1?.usageCount === 1)
-  check('模板 box 配件 values 含 outerSizeMm', tpl1?.components.find((c) => c.accessoryCode === 'box')
+  const tpl1 = await getProductTemplate(productName, cust.id)
+  check('商品库已写入（模板退役兼容入口）', tpl1 !== null && tpl1.name === productName)
+  check('商品库 components.length = 2', tpl1?.components.length === 2)
+  check('商品库 usage_count = 1', tpl1?.usageCount === 1)
+  check('商品库 box 配件 values 含 outerSizeMm', tpl1?.components.find((c) => c.accessoryCode === 'box')
     ?.values?.outerSizeMm === '300x300x80')
 
   // dictionary 收集 product_name
@@ -140,7 +140,7 @@ async function main() {
   check('dictionary product_name 含本次商品名', dictPN.some((d) => d.value === productName))
 
   // ── 2) 第二次建单（同商品名，但盒规格变了，套数变成 500） ──────────────
-  console.log('\n▶ 第二次建单：相同商品名，盒规格修改 → 模板应更新且 usage_count++')
+  console.log('\n▶ 第二次建单：相同商品名，盒规格修改 → 商品库应更新且 usage_count++')
   const groupB = 'p-B-' + Math.random().toString(36).slice(2, 8)
   const r2 = await createOrder({
     customerId: cust.id,
@@ -187,7 +187,7 @@ async function main() {
   check('第二次订单创建成功', r2.ok === true, r2)
   if (!r2.ok) throw new Error('cannot continue')
 
-  const tpl2 = await getProductTemplate(productName)
+  const tpl2 = await getProductTemplate(productName, cust.id)
   check('模板 usage_count 升到 2', tpl2?.usageCount === 2, `actual: ${tpl2?.usageCount}`)
   check('模板 boxType 已被替换为 magnetic',
     tpl2?.components.find((c) => c.accessoryCode === 'box')?.values?.boxType === 'magnetic')

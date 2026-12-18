@@ -14,6 +14,7 @@ import {
 import type { DatalistField } from '@/config/accessory-types'
 import { generateAccessorySku } from '@/lib/accessory-sku'
 import { accessoryLastValuesKey } from '@/lib/accessory-last-values-key'
+import { resolveComponentKind } from '@/lib/component-kind'
 import { optionalDateString } from '@/lib/date-input'
 import {
   ORDER_AWAITING_SHIPMENT_STATUSES,
@@ -41,7 +42,6 @@ import {
 
 import {
   touchProductIdentityInTx,
-  touchProductTemplateInTx,
   type ProductTemplateComponent,
 } from './products'
 import { touchAccessoryLastValuesInTx } from './accessory-last-values'
@@ -135,6 +135,8 @@ const NewComponentItemSchema = z.object({
   /** 更新订单 BOM 时传入已有配件 id，便于保留拆单引用 */
   id: z.string().uuid().optional(),
   type: z.string().min(1),
+  /** 受控种类码（kind_code）；服务端按清单校验重算，不信任客户端原值 */
+  kindCode: z.string().trim().max(32).optional().nullable(),
   alias: z.string().optional().nullable(),
   values: z.record(z.string(), z.unknown()),
   /** 商品 group id：同一商品下多个配件共享 */
@@ -246,9 +248,18 @@ function prepareOrderItemsFromInput(
     const productSets = typeof raw.productSets === 'number' ? raw.productSets : undefined
     const id = raw.id ?? randomUUID()
 
+    // kind_code 服务端重算盖章：客户端传的码只作参考，受控清单外按 kindLabel 映射，
+    // 未知保留 custom（不猜），kindLabel 原写法保留作显示名。
+    const kindCode = resolveComponentKind({
+      type: raw.type,
+      kindCode: raw.kindCode ?? null,
+      alias,
+      values,
+    }).kindCode
     itemsWithIds.push({
       id,
       type: raw.type,
+      kindCode,
       alias: alias ?? undefined,
       values,
       quantity,
@@ -282,7 +293,7 @@ function prepareOrderItemsFromInput(
           sets: productSets ?? null,
           components: [],
         }
-        bucket.components.push({ accessoryCode: raw.type, alias, values })
+        bucket.components.push({ accessoryCode: raw.type, kindCode, alias, values })
         groupBuckets.set(productGroup, bucket)
       }
     }
@@ -451,14 +462,10 @@ export async function createOrder(input: NewOrderInput): Promise<CreateOrderResu
         ])
       }
 
-      // 商品模板 + 商品身份 upsert（同事务，按客户维度存，避免串客户；
-      // 身份层 erp.products 供 AI 建单优先整套引用，模板保留并存）
+      // 商品身份 upsert（同事务，按客户维度存，避免串客户）。
+      // DB 审计第 4 批起 product_templates 退役停写：erp.products 是唯一
+      // 商品身份与部件集来源，消除三写漂移与通用模板串客户。
       for (const bucket of groupBuckets.values()) {
-        await touchProductTemplateInTx(client, bucket.name, bucket.components, {
-          customerId: data.customerId,
-          sets: bucket.sets,
-          sourceOrderId: ins.rows[0].id,
-        })
         await touchProductIdentityInTx(
           client,
           data.customerId,
@@ -470,11 +477,11 @@ export async function createOrder(input: NewOrderInput): Promise<CreateOrderResu
       }
 
       // 记录每个配件的最近一次填写值（用于下次选类型/种类自动带出，按客户维度）
-      // 标准类型用 code；custom 用 custom:<kindLabel>
+      // 最近值键按 kind_code：card/box 原键，custom 已知种类 kind:<code>，未知 custom:<kindLabel>
       for (const it of itemsWithIds) {
         await touchAccessoryLastValuesInTx(
           client,
-          accessoryLastValuesKey(it.type, it.values),
+          accessoryLastValuesKey(it.type, it.values, it.kindCode),
           it.values,
           data.customerId,
         )
@@ -641,11 +648,6 @@ export async function updateOrder(input: UpdateOrderInput): Promise<UpdateOrderR
       }
 
       for (const bucket of groupBuckets.values()) {
-        await touchProductTemplateInTx(client, bucket.name, bucket.components, {
-          customerId: data.customerId,
-          sets: bucket.sets,
-          sourceOrderId: data.orderId,
-        })
         await touchProductIdentityInTx(
           client,
           data.customerId,
@@ -659,7 +661,7 @@ export async function updateOrder(input: UpdateOrderInput): Promise<UpdateOrderR
       for (const it of itemsWithIds) {
         await touchAccessoryLastValuesInTx(
           client,
-          accessoryLastValuesKey(it.type, it.values),
+          accessoryLastValuesKey(it.type, it.values, it.kindCode),
           it.values,
           data.customerId,
         )

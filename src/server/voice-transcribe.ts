@@ -56,7 +56,7 @@ export async function loadVoiceHotwords(): Promise<string[]> {
         `SELECT alias FROM erp.aliases ORDER BY usage_count DESC LIMIT 20`,
       ),
       query<{ name: string }>(
-        `SELECT name FROM erp.product_templates ORDER BY last_used_at DESC LIMIT 20`,
+        `SELECT name FROM erp.products WHERE active ORDER BY last_used_at DESC LIMIT 20`,
       ),
     ])
     const words = [

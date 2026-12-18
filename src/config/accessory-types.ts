@@ -162,6 +162,8 @@ export type ComponentItem<C extends string = string> = {
   id: string
   /** 引用 AccessoryDef.code */
   type: C
+  /** 受控部件种类码（kind_code，见 lib/component-kind）；旧数据可空，读取时按 kindLabel 映射 */
+  kindCode?: string
   /** 显示用的别名（一个订单里可能多张卡牌：主牌 / 角色牌）*/
   alias?: string
   /** 经 Zod 校验的字段值 */
