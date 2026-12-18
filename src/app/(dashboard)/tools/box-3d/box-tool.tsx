@@ -158,6 +158,7 @@ import {
 } from '@/lib/dieline/types'
 
 import { BoxView } from './box-view'
+import { Dieline2dViewer } from './dieline-2d-viewer'
 
 function downloadBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob)
@@ -1247,11 +1248,6 @@ export function BoxTool() {
     [v2Doc, pdfMode, layers],
   )
 
-  const svgUrl = useMemo(
-    () => (svg ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` : ''),
-    [svg],
-  )
-
   const fileBase = v2Doc?.fileBase ?? 'dieline'
   const warnings = v2Doc?.warnings ?? []
   const hasPreview = Boolean(v2Doc)
@@ -1263,6 +1259,16 @@ export function BoxTool() {
     },
     [artworkUrl],
   )
+
+  function handleArtworkFile(file: File) {
+    if (artworkUrl) URL.revokeObjectURL(artworkUrl)
+    setArtworkUrl(URL.createObjectURL(file))
+  }
+
+  function clearArtwork() {
+    if (artworkUrl) URL.revokeObjectURL(artworkUrl)
+    setArtworkUrl(null)
+  }
 
   function switchTemplate(id: V2TemplateId) {
     setTemplate(id)
@@ -2604,9 +2610,7 @@ export function BoxTool() {
                     className="hidden"
                     onChange={(e) => {
                       const f = e.target.files?.[0]
-                      if (!f) return
-                      if (artworkUrl) URL.revokeObjectURL(artworkUrl)
-                      setArtworkUrl(URL.createObjectURL(f))
+                      if (f) handleArtworkFile(f)
                       e.target.value = ''
                     }}
                   />
@@ -2717,14 +2721,20 @@ export function BoxTool() {
                   </label>
                 ))}
             </div>
-            <div className="overflow-auto rounded-lg border bg-white p-3">
-              {svgUrl ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={svgUrl} alt="2D 刀线预览" className="mx-auto max-h-[420px] w-auto" />
-              ) : (
-                <p className="py-12 text-center text-sm text-muted-foreground">请修正左侧参数以生成刀线</p>
-              )}
-            </div>
+            {v2Doc && svg ? (
+              <Dieline2dViewer
+                key={`${template}:${activeSheetIdx}`}
+                svg={svg}
+                sheetWidthMm={v2Doc.sheets[activeSheetIdx].widthMm}
+                sheetHeightMm={v2Doc.sheets[activeSheetIdx].heightMm}
+                sheetKey={`${template}:${activeSheetIdx}:${v2Doc.sheets[activeSheetIdx].partCode}`}
+                artworkUrl={artworkUrl}
+                onArtworkFile={handleArtworkFile}
+                onClearArtwork={clearArtwork}
+              />
+            ) : (
+              <p className="py-12 text-center text-sm text-muted-foreground">请修正左侧参数以生成刀线</p>
+            )}
           </CardContent>
         </Card>
       </div>
