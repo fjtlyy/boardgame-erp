@@ -68,8 +68,20 @@ export function GlobalAssistant({ isAdmin }: { isAdmin: boolean }) {
       }
       if (e.key === 'Escape') setOpen(false)
     }
+    function onOpenAssistant(e: Event) {
+      const custom = e as CustomEvent<{ prompt?: string }>
+      setOpen(true)
+      if (custom.detail?.prompt) {
+        setText(custom.detail.prompt)
+      }
+      requestAnimationFrame(() => inputRef.current?.focus())
+    }
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    window.addEventListener('erp:open-assistant', onOpenAssistant)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('erp:open-assistant', onOpenAssistant)
+    }
   }, [])
 
   useEffect(() => {

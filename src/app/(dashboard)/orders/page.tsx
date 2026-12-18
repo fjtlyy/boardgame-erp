@@ -34,6 +34,7 @@ export default async function OrdersListPage(props: {
     .filter(Boolean) as OrderStatus[]
 
   const keyword = (get('q') ?? '').trim()
+  const initialView = get('view') === 'mindmap' ? 'mindmap' : 'table'
   const filter: OrderListFilter = {
     keyword: keyword || undefined,
     statuses: statuses.length ? statuses : undefined,
@@ -129,6 +130,7 @@ export default async function OrdersListPage(props: {
       </div>
 
       <form method="get" action="/orders" className="flex items-center gap-2 max-w-md">
+        {initialView === 'mindmap' && <input type="hidden" name="view" value="mindmap" />}
         <div className="relative flex-1">
           <Search className="size-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
           <Input
@@ -149,6 +151,7 @@ export default async function OrdersListPage(props: {
       </form>
 
       <OrdersView
+        initialView={initialView}
         orders={orders.map(
           (o): MindmapOrder => ({
             id: o.id,

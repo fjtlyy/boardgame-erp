@@ -1,6 +1,7 @@
 import 'server-only'
 
 import { accessorySpecPlainText } from '@/lib/accessory-spec-summary'
+import { resolveComponentKind } from '@/lib/component-kind'
 import { query } from '@/lib/db'
 import { SUBCONTRACT_STATUS_LABELS, type SubcontractStatus } from '@/lib/delivery-board'
 import { describeDieMatch, parseCardSizeInput } from '@/lib/die-match'
@@ -128,14 +129,16 @@ export async function getOrderMindmapDetail(orderId: string): Promise<MindmapDet
 
   let filesMigrated = true
   let currentFiles: OrderFileRow[] = []
-  try {
-    currentFiles = await listOrderFiles(orderId, { currentOnly: true })
-  } catch {
-    filesMigrated = false
-  }
-  const missingLabels = filesMigrated
-    ? await missingComponentLabelsForOrder(orderId, order.status)
-    : []
+  const [filesRes, missingRes, dielineComponents] = await Promise.all([
+    listOrderFiles(orderId, { currentOnly: true }).catch(() => {
+      filesMigrated = false
+      return [] as OrderFileRow[]
+    }),
+    missingComponentLabelsForOrder(orderId, order.status).catch(() => [] as string[]),
+    listLinkedDielineComponents(orderId),
+  ])
+  currentFiles = filesRes
+  const missingLabels = filesMigrated ? missingRes : []
   const countsByCategory = ORDER_FILE_CATEGORIES.map((category) => ({
     category,
     label: ORDER_FILE_CATEGORY_LABELS[category],
@@ -144,7 +147,6 @@ export async function getOrderMindmapDetail(orderId: string): Promise<MindmapDet
 
   // 刀模：刀线项目部件 + 刀模类别文件 + 卡牌部件尺寸的现有刀模匹配
   const dieLeaves: MindmapLeaf[] = []
-  const dielineComponents = await listLinkedDielineComponents(orderId)
   for (const [i, c] of dielineComponents.slice(0, 6).entries()) {
     const dieModel =
       typeof c.params?.dieModel === 'string' && c.params.dieModel
@@ -189,7 +191,13 @@ export async function getOrderMindmapDetail(orderId: string): Promise<MindmapDet
   }
   const cardSizes = new Map<string, { widthMm: number; heightMm: number; label: string }>()
   for (const it of order.components.items) {
-    if (it.type !== 'card') continue
+    const resolvedKind = resolveComponentKind({
+      type: it.type,
+      kindCode: (it as { kindCode?: string | null }).kindCode ?? null,
+      alias: it.alias ?? null,
+      values: it.values ?? {},
+    })
+    if (resolvedKind.kindCode !== 'card') continue
     const sizeText = typeof it.values?.sizeMm === 'string' ? it.values.sizeMm : ''
     const size = parseCardSizeInput(sizeText)
     if (!size) continue
@@ -198,19 +206,25 @@ export async function getOrderMindmapDetail(orderId: string): Promise<MindmapDet
       cardSizes.set(key, { ...size, label: labelByComponentId.get(it.id) ?? '卡牌' })
     }
   }
-  for (const size of [...cardSizes.values()].slice(0, 3)) {
-    try {
-      const { result } = await matchCardDies(size)
-      dieLeaves.push({
-        id: `die:card:${size.widthMm}x${size.heightMm}`,
-        title: `${size.label}刀模 ${size.widthMm}×${size.heightMm}`,
-        sub: truncate(describeDieMatch(result).join(' '), 110),
-        warn: result.kind !== 'exact',
-        href: '/card-dies',
-      })
-    } catch {
-      // 刀模库未迁移等情况下跳过匹配叶，不拖垮导图
-    }
+  const cardMatchLeaves = await Promise.all(
+    [...cardSizes.values()].slice(0, 3).map(async (size): Promise<MindmapLeaf | null> => {
+      try {
+        const { result } = await matchCardDies(size)
+        return {
+          id: `die:card:${size.widthMm}x${size.heightMm}`,
+          title: `${size.label}刀模 ${size.widthMm}×${size.heightMm}`,
+          sub: truncate(describeDieMatch(result).join(' '), 110),
+          warn: result.kind !== 'exact',
+          href: '/card-dies',
+        }
+      } catch {
+        // 刀模库未迁移等情况下跳过匹配叶，不拖垮导图
+        return null
+      }
+    }),
+  )
+  for (const leaf of cardMatchLeaves) {
+    if (leaf) dieLeaves.push(leaf)
   }
 
   const dieSummaryParts: string[] = []

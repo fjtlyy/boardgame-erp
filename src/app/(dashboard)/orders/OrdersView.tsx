@@ -16,15 +16,27 @@ export function OrdersView({
   orders,
   centerTitle,
   centerSub,
+  initialView = 'table',
   children,
 }: {
   orders: MindmapOrder[]
   centerTitle: string
   centerSub: string
+  initialView?: 'table' | 'mindmap'
   children: ReactNode
 }) {
-  const [view, setView] = useState<'table' | 'mindmap'>('table')
+  const [view, setView] = useState<'table' | 'mindmap'>(initialView)
   const stableOrders = useMemo(() => orders, [orders])
+
+  function switchView(next: 'table' | 'mindmap') {
+    setView(next)
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href)
+      if (next === 'mindmap') url.searchParams.set('view', 'mindmap')
+      else url.searchParams.delete('view')
+      window.history.replaceState(null, '', url.toString())
+    }
+  }
 
   return (
     <div className="space-y-3">
@@ -34,7 +46,7 @@ export function OrdersView({
           size="sm"
           variant={view === 'table' ? 'default' : 'outline'}
           className={cn('rounded-full', view !== 'table' && 'text-muted-foreground')}
-          onClick={() => setView('table')}
+          onClick={() => switchView('table')}
         >
           <LayoutGrid className="size-3.5" /> 表格
         </Button>
@@ -43,7 +55,7 @@ export function OrdersView({
           size="sm"
           variant={view === 'mindmap' ? 'default' : 'outline'}
           className={cn('rounded-full', view !== 'mindmap' && 'text-muted-foreground')}
-          onClick={() => setView('mindmap')}
+          onClick={() => switchView('mindmap')}
         >
           <Network className="size-3.5" /> 思维导图
         </Button>
@@ -56,6 +68,13 @@ export function OrdersView({
           showAmount
           height={600}
           emptyText="暂无订单。点击「新建订单」创建第一个订单，或清除筛选再看。"
+          onAskOrder={(order) => {
+            window.dispatchEvent(
+              new CustomEvent('erp:open-assistant', {
+                detail: { prompt: `查看订单 ${order.code}（${order.title}）的当前进度与风险` },
+              }),
+            )
+          }}
         />
       ) : (
         children

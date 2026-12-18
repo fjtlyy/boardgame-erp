@@ -502,3 +502,319 @@ export function computeMindmapLayout(input: {
   const totalH = placements.length ? y - g.groupGap + 10 : 120
   return { groups: placements, totalH, centerY: totalH / 2, selected }
 }
+
+// ─── 风险汇总、筛选、默认折叠与视口变换 ────────────────────────────────────────
+
+export function summarizeMindmapGroup(
+  group: MindmapGroup,
+  today: string,
+): { overdueCount: number; shippedSets: number; shipProgressPct: number } {
+  let overdueCount = 0
+  let shippedSets = 0
+  for (const o of group.orders) {
+    if (isMindmapOrderOverdue(o, today)) overdueCount += 1
+    shippedSets += Math.max(0, o.shippedSets)
+  }
+  const shipProgressPct =
+    group.totalSets > 0 ? Math.min(100, Math.round((shippedSets / group.totalSets) * 100)) : 0
+  return { overdueCount, shippedSets, shipProgressPct }
+}
+
+export function countCategoryWarnings(category: MindmapCategory): number {
+  let count = 0
+  for (const leaf of category.leaves) {
+    if (leaf.warn) count += 1
+  }
+  return count
+}
+
+export function filterMindmapOrders(
+  orders: readonly MindmapOrder[],
+  options: { keyword?: string; overdueOnly?: boolean; today: string },
+): MindmapOrder[] {
+  const kw = options.keyword?.trim().toLowerCase() ?? ''
+  return orders.filter((o) => {
+    if (options.overdueOnly && !isMindmapOrderOverdue(o, options.today)) return false
+    if (!kw) return true
+    return (
+      o.code.toLowerCase().includes(kw) ||
+      o.title.toLowerCase().includes(kw) ||
+      o.customerName.toLowerCase().includes(kw) ||
+      o.statusLabel.toLowerCase().includes(kw)
+    )
+  })
+}
+
+/**
+ * 订单较多时默认仅展开含逾期订单的分组（若全无逾期则保留首个分组展开），
+ * 减少首屏视觉噪音；阈值以内全部展开。
+ */
+export function defaultCollapsedGroupKeys(
+  groups: readonly MindmapGroup[],
+  today: string,
+  threshold = 18,
+): ReadonlySet<string> {
+  const totalOrders = groups.reduce((sum, g) => sum + g.orders.length, 0)
+  if (totalOrders <= threshold || groups.length <= 1) return new Set()
+  const hasAnyOverdue = groups.some((g) => g.orders.some((o) => isMindmapOrderOverdue(o, today)))
+  const collapsed = new Set<string>()
+  for (const [idx, g] of groups.entries()) {
+    if (hasAnyOverdue) {
+      const hasOverdue = g.orders.some((o) => isMindmapOrderOverdue(o, today))
+      if (!hasOverdue) collapsed.add(g.key)
+    } else if (idx > 0) {
+      collapsed.add(g.key)
+    }
+  }
+  return collapsed
+}
+
+export type MindmapTransform = { scale: number; tx: number; ty: number }
+
+function clampScale(scale: number, minScale: number, maxScale: number): number {
+  return Math.max(minScale, Math.min(maxScale, scale))
+}
+
+/** 以视口内锚点 (anchorX, anchorY) 为中心缩放，锚点下方画布坐标保持不变 */
+export function zoomTransformAtPoint(
+  prev: MindmapTransform,
+  factor: number,
+  anchorX: number,
+  anchorY: number,
+  minScale = 0.2,
+  maxScale = 2.0,
+): MindmapTransform {
+  const scale = clampScale(prev.scale * factor, minScale, maxScale)
+  const ratio = scale / prev.scale
+  return {
+    scale,
+    tx: anchorX - (anchorX - prev.tx) * ratio,
+    ty: anchorY - (anchorY - prev.ty) * ratio,
+  }
+}
+
+/** 双指捏合：绕双指中点缩放并跟随中点平移 */
+export function pinchTransform(
+  start: {
+    scale: number
+    tx: number
+    ty: number
+    distance: number
+    midX: number
+    midY: number
+  },
+  current: { distance: number; midX: number; midY: number },
+  minScale = 0.2,
+  maxScale = 2.0,
+): MindmapTransform {
+  if (start.distance <= 0 || current.distance <= 0) {
+    return { scale: start.scale, tx: start.tx, ty: start.ty }
+  }
+  const scale = clampScale(start.scale * (current.distance / start.distance), minScale, maxScale)
+  const ratio = scale / start.scale
+  return {
+    scale,
+    tx: current.midX - (start.midX - start.tx) * ratio,
+    ty: current.midY - (start.midY - start.ty) * ratio,
+  }
+}
+
+/** 适配视口：兼顾画布宽高，内容较矮时自动垂直居中 */
+export function computeFitTransform(input: {
+  viewW: number
+  viewH: number
+  contentW: number
+  contentH: number
+  mode?: 'fit-all' | 'fit-width'
+}): MindmapTransform {
+  const viewW = Math.max(120, input.viewW)
+  const viewH = Math.max(120, input.viewH)
+  const contentW = Math.max(1, input.contentW)
+  const contentH = Math.max(1, input.contentH)
+  const scaleX = (viewW - 20) / contentW
+  const scaleY = (viewH - 20) / contentH
+  const rawScale = input.mode === 'fit-width' ? scaleX : Math.min(scaleX, scaleY)
+  const scale = clampScale(rawScale, 0.2, 1.05)
+  const scaledW = contentW * scale
+  const scaledH = contentH * scale
+  const tx = scaledW < viewW - 16 ? Math.round((viewW - scaledW) / 2) : 10
+  const ty = scaledH < viewH - 16 ? Math.round((viewH - scaledH) / 2) : 10
+  return { scale, tx, ty }
+}
+
+/** 聚焦选中订单：桌面端展示订单→分类→叶节点，窄屏聚焦订单→分类（叶节点在底部抽屉可读） */
+export function computeFocusTransform(input: {
+  viewW: number
+  viewH: number
+  selected: MindmapOrderPlacement
+  isCompact: boolean
+}): MindmapTransform {
+  const g = MINDMAP_GEOMETRY
+  const viewW = Math.max(160, input.viewW)
+  const viewH = Math.max(160, input.viewH)
+  const focusW = input.isCompact ? 485 : 790
+  const scaleByW = (viewW - 18) / focusW
+  const scaleByH = (viewH - 20) / Math.max(g.selectedOrderH, input.selected.blockH)
+  const scale = clampScale(Math.min(scaleByW, scaleByH), 0.25, 1.08)
+  return {
+    scale,
+    tx: 10 - (g.orderX - 6) * scale,
+    ty: viewH / 2 - input.selected.centerY * scale,
+  }
+}
+
+// ─── 矢量 SVG 导出 ───────────────────────────────────────────────────────────
+
+const EXPORT_GROUP_COLORS = ['#0d9488', '#d97706', '#7c3aed', '#e11d48', '#2563eb', '#65a30d']
+const EXPORT_CATEGORY_COLORS: Record<MindmapCategoryKey, string> = {
+  components: '#0d9488',
+  subcontracts: '#d97706',
+  shipments: '#2563eb',
+  files: '#7c3aed',
+  dies: '#e11d48',
+}
+
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;')
+}
+
+function svgBezier(x1: number, y1: number, x2: number, y2: number): string {
+  const mx = (x1 + x2) / 2
+  return `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`
+}
+
+function clipText(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max)}…` : text
+}
+
+export function buildMindmapExportSvg(input: {
+  centerTitle: string
+  centerSub: string
+  layout: MindmapLayout
+  today: string
+  selectedId: string | null
+  detail: MindmapDetail | null
+  openCategory: MindmapCategoryKey
+  showAmount?: boolean
+}): string {
+  const g = MINDMAP_GEOMETRY
+  const hasDetail = Boolean(input.selectedId && input.detail)
+  const width = (hasDetail ? g.expandedWidth : g.baseWidth) + 24
+  const height = Math.max(160, input.layout.totalH + 24)
+  const focusing = input.selectedId !== null
+  const lines: string[] = []
+  const boxes: string[] = []
+
+  // 中心节点
+  const cyCenter = input.layout.centerY - g.centerH / 2
+  boxes.push(
+    `<g opacity="${focusing ? '0.4' : '1'}">` +
+      `<rect x="${g.centerX}" y="${cyCenter}" width="${g.centerW}" height="${g.centerH}" rx="12" fill="#0f172a"/>` +
+      `<text x="${g.centerX + 12}" y="${cyCenter + 28}" fill="#ffffff" font-size="14" font-weight="700">${escapeXml(clipText(input.centerTitle, 14))}</text>` +
+      `<text x="${g.centerX + 12}" y="${cyCenter + 48}" fill="#cbd5e1" font-size="11">${escapeXml(clipText(input.centerSub, 22))}</text>` +
+      `</g>`,
+  )
+
+  input.layout.groups.forEach((gp, idx) => {
+    const color = EXPORT_GROUP_COLORS[idx % EXPORT_GROUP_COLORS.length]
+    const hasSelected = gp.group.orders.some((o) => o.id === input.selectedId)
+    const summary = summarizeMindmapGroup(gp.group, input.today)
+    lines.push(
+      `<path d="${svgBezier(g.centerX + g.centerW, input.layout.centerY, g.groupX, gp.centerY)}" fill="none" stroke="${color}" stroke-width="2.5" opacity="${focusing && !hasSelected ? '0.2' : '0.7'}"/>`,
+    )
+    const gy = gp.centerY - g.groupH / 2
+    boxes.push(
+      `<g opacity="${focusing && !hasSelected ? '0.35' : '1'}">` +
+        `<rect x="${g.groupX}" y="${gy}" width="${g.groupW}" height="${g.groupH}" rx="10" fill="#ffffff" stroke="${color}" stroke-width="1.5"/>` +
+        `<circle cx="${g.groupX + 14}" cy="${gy + 17}" r="4.5" fill="${color}"/>` +
+        `<text x="${g.groupX + 24}" y="${gy + 21}" fill="#0f172a" font-size="12.5" font-weight="700">${escapeXml(clipText(gp.group.name, 11))}</text>` +
+        `<text x="${g.groupX + 24}" y="${gy + 37}" fill="${summary.overdueCount > 0 ? '#dc2626' : '#64748b'}" font-size="10.5">${gp.group.orders.length} 单 · ${gp.group.totalSets.toLocaleString()} 套${summary.overdueCount > 0 ? ` · ${summary.overdueCount} 逾期` : ''}</text>` +
+        `</g>`,
+    )
+    if (gp.collapsed) return
+
+    for (const op of gp.orders) {
+      const o = op.order
+      const isSelected = o.id === input.selectedId
+      const overdue = isMindmapOrderOverdue(o, input.today)
+      lines.push(
+        `<path d="${svgBezier(g.groupX + g.groupW, gp.centerY, g.orderX, isSelected ? op.centerY : op.blockY + g.orderH / 2)}" fill="none" stroke="${color}" stroke-width="${isSelected ? 3 : 1.8}" opacity="${focusing && !isSelected ? '0.18' : '0.7'}"/>`,
+      )
+      const stroke = isSelected ? '#0f172a' : overdue ? '#dc2626' : '#cbd5e1'
+      const oy = op.nodeY
+      const amountLine =
+        isSelected && input.showAmount && o.totalAmount != null
+          ? `<text x="${g.orderX + 12}" y="${oy + 104}" fill="#475569" font-size="11">金额：${escapeXml(o.currency ?? '')} ${o.totalAmount.toLocaleString()}</text>`
+          : ''
+      boxes.push(
+        `<g opacity="${focusing && !isSelected ? '0.35' : '1'}">` +
+          `<rect x="${g.orderX}" y="${oy}" width="${g.orderW}" height="${op.nodeH}" rx="10" fill="#ffffff" stroke="${stroke}" stroke-width="${isSelected ? 2.2 : 1.2}"/>` +
+          `<text x="${g.orderX + 12}" y="${oy + 20}" fill="#64748b" font-size="10.5">${escapeXml(o.code)} · ${escapeXml(o.statusLabel)}${overdue ? ' [逾期]' : ''}</text>` +
+          `<text x="${g.orderX + 12}" y="${oy + 38}" fill="#0f172a" font-size="13" font-weight="700">${escapeXml(clipText(o.title, 18))}</text>` +
+          (isSelected
+            ? `<text x="${g.orderX + 12}" y="${oy + 64}" fill="#475569" font-size="11">客户：${escapeXml(clipText(o.customerName, 16))}</text>` +
+              `<text x="${g.orderX + 12}" y="${oy + 84}" fill="#475569" font-size="11">发货：${o.shippedSets.toLocaleString()} / ${o.totalSets.toLocaleString()} 套</text>` +
+              amountLine +
+              `<text x="${g.orderX + 12}" y="${oy + 124}" fill="#475569" font-size="11">预计出货：${escapeXml(o.expectedShipDate ?? '未填')}</text>`
+            : `<text x="${g.orderX + 12}" y="${oy + 50}" fill="#64748b" font-size="10.5">${escapeXml(clipText(o.customerName, 8))} · ${o.totalSets.toLocaleString()} 套</text>`) +
+          `</g>`,
+      )
+
+      if (isSelected && input.detail) {
+        const cy = op.centerY
+        const catTotal =
+          input.detail.categories.length * (g.categoryH + g.categoryGap) - g.categoryGap
+        let catY = cy - catTotal / 2
+        for (const cat of input.detail.categories) {
+          const catCenterY = catY + g.categoryH / 2
+          const catColor = EXPORT_CATEGORY_COLORS[cat.key]
+          const isOpen = cat.key === input.openCategory
+          const warnCount = countCategoryWarnings(cat)
+          lines.push(
+            `<path d="${svgBezier(g.orderX + g.orderW, cy, g.categoryX, catCenterY)}" fill="none" stroke="${catColor}" stroke-width="${isOpen ? 3 : 2}" opacity="${isOpen ? '0.9' : '0.55'}"/>`,
+          )
+          boxes.push(
+            `<g>` +
+              `<rect x="${g.categoryX}" y="${catY}" width="${g.categoryW}" height="${g.categoryH}" rx="10" fill="#ffffff" stroke="${warnCount > 0 && !isOpen ? '#dc2626' : catColor}" stroke-width="${isOpen ? 2.2 : 1.4}"/>` +
+              `<circle cx="${g.categoryX + 14}" cy="${catY + 22}" r="4.5" fill="${catColor}"/>` +
+              `<text x="${g.categoryX + 24}" y="${catY + 19}" fill="#0f172a" font-size="12.5" font-weight="700">${escapeXml(cat.name)}${warnCount > 0 ? ` (${warnCount}注意)` : ''}</text>` +
+              `<text x="${g.categoryX + 24}" y="${catY + 35}" fill="#64748b" font-size="10.5">${escapeXml(clipText(cat.summary, 18))}</text>` +
+              `</g>`,
+          )
+          if (isOpen) {
+            const leafTotal = cat.leaves.length * (g.leafH + g.leafGap) - g.leafGap
+            let leafY = cy - leafTotal / 2
+            for (const leaf of cat.leaves) {
+              const leafCenterY = leafY + g.leafH / 2
+              lines.push(
+                `<path d="${svgBezier(g.categoryX + g.categoryW, catCenterY, g.leafX, leafCenterY)}" fill="none" stroke="${catColor}" stroke-width="1.8" opacity="0.65"/>`,
+              )
+              boxes.push(
+                `<g>` +
+                  `<rect x="${g.leafX}" y="${leafY}" width="${g.leafW}" height="${g.leafH}" rx="10" fill="#ffffff" stroke="${leaf.warn ? '#dc2626' : '#cbd5e1'}" stroke-width="1.3"/>` +
+                  `<text x="${g.leafX + 10}" y="${leafY + 17}" fill="${leaf.warn ? '#dc2626' : '#0f172a'}" font-size="11.5" font-weight="600">${escapeXml(clipText(leaf.title, 22))}</text>` +
+                  `<text x="${g.leafX + 10}" y="${leafY + 33}" fill="#64748b" font-size="10.5">${escapeXml(clipText(leaf.sub, 28))}</text>` +
+                  `</g>`,
+              )
+              leafY += g.leafH + g.leafGap
+            }
+          }
+          catY += g.categoryH + g.categoryGap
+        }
+      }
+    }
+  })
+
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">` +
+    `<rect width="${width}" height="${height}" fill="#ffffff"/>` +
+    lines.join('') +
+    boxes.join('') +
+    `</svg>`
+  )
+}

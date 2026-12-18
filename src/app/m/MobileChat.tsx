@@ -1395,6 +1395,9 @@ export function MobileChat({
                       }
                       centerSub={`助手查询 · ${turn.reply.orderTotal || turn.reply.orders.length} 个订单`}
                       height={440}
+                      onAskOrder={(order) => {
+                        setText(`查看订单 ${order.code}（${order.title}）的当前进度与风险`)
+                      }}
                     />
                   )}
                   {!mindmapTurns.has(turn.id) &&
