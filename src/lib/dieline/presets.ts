@@ -1,6 +1,15 @@
 import { z } from 'zod'
 
 import {
+  BUILTIN_MATERIALS,
+  sanitizeCustomMaterials,
+  sanitizeFavoriteTemplates,
+  sanitizeMaterialByTemplate,
+  type DielineMaterial,
+  type MaterialByTemplate,
+} from './materials'
+
+import {
   DEFAULT_LAYER_OPTIONS,
   type DielineCategory,
   type DielineLayerOptions,
@@ -398,8 +407,11 @@ export type SavedToolState = {
   paramsByTemplate: DielineParamsByTemplate
   layers: DielineLayerOptions
   pdfMode: PdfExportMode
-  category: 'all' | DielineCategory
+  category: 'all' | 'favorites' | DielineCategory
   search: string
+  favorites: V2TemplateId[]
+  customMaterials: DielineMaterial[]
+  materialByTemplate: MaterialByTemplate
 }
 
 const LayerSchema = z
@@ -427,12 +439,16 @@ export function parseSavedToolState(raw: string | null): SavedToolState | null {
         layers: LayerSchema,
         pdfMode: z.enum(['annotated', 'production']).optional(),
         category: z
-          .enum(['all', 'packaging', 'cards', 'boardgame', 'publishing', 'commercial'])
+          .enum(['all', 'favorites', 'packaging', 'cards', 'boardgame', 'publishing', 'commercial'])
           .optional(),
         search: z.string().max(80).optional(),
+        favorites: z.array(z.string()).max(100).optional(),
+        customMaterials: z.array(z.unknown()).max(100).optional(),
+        materialByTemplate: z.record(z.string(), z.string()).optional(),
       })
       .safeParse(parsed)
     if (current.success) {
+      const customMaterials = sanitizeCustomMaterials(current.data.customMaterials)
       return {
         schemaVersion: 3,
         templateId: current.data.templateId,
@@ -441,6 +457,13 @@ export function parseSavedToolState(raw: string | null): SavedToolState | null {
         pdfMode: current.data.pdfMode ?? 'annotated',
         category: current.data.category ?? 'all',
         search: current.data.search ?? '',
+        favorites: sanitizeFavoriteTemplates(current.data.favorites, VALID_TEMPLATES),
+        customMaterials,
+        materialByTemplate: sanitizeMaterialByTemplate(
+          current.data.materialByTemplate,
+          VALID_TEMPLATES,
+          [...BUILTIN_MATERIALS, ...customMaterials],
+        ),
       }
     }
 
@@ -471,6 +494,9 @@ export function parseSavedToolState(raw: string | null): SavedToolState | null {
       pdfMode: 'annotated',
       category: 'all',
       search: '',
+      favorites: [],
+      customMaterials: [],
+      materialByTemplate: {},
     }
   } catch {
     return null

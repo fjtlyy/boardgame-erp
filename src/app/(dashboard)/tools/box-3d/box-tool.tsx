@@ -11,6 +11,7 @@ import {
   Play,
   RotateCcw,
   Search,
+  Star,
   Trash2,
   Upload,
 } from 'lucide-react'
@@ -33,6 +34,14 @@ import {
   buildRigidBoxDieline,
   type BoxType,
 } from '@/lib/box-dieline'
+import {
+  applyMaterialToParams,
+  BUILTIN_MATERIALS,
+  MAX_CUSTOM_MATERIALS,
+  toggleFavoriteTemplate,
+  type DielineMaterial,
+  type MaterialByTemplate,
+} from '@/lib/dieline/materials'
 import { dielineDocToPdf, dielinePdfPreflight } from '@/lib/dieline/pdf-v2'
 import {
   DEFAULT_TEMPLATE_PARAMS,
@@ -532,7 +541,7 @@ const COMMERCIAL_FIELDS: Partial<Record<V2TemplateId, ExtraField[]>> = {
 }
 
 export function BoxTool() {
-  const [category, setCategory] = useState<'all' | DielineCategory>('all')
+  const [category, setCategory] = useState<'all' | 'favorites' | DielineCategory>('all')
   const [search, setSearch] = useState('')
   const [template, setTemplate] = useState<V2TemplateId>('tuck_end')
   const [paramsByTemplate, setParamsByTemplate] =
@@ -685,6 +694,14 @@ export function BoxTool() {
   const [autoRotate, setAutoRotate] = useState(false)
   const [artworkUrl, setArtworkUrl] = useState<string | null>(null)
 
+  const [favorites, setFavorites] = useState<V2TemplateId[]>([])
+  const [customMaterials, setCustomMaterials] = useState<DielineMaterial[]>([])
+  const [materialByTemplate, setMaterialByTemplate] = useState<MaterialByTemplate>({})
+  const [materialMsg, setMaterialMsg] = useState<string | null>(null)
+  const [customMaterialName, setCustomMaterialName] = useState('')
+  const [customMaterialCategory, setCustomMaterialCategory] = useState('自定义')
+  const [customMaterialGsm, setCustomMaterialGsm] = useState(300)
+  const [customMaterialThickness, setCustomMaterialThickness] = useState(0.4)
   const [presets, setPresets] = useState<DielineUserPreset[]>([])
   const [presetName, setPresetName] = useState('')
   const [presetMsg, setPresetMsg] = useState<string | null>(null)
@@ -709,6 +726,9 @@ export function BoxTool() {
           setPdfMode(saved.pdfMode)
           setCategory(saved.category)
           setSearch(saved.search)
+          setFavorites(saved.favorites)
+          setCustomMaterials(saved.customMaterials)
+          setMaterialByTemplate(saved.materialByTemplate)
         }
       })
     } catch {
@@ -731,17 +751,21 @@ export function BoxTool() {
           pdfMode,
           category,
           search,
+          favorites,
+          customMaterials,
+          materialByTemplate,
         }),
       )
     } catch {
       /* 忽略 */
     }
-  }, [template, paramsByTemplate, layers, pdfMode, category, search])
+  }, [template, paramsByTemplate, layers, pdfMode, category, search, favorites, customMaterials, materialByTemplate])
 
   const filteredCatalog = useMemo(() => {
     const q = search.trim().toLowerCase()
     return DIELINE_CATALOG.filter((item) => {
-      if (category !== 'all' && item.category !== category) return false
+      if (category === 'favorites' && !favorites.includes(item.id)) return false
+      if (category !== 'all' && category !== 'favorites' && item.category !== category) return false
       if (!q) return true
       return (
         item.nameZh.toLowerCase().includes(q) ||
@@ -749,7 +773,7 @@ export function BoxTool() {
         item.id.toLowerCase().includes(q)
       )
     })
-  }, [category, search])
+  }, [category, search, favorites])
 
   const currentCatalog = DIELINE_CATALOG.find((c) => c.id === template) ?? DIELINE_CATALOG[0]
   const isLegacyCarton = template === 'tuck_end' || template === 'lock_bottom' || template === 'mailer'
@@ -1274,6 +1298,71 @@ export function BoxTool() {
     }
   }
 
+  const allMaterials = useMemo(
+    () => [...BUILTIN_MATERIALS, ...customMaterials],
+    [customMaterials],
+  )
+  const selectedMaterial =
+    allMaterials.find((material) => material.id === materialByTemplate[template]) ?? null
+
+  function toggleFavorite(templateId: V2TemplateId) {
+    setFavorites((prev) => toggleFavoriteTemplate(prev, templateId))
+  }
+
+  function applyMaterial(materialId: string) {
+    const material = allMaterials.find((item) => item.id === materialId)
+    if (!material) return
+    const applied = applyMaterialToParams(params, material)
+    setMaterialByTemplate((prev) => ({ ...prev, [template]: material.id }))
+    if (applied.compatible) {
+      setParamsByTemplate((prev) => ({ ...prev, [template]: applied.params }))
+      setMaterialMsg(
+        `已选用「${material.name}」，建议厚度 ${material.thicknessMm}mm 已填入，可手动修改`,
+      )
+    } else {
+      setMaterialMsg(
+        `已记录「${material.name}」，但当前模板没有兼容的厚度参数，未改动结构参数`,
+      )
+    }
+  }
+
+  function addCustomMaterial() {
+    const name = customMaterialName.trim()
+    if (!name) {
+      setMaterialMsg('请先填写自定义材料名称')
+      return
+    }
+    if (customMaterials.length >= MAX_CUSTOM_MATERIALS) {
+      setMaterialMsg(`自定义材料已达上限 ${MAX_CUSTOM_MATERIALS} 个`)
+      return
+    }
+    if (!(customMaterialThickness >= 0.03 && customMaterialThickness <= 12)) {
+      setMaterialMsg('材料厚度须在 0.03–12mm 之间')
+      return
+    }
+    const material: DielineMaterial = {
+      id: `custom-${Date.now()}`,
+      name,
+      category: customMaterialCategory.trim() || '自定义',
+      gsm: customMaterialGsm > 0 ? customMaterialGsm : undefined,
+      thicknessMm: customMaterialThickness,
+      note: '自定义材料，厚度为建议值',
+      custom: true,
+    }
+    setCustomMaterials((prev) => [...prev, material])
+    setCustomMaterialName('')
+    setMaterialMsg(`已保存自定义材料「${name}」`)
+  }
+
+  function deleteCustomMaterial(material: DielineMaterial) {
+    if (!window.confirm(`确定删除自定义材料「${material.name}」吗？`)) return
+    setCustomMaterials((prev) => prev.filter((item) => item.id !== material.id))
+    setMaterialByTemplate((prev) =>
+      Object.fromEntries(Object.entries(prev).filter(([, id]) => id !== material.id)),
+    )
+    setMaterialMsg(`已删除自定义材料「${material.name}」`)
+  }
+
   function saveUserPreset() {
     if (presets.length >= MAX_USER_PRESETS) {
       setPresetMsg(`预设已达上限 ${MAX_USER_PRESETS} 个，请先删除旧预设`)
@@ -1355,6 +1444,14 @@ export function BoxTool() {
               >
                 全部
               </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={category === 'favorites' ? 'default' : 'outline'}
+                onClick={() => setCategory('favorites')}
+              >
+                <Star className="size-3.5" /> 收藏（{favorites.length}）
+              </Button>
               {DIELINE_CATEGORIES.map((c) => (
                 <Button
                   key={c.id}
@@ -1371,33 +1468,132 @@ export function BoxTool() {
             <div className="grid max-h-60 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
               {filteredCatalog.map((item) => {
                 const active = template === item.id
+                const favorite = favorites.includes(item.id)
                 return (
-                  <button
+                  <div
                     key={item.id}
-                    type="button"
-                    onClick={() => switchTemplate(item.id)}
-                    className={`rounded-lg border p-2.5 text-left transition ${
+                    className={`relative rounded-lg border transition ${
                       active
                         ? 'border-primary bg-primary/5 ring-1 ring-primary'
                         : 'hover:border-primary/40'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-sm font-medium">{item.nameZh}</span>
-                      {item.multiPart && (
-                        <Badge variant="outline" className="text-[10px]">
-                          多部件
-                        </Badge>
-                      )}
-                    </div>
-                    <p className="truncate text-[11px] text-muted-foreground">{item.nameEn}</p>
-                    <p className="mt-1 truncate text-[11px] text-muted-foreground">
-                      {item.defaultSize}
-                    </p>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => switchTemplate(item.id)}
+                      className="w-full p-2.5 pr-9 text-left"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-sm font-medium">{item.nameZh}</span>
+                        {item.multiPart && (
+                          <Badge variant="outline" className="text-[10px]">
+                            多部件
+                          </Badge>
+                        )}
+                      </div>
+                      <p className="truncate text-[11px] text-muted-foreground">{item.nameEn}</p>
+                      <p className="mt-1 truncate text-[11px] text-muted-foreground">
+                        {item.defaultSize}
+                      </p>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={favorite ? `取消收藏${item.nameZh}` : `收藏${item.nameZh}`}
+                      title={favorite ? '取消收藏' : '收藏模板'}
+                      onClick={() => toggleFavorite(item.id)}
+                      className="absolute right-1.5 top-1.5 rounded-md p-1 text-muted-foreground transition hover:bg-muted hover:text-amber-500"
+                    >
+                      <Star className={`size-4 ${favorite ? 'fill-amber-400 text-amber-500' : ''}`} />
+                    </button>
+                  </div>
                 )
               })}
             </div>
+            {category === 'favorites' && filteredCatalog.length === 0 ? (
+              <p className="rounded-lg bg-muted/60 p-3 text-xs text-muted-foreground">
+                还没有收藏模板。点击任意模板右上角的星标即可收藏，刷新页面仍保留。
+              </p>
+            ) : null}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="flex items-center justify-between text-base">
+              <span>材料库</span>
+              <span className="text-xs font-normal text-muted-foreground">
+                {allMaterials.length} 种 · 厚度为建议值
+              </span>
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <select
+                aria-label="选择材料"
+                value={selectedMaterial?.id ?? ''}
+                onChange={(event) => applyMaterial(event.target.value)}
+                className="h-9 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-sm"
+              >
+                <option value="">为当前模板选择材料…</option>
+                {allMaterials.map((material) => (
+                  <option key={material.id} value={material.id}>
+                    {material.category} · {material.name} · {material.thicknessMm}mm
+                  </option>
+                ))}
+              </select>
+              {selectedMaterial?.custom ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => deleteCustomMaterial(selectedMaterial)}
+                >
+                  <Trash2 className="size-3.5" /> 删除自定义
+                </Button>
+              ) : null}
+            </div>
+            {selectedMaterial ? (
+              <p className="rounded-lg bg-muted/60 p-2.5 text-xs leading-5 text-muted-foreground">
+                当前材料：{selectedMaterial.name}
+                {selectedMaterial.gsm ? ` · ${selectedMaterial.gsm}g` : ''} · 建议厚度{' '}
+                {selectedMaterial.thicknessMm}mm。{selectedMaterial.note}。填入后仍可在结构参数中手动修改。
+              </p>
+            ) : (
+              <p className="text-xs leading-5 text-muted-foreground">
+                选材料后会把建议厚度填入当前模板兼容的厚度参数；每个模板分别记录，刷新页面仍保留。
+              </p>
+            )}
+            <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+              <Input
+                value={customMaterialName}
+                onChange={(event) => setCustomMaterialName(event.target.value)}
+                placeholder="自定义材料名"
+              />
+              <Input
+                value={customMaterialCategory}
+                onChange={(event) => setCustomMaterialCategory(event.target.value)}
+                placeholder="分类"
+              />
+              <NumberField
+                label="克重 g"
+                value={customMaterialGsm}
+                onChange={setCustomMaterialGsm}
+                min={0}
+                max={2000}
+              />
+              <NumberField
+                label="厚度 mm"
+                value={customMaterialThickness}
+                onChange={setCustomMaterialThickness}
+                min={0.03}
+                max={12}
+                step={0.01}
+              />
+            </div>
+            <Button type="button" size="sm" variant="outline" onClick={addCustomMaterial}>
+              <BookmarkPlus className="size-3.5" /> 保存自定义材料
+            </Button>
+            {materialMsg ? <p className="text-xs text-muted-foreground">{materialMsg}</p> : null}
           </CardContent>
         </Card>
 
