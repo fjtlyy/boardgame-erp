@@ -17,7 +17,7 @@ import {
   type PartySummary,
   type Statement,
 } from '@/lib/ar-ap'
-import { arApTruncationWarnings, currencyCodeSchema } from '@/lib/db-audit-batch1'
+import { currencyCodeSchema } from '@/lib/db-audit-batch1'
 import { query, withTransaction } from '@/lib/db'
 import { manualExchangeRateSnapshot } from '@/lib/exchange-rate-snapshot'
 import { getExchangeRateAsOf, listExchangeRates } from '@/server/quote-profit'
@@ -78,7 +78,7 @@ async function allocationSums(): Promise<{
 
 export type ArApData = {
   today: string
-  /** 数据截断警告：单据/收付款超过取数上限时提示可能少算，不再静默截断 */
+  /** 对账警告：全量取数后汇总与 DB 聚合不一致时提示（不再截断少算） */
   dataWarnings: string[]
   basis: ReceivableBasis
   receivableItems: OpenItem[]
@@ -156,7 +156,7 @@ export async function loadArAp(basis: ReceivableBasis = 'order'): Promise<ArApDa
                 o.created_at::date::text AS created_at
          FROM erp.orders o JOIN erp.customers c ON c.id = o.customer_id
          WHERE o.status <> 'cancelled'
-         ORDER BY o.created_at DESC LIMIT 1001`,
+         ORDER BY o.created_at DESC, o.id DESC`,
       ),
       query<{ order_id: string; currency: string; cents: string }>(
         `SELECT d.order_id, d.currency, SUM(d.total_amount_cents)::text AS cents
@@ -180,7 +180,7 @@ export async function loadArAp(basis: ReceivableBasis = 'order'): Promise<ArApDa
          JOIN erp.suppliers sup ON sup.id = sc.supplier_id
          JOIN erp.orders o ON o.id = sc.order_id
          WHERE sc.status <> 'cancelled'
-         ORDER BY sc.created_at DESC LIMIT 1001`,
+         ORDER BY sc.created_at DESC, sc.id DESC`,
       ),
       query<{
         id: string; invoice_number: string; supplier_id: string
@@ -194,26 +194,15 @@ export async function loadArAp(basis: ReceivableBasis = 'order'): Promise<ArApDa
          JOIN erp.suppliers sup ON sup.id = i.supplier_id
          WHERE i.invoice_type = 'supplier' AND i.status = 'confirmed'
            AND i.deleted_at IS NULL AND i.supplier_id IS NOT NULL
-         ORDER BY i.invoice_date DESC LIMIT 1001`,
+         ORDER BY i.invoice_date DESC, i.id DESC`,
       ),
       allocationSums(),
       listPayments(),
     ])
 
-  const dataWarnings = arApTruncationWarnings(
-    {
-      orders: orders.rows.length,
-      subContracts: subs.rows.length,
-      invoices: invoices.rows.length,
-      payments: payments.length,
-    },
-    1000,
-    500,
-  )
-  orders.rows = orders.rows.slice(0, 1000)
-  subs.rows = subs.rows.slice(0, 1000)
-  invoices.rows = invoices.rows.slice(0, 1000)
-  const paymentRows = payments.slice(0, 500)
+  // 第 6 批：不再 LIMIT 截断单据/收付款（旧口径超 1000/500 静默少算旧单据，
+  // 仅黄条提示）。汇总由全量明细聚合，并与 DB 侧聚合对账，不一致才告警。
+  const paymentRows = payments
 
   const customsByOrder = new Map<string, { currency: string; cents: number }>()
   for (const c of customs.rows) {
@@ -362,14 +351,40 @@ export async function loadArAp(basis: ReceivableBasis = 'order'): Promise<ArApDa
     return { ...r, ...d }
   })
 
+  const receivableSummary = summarizeByParty(receivableItems)
+  const payableSummary = summarizeByParty(payableItems)
+  const dataWarnings: string[] = []
+  {
+    const agg = await query<{ kind: string; cents: string; cnt: string }>(
+      `SELECT 'order' AS kind, COALESCE(SUM(ROUND(total_amount*100)),0)::text AS cents, COUNT(*)::text AS cnt
+         FROM erp.orders WHERE status NOT IN ('cancelled','draft') AND total_amount IS NOT NULL
+       UNION ALL
+       SELECT 'sub', COALESCE(SUM(ROUND(amount*100)),0)::text, COUNT(*)::text
+         FROM erp.sub_contracts WHERE status <> 'cancelled' AND amount IS NOT NULL`,
+    )
+    const byKind = new Map(agg.rows.map((r) => [r.kind, Number(r.cents)]))
+    if (basis === 'order') {
+      const itemTotal = receivableItems.reduce((sum, i) => sum + i.totalCents, 0)
+      if (itemTotal !== (byKind.get('order') ?? 0)) {
+        dataWarnings.push('应收汇总与数据库聚合不一致，请刷新后核对（可能有并发修改）')
+      }
+    }
+    const subTotal = payableItems
+      .filter((i) => i.kind === 'sub_contract')
+      .reduce((sum, i) => sum + i.totalCents, 0)
+    if (subTotal !== (byKind.get('sub') ?? 0)) {
+      dataWarnings.push('应付（子合同）汇总与数据库聚合不一致，请刷新后核对（可能有并发修改）')
+    }
+  }
+
   return {
     today,
     dataWarnings,
     basis,
     receivableItems,
     payableItems,
-    receivableSummary: summarizeByParty(receivableItems),
-    payableSummary: summarizeByParty(payableItems),
+    receivableSummary,
+    payableSummary,
     supplierInvoiceRefs,
     customers: customers.rows.map((c) => ({ id: c.id, name: c.name, termsDays: c.payment_terms_days })),
     suppliers: suppliers.rows.map((s) => ({ id: s.id, name: s.name, termsDays: s.payment_terms_days })),
@@ -423,7 +438,7 @@ export async function listPayments(includeDeleted = true): Promise<PaymentRecord
      LEFT JOIN erp.customers c ON c.id = p.customer_id
      LEFT JOIN erp.suppliers sup ON sup.id = p.supplier_id
      ${includeDeleted ? '' : 'WHERE p.deleted_at IS NULL'}
-     ORDER BY p.paid_on DESC, p.created_at DESC LIMIT 501`,
+     ORDER BY p.paid_on DESC, p.created_at DESC, p.id DESC`,
   )
   if (r.rows.length === 0) return []
   const allocRows = await query<{

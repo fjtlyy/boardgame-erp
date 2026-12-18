@@ -977,13 +977,64 @@ export async function listMissingFileOrders(limit = 50): Promise<MissingFileOrde
      FROM erp.orders o
      JOIN erp.customers c ON c.id = o.customer_id
      WHERE o.status NOT IN ('draft', 'cancelled', 'closed', 'order_archived')
-     ORDER BY o.created_at DESC
+     ORDER BY o.created_at DESC, o.id DESC
      LIMIT 500`,
   )
+  const candidates = r.rows.filter((row) => orderNeedsFiles(row.status))
+  if (candidates.length === 0) return []
+  // 第 6 批批量化：一次查全部候选订单的当前文件（旧实现逐单
+  // missingComponentLabelsForOrder = 每单 2~3 次查询，首页串行 N+1）。
+  const fileRows = await query<{
+    order_id: string
+    version_group_id: string
+    category: string
+    product_group: string | null
+    product_name: string | null
+    component_id: string | null
+    component_type: string | null
+    component_label: string | null
+  }>(
+    `SELECT order_id, version_group_id, category, product_group, product_name,
+            component_id, component_type, component_label
+     FROM erp.order_files
+     WHERE order_id = ANY($1) AND is_current AND deleted_at IS NULL`,
+    [candidates.map((c) => c.id)],
+  ).catch(() => null)
+  if (!fileRows) return [] // 文件表未迁移时不误报全缺文件
+  const filesByOrder = new Map<string, Array<{
+    versionGroupId: string
+    category: OrderFileCategory
+    productGroup: string | null
+    productName: string | null
+    componentId: string | null
+    componentType: string | null
+    componentLabel: string | null
+    isCurrent: boolean
+    deletedAt: string | null
+  }>>()
+  for (const f of fileRows.rows) {
+    const arr = filesByOrder.get(f.order_id) ?? []
+    arr.push({
+      versionGroupId: f.version_group_id,
+      category: isOrderFileCategory(f.category) ? f.category : 'other',
+      productGroup: f.product_group,
+      productName: f.product_name,
+      componentId: f.component_id,
+      componentType: f.component_type,
+      componentLabel: f.component_label,
+      isCurrent: true,
+      deletedAt: null,
+    })
+    filesByOrder.set(f.order_id, arr)
+  }
   const out: MissingFileOrder[] = []
-  for (const row of r.rows) {
-    if (!orderNeedsFiles(row.status)) continue
-    const labels = await missingComponentLabelsForOrder(row.id, row.status)
+  for (const row of candidates) {
+    const labels = missingComponentLabels(
+      scopeOptionsFromBom(row.components?.items ?? []),
+      filesByOrder.get(row.id) ?? [],
+      settings.requiredCategories,
+      ORDER_FILE_CATEGORY_LABELS,
+    )
     if (labels.length > 0) {
       out.push({
         orderId: row.id,

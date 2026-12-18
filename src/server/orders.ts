@@ -15,6 +15,7 @@ import {
   currencyCodeSchema,
   orderAmountBelowAllocatedError,
 } from '@/lib/db-audit-batch1'
+import { normalizePagination, paginationMeta } from '@/lib/pagination'
 import { redactActionError } from '@/lib/server-errors'
 import { sortBomItemsWithinProducts } from '@/lib/sort-components'
 
@@ -562,8 +563,7 @@ export type OrderListFilter = {
   maxAmount?: number
 }
 
-export async function listOrders(filter?: OrderListFilter): Promise<OrderSummary[]> {
-  await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
+async function buildOrderListWhere(filter?: OrderListFilter): Promise<{ where: string[]; params: unknown[] }> {
   const where: string[] = []
   const params: unknown[] = []
   const P = (v: unknown) => {
@@ -703,40 +703,78 @@ export async function listOrders(filter?: OrderListFilter): Promise<OrderSummary
     )`)
   }
 
-  const sql = `
-    SELECT id, code, title, status::text, customer_id, customer_code, customer_name,
+  return { where, params }
+}
+
+const ORDER_SUMMARY_COLUMNS = `id, code, title, status::text, customer_id, customer_code, customer_name,
            total_quantity, item_count, currency, total_amount, expected_ship_date,
            sub_contract_count, sub_contracts_delivered,
            shipment_count, total_shipped_quantity, total_sets, shipped_sets,
-           created_at, updated_at
-    FROM erp.v_order_summary o
-    ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
-    ORDER BY created_at DESC
-  `
+           created_at, updated_at`
 
-  const r = await query<{
-    id: string
-    code: string
-    title: string
-    status: OrderStatus
-    customer_id: string
-    customer_code: string
-    customer_name: string
-    total_quantity: number
-    item_count: number
-    currency: string
-    total_amount: string | null
-    expected_ship_date: string | null
-    sub_contract_count: number
-    sub_contracts_delivered: number
-    shipment_count: number
-    total_shipped_quantity: number
-    total_sets: number
-    shipped_sets: number
-    created_at: string
-    updated_at: string
-  }>(sql, params)
+type OrderSummaryRow = {
+  id: string; code: string; title: string; status: OrderStatus
+  customer_id: string; customer_code: string; customer_name: string
+  total_quantity: number; item_count: number; currency: string
+  total_amount: string | null; expected_ship_date: string | null
+  sub_contract_count: number; sub_contracts_delivered: number
+  shipment_count: number; total_shipped_quantity: number
+  total_sets: number; shipped_sets: number
+  created_at: string; updated_at: string
+}
+
+export async function listOrders(filter?: OrderListFilter): Promise<OrderSummary[]> {
+  await requireUser()
+  const { where, params } = await buildOrderListWhere(filter)
+  const r = await query<OrderSummaryRow>(
+    `SELECT ${ORDER_SUMMARY_COLUMNS} FROM erp.v_order_summary o
+     ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+     ORDER BY created_at DESC, id DESC`,
+    params,
+  )
   return r.rows.map(rowToSummary)
+}
+
+export type OrderListPage = {
+  orders: OrderSummary[]
+  total: number
+  page: number
+  pageSize: number
+  totalPages: number
+}
+
+/** 订单列表服务端分页（第 6 批）：总数与本页同筛选口径，稳定排序。 */
+export async function listOrdersPage(
+  filter: OrderListFilter | undefined,
+  pageInput?: number | string | null,
+  pageSizeInput?: number | string | null,
+): Promise<OrderListPage> {
+  await requireUser()
+  const { page, pageSize, offset } = normalizePagination(pageInput, pageSizeInput, {
+    defaultPageSize: 50,
+    maxPageSize: 100,
+  })
+  const { where, params } = await buildOrderListWhere(filter)
+  const whereSql = where.length ? 'WHERE ' + where.join(' AND ') : ''
+  const [count, rows] = await Promise.all([
+    query<{ total: string }>(
+      `SELECT COUNT(*)::text AS total FROM erp.v_order_summary o ${whereSql}`,
+      params,
+    ),
+    query<OrderSummaryRow>(
+      `SELECT ${ORDER_SUMMARY_COLUMNS} FROM erp.v_order_summary o ${whereSql}
+       ORDER BY created_at DESC, id DESC
+       LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, pageSize, offset],
+    ),
+  ])
+  const total = Number(count.rows[0]?.total ?? 0)
+  const meta = paginationMeta(total, page, pageSize)
+  // 请求页超过末页时回末页重查，避免筛选后落在空页
+  if (total > 0 && page > meta.totalPages) {
+    return listOrdersPage(filter, meta.totalPages, pageSize)
+  }
+  return { orders: rows.rows.map(rowToSummary), total, ...meta }
 }
 
 export async function getOrder(id: string): Promise<OrderDetail | null> {

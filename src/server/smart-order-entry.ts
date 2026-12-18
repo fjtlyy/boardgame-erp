@@ -101,9 +101,55 @@ async function fetchProductCandidates(
 }
 
 /** 把历史订单 BOM 按商品组拆成候选卡片（散件自成一组） */
-async function fetchHistoryCandidates(customerId?: string | null): Promise<HistoryCandidate[]> {
-  // 同客户订单全取（最近 300 单），其他客户只在带关键词检索时参与，
-  // 这里统一取最近 500 单在应用层打分，数据量级（千单内）足够。
+function escapeLike(v: string): string {
+  return v.replace(/[\\%_]/g, '\\$&')
+}
+
+/**
+ * 历史候选定向查询（第 6 批）：不再固定拉最近数百单完整 BOM。
+ * - 给商品名：按归一化 productName 精确/互含定向查（同客户限定），
+ *   旧商品再老也能查到，不被 500 单截断静默漏掉；
+ * - 给关键词：标题/订单号/客户/BOM 文本命中定向查；
+ * - 无关键词有客户：只取该客户最近 100 单（复购卡片）；
+ * - 都没有：不拉全库，返回空。
+ * 商品库（erp.products）仍是第一来源，本函数只做历史兜底。
+ */
+async function fetchHistoryCandidates(
+  customerId?: string | null,
+  opts: { names?: string[]; keyword?: string } = {},
+): Promise<HistoryCandidate[]> {
+  const names = [...new Set((opts.names ?? []).map(normalizeProductName).filter(Boolean))].slice(0, 20)
+  const keyword = (opts.keyword ?? '').trim()
+  const params: unknown[] = []
+  const P = (v: unknown) => { params.push(v); return `$${params.length}` }
+  const where: string[] = []
+  let limit = 100
+  if (names.length > 0) {
+    if (customerId) where.push(`o.customer_id = ${P(customerId)}`)
+    const conds = names.map((n) => {
+      const exact = P(n)
+      const like = P(`%${escapeLike(n)}%`)
+      return `(erp.normalize_product_name(it->>'productName') = ${exact}
+        OR erp.normalize_product_name(it->>'productName') LIKE ${like} ESCAPE '\\'
+        OR ${exact} LIKE '%' || erp.normalize_product_name(it->>'productName') || '%')`
+    })
+    where.push(`EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(o.components->'items','[]'::jsonb)) it
+      WHERE erp.normalize_product_name(it->>'productName') <> '' AND (${conds.join(' OR ')}))`)
+    limit = 200
+  } else if (keyword) {
+    const tokens = keyword.split(/[\s,，、;；]+/).map((t) => t.trim()).filter(Boolean).slice(0, 6)
+    for (const token of tokens) {
+      const like = P(`%${escapeLike(token)}%`)
+      where.push(`(o.code ILIKE ${like} ESCAPE '\\' OR o.title ILIKE ${like} ESCAPE '\\'
+        OR c.name ILIKE ${like} ESCAPE '\\' OR o.components::text ILIKE ${like} ESCAPE '\\')`)
+    }
+    limit = 200
+  } else if (customerId) {
+    where.push(`o.customer_id = ${P(customerId)}`)
+    limit = 100
+  } else {
+    return []
+  }
   const r = await query<{
     id: string
     code: string
@@ -119,9 +165,10 @@ async function fetchHistoryCandidates(customerId?: string | null): Promise<Histo
             o.currency, o.total_amount, o.created_at, o.components
      FROM erp.orders o
      JOIN erp.customers c ON c.id = o.customer_id
-     ORDER BY (o.customer_id = $1) DESC, o.created_at DESC
-     LIMIT 500`,
-    [customerId ?? null],
+     WHERE ${where.join(' AND ')}
+     ORDER BY (o.customer_id = ${P(customerId ?? null)}) DESC, o.created_at DESC, o.id DESC
+     LIMIT ${limit}`,
+    params,
   )
 
   const candidates: HistoryCandidate[] = []
@@ -169,7 +216,7 @@ export async function searchHistoryProducts(input: {
   await requireUser()
   const keyword = (input.keyword ?? '').trim()
   const [candidates, aliases, usageRows] = await Promise.all([
-    fetchHistoryCandidates(input.customerId),
+    fetchHistoryCandidates(input.customerId, { keyword }),
     listAliases(),
     query<{ name: string; usage_count: number }>(
       `SELECT name, MAX(usage_count) AS usage_count FROM erp.products WHERE active GROUP BY name`,
@@ -217,7 +264,7 @@ export async function lookupGameName(input: {
     input.customerId
       ? fetchProductCandidates(input.customerId, [name, ...aliasTargetNames])
       : Promise.resolve([] as HistoryCandidate[]),
-    fetchHistoryCandidates(input.customerId),
+    fetchHistoryCandidates(input.customerId, { names: [name, ...aliasTargetNames] }),
     Promise.resolve(aliasesForLookup),
   ])
 
@@ -369,7 +416,20 @@ export async function parseSmartOrderEntry(input: {
         ...productNames,
         ...(fields.referenceProductName ? [fields.referenceProductName] : []),
       ]),
-      fetchHistoryCandidates(fields.customerId),
+      fetchHistoryCandidates(fields.customerId, {
+        names: [
+          ...productNames,
+          ...(fields.referenceProductName ? [fields.referenceProductName] : []),
+          ...aliases
+            .filter((a) => a.kind === 'product' && (a.customerId === null || a.customerId === fields.customerId))
+            .filter((a) =>
+              [...productNames, fields.referenceProductName ?? ''].some(
+                (n) => n && normalizeProductName(a.alias) === normalizeProductName(n),
+              ),
+            )
+            .map((a) => a.target),
+        ],
+      }),
     ])
     const candidates = [...productCandidates, ...historyCandidates]
     const resolved = resolveProductHistoryContext(candidates, {

@@ -15,7 +15,8 @@ import {
 } from '@/components/ui/table'
 import type { MindmapOrder } from '@/lib/order-mindmap'
 import { ORDER_STATUS_LABELS, orderStatusBadgeVariant, type OrderStatus } from '@/lib/order-status-workflow'
-import { listOrders, type OrderListFilter } from '@/server/orders'
+import { mindmapPageNotice, paginationMeta } from '@/lib/pagination'
+import { listOrdersPage, type OrderListFilter } from '@/server/orders'
 
 import { OrdersView } from './OrdersView'
 
@@ -71,7 +72,21 @@ export default async function OrdersListPage(props: {
     !!filter.missingShipDate ||
     !!filter.subcontractDueSoon
 
-  const orders = await listOrders(filter)
+  const pageResult = await listOrdersPage(filter, get('page'), get('pageSize'))
+  const orders = pageResult.orders
+  const meta = paginationMeta(pageResult.total, pageResult.page, pageResult.pageSize)
+  const pageNotice = mindmapPageNotice(pageResult.total, orders.length)
+  const pageHref = (targetPage: number) => {
+    const params = new URLSearchParams()
+    for (const [k, v] of Object.entries(sp)) {
+      if (k === 'page') continue
+      const val = Array.isArray(v) ? v[0] : v
+      if (val) params.set(k, val)
+    }
+    if (targetPage > 1) params.set('page', String(targetPage))
+    const qs = params.toString()
+    return qs ? `/orders?${qs}` : '/orders'
+  }
 
   const activeFilters: string[] = []
   if (keyword) activeFilters.push(`关键词=${keyword}`)
@@ -101,7 +116,7 @@ export default async function OrdersListPage(props: {
         <div className="min-w-0">
           <h1 className="text-2xl font-semibold tracking-tight">订单列表</h1>
           <p className="text-sm text-muted-foreground">
-            {orders.length} 个订单
+            {pageResult.total} 个订单{pageResult.total > orders.length ? `（第 ${meta.page}/${meta.totalPages} 页，显示 ${meta.from}–${meta.to}）` : ''}
             {activeFilters.length > 0 && (
               <>
                 <span className="mx-1">·</span>
@@ -170,11 +185,11 @@ export default async function OrdersListPage(props: {
           }),
         )}
         centerTitle={activeFilters.length > 0 ? '筛选结果' : '订单列表'}
-        centerSub={`${activeFilters.length > 0 ? '当前筛选' : '全部订单'} · ${orders.length} 个订单`}
+        centerSub={`${activeFilters.length > 0 ? '当前筛选' : '全部订单'} · 共 ${pageResult.total} 个订单${pageNotice ? ` · ${pageNotice}` : ''}`}
       >
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">全部订单</CardTitle>
+          <CardTitle className="text-base">{pageResult.total > orders.length ? `订单（第 ${meta.page}/${meta.totalPages} 页）` : '全部订单'}</CardTitle>
         </CardHeader>
         <CardContent>
           {orders.length === 0 ? (
@@ -250,6 +265,22 @@ export default async function OrdersListPage(props: {
         </CardContent>
       </Card>
       </OrdersView>
+
+      {meta.totalPages > 1 && (
+        <nav className="flex items-center justify-between gap-3 text-sm" aria-label="订单分页">
+          <span className="text-muted-foreground">
+            共 {pageResult.total} 个订单 · 第 {meta.page}/{meta.totalPages} 页 · 显示 {meta.from}–{meta.to}
+          </span>
+          <span className="flex gap-2">
+            {meta.page > 1 && (
+              <Button asChild variant="outline" size="sm"><Link href={pageHref(meta.page - 1)}>上一页</Link></Button>
+            )}
+            {meta.page < meta.totalPages && (
+              <Button asChild variant="outline" size="sm"><Link href={pageHref(meta.page + 1)}>下一页</Link></Button>
+            )}
+          </span>
+        </nav>
+      )}
     </main>
   )
 }
