@@ -26,3 +26,39 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+
+
+  db-smoke:
+    # 空库全链迁移 + seed + 重跑幂等 + 冒烟核对（防迁移链在新库上断裂）
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci-only-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:ci-only-password@localhost:5432/postgres
+      INITIAL_ADMIN_PASSWORD: ci-only-admin-password
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: 空库迁移 + seed
+        run: pnpm db:migrate && pnpm db:seed
+      - name: 重跑迁移 + seed（幂等、不重置管理员密码、无演示数据）
+        run: pnpm db:migrate && pnpm db:seed
+      - name: 冒烟核对
+        run: pnpm exec tsx scripts/db-smoke-check.ts
