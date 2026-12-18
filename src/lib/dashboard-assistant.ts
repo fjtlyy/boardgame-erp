@@ -177,13 +177,92 @@ function fmtDate(d: Date): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
-/** 相对日期解析：上个月/本月/最近 N 天/今年/去年。today 为 YYYY-MM-DD。 */
+function monthLastDay(year: number, month: number): string {
+  return fmtDate(new Date(year, month, 0))
+}
+
+function normalizeYmd(year: number, month: number, day: number): string | null {
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null
+  const d = new Date(year, month - 1, day)
+  if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) return null
+  return `${year}-${pad(month)}-${pad(day)}`
+}
+
+/**
+ * 日期范围解析（兼容相对日期 + 任意显式起止日期/年月/季度/半年）。today 为 YYYY-MM-DD。
+ */
 export function parseRelativeDateRange(
   text: string,
   today: string,
 ): { from: string; to: string; label: string } | null {
   const [y, m] = today.split('-').map(Number)
   if (!y || !m) return null
+
+  // 1. 显式起止日期：2026-03-01 到/至/- 2026-06-30 或 2026年3月1日 到 2026年6月30日
+  const fullYmdRe =
+    /(\d{4})\s*[-/年.]\s*(\d{1,2})\s*[-/月.]\s*(\d{1,2})日?\s*(?:到|至|~|—|–|-)\s*(\d{4})\s*[-/年.]\s*(\d{1,2})\s*[-/月.]\s*(\d{1,2})日?/
+  const fullM = text.match(fullYmdRe)
+  if (fullM) {
+    const f = normalizeYmd(Number(fullM[1]), Number(fullM[2]), Number(fullM[3]))
+    const t = normalizeYmd(Number(fullM[4]), Number(fullM[5]), Number(fullM[6]))
+    if (f && t && f <= t) {
+      return { from: f, to: t, label: `${f} 至 ${t}` }
+    }
+  }
+
+  // 2. 同年/省略年的月日范围：3月1日到5月15日 / 2026年3月1日到5月15日
+  const mdRangeRe =
+    /(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?\s*(?:到|至|~|—|–|-)\s*(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?/
+  const mdM = text.match(mdRangeRe)
+  if (mdM) {
+    const fy = mdM[1] ? Number(mdM[1]) : y
+    const ty = mdM[4] ? Number(mdM[4]) : fy
+    const f = normalizeYmd(fy, Number(mdM[2]), Number(mdM[3]))
+    const t = normalizeYmd(ty, Number(mdM[5]), Number(mdM[6]))
+    if (f && t && f <= t) {
+      return { from: f, to: t, label: `${f} 至 ${t}` }
+    }
+  }
+
+  // 3. 年月范围：2026年1月到3月 / 2026-01 到 2026-03 / 1月到3月
+  const ymRangeRe =
+    /(?:(\d{4})\s*[-/年.]\s*)?(\d{1,2})\s*月份?\s*(?:到|至|~|—|–|-)\s*(?:(\d{4})\s*[-/年.]\s*)?(\d{1,2})\s*月份?/
+  const ymM = text.match(ymRangeRe)
+  if (ymM) {
+    const fy = ymM[1] ? Number(ymM[1]) : y
+    const fm = Number(ymM[2])
+    const ty = ymM[3] ? Number(ymM[3]) : fy
+    const tm = Number(ymM[4])
+    if (fm >= 1 && fm <= 12 && tm >= 1 && tm <= 12) {
+      const f = `${fy}-${pad(fm)}-01`
+      const t = monthLastDay(ty, tm)
+      if (f <= t) return { from: f, to: t, label: `${fy}年${fm}月-${ty === fy ? '' : `${ty}年`}${tm}月` }
+    }
+  }
+
+  // 4. 季度与半年（支持去年/2025年/今年）
+  const targetYearMatch = text.match(/(\d{4})\s*年/)
+  const targetYear = targetYearMatch ? Number(targetYearMatch[1]) : /去年/.test(text) ? y - 1 : y
+  const qMatch = text.match(/(?:第?\s*([1-4一二三四])\s*季度|Q([1-4]))/i)
+  if (qMatch) {
+    const qMap: Record<string, number> = { '1': 1, 一: 1, '2': 2, 二: 2, '3': 3, 三: 3, '4': 4, 四: 4 }
+    const q = qMap[(qMatch[1] ?? qMatch[2]).toUpperCase()] ?? 1
+    const sm = (q - 1) * 3 + 1
+    const em = q * 3
+    return {
+      from: `${targetYear}-${pad(sm)}-01`,
+      to: monthLastDay(targetYear, em),
+      label: `${targetYear}年Q${q}`,
+    }
+  }
+  if (/上半年/.test(text)) {
+    return { from: `${targetYear}-01-01`, to: `${targetYear}-06-30`, label: `${targetYear}年上半年` }
+  }
+  if (/下半年/.test(text)) {
+    return { from: `${targetYear}-07-01`, to: `${targetYear}-12-31`, label: `${targetYear}年下半年` }
+  }
+
+  // 5. 相对日期
   if (/上个?月|上月/.test(text)) {
     const from = new Date(y, m - 2, 1)
     const to = new Date(y, m - 1, 0)
@@ -199,23 +278,49 @@ export function parseRelativeDateRange(
     const from = new Date(base.getTime() - (days - 1) * 86_400_000)
     return { from: fmtDate(from), to: today, label: `最近 ${days} 天创建` }
   }
+
+  // 6. 单月：2026年5月 / 5月份 / 5月
+  const singleMonth = text.match(/(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月份?/)
+  if (singleMonth) {
+    const sy = singleMonth[1] ? Number(singleMonth[1]) : /去年/.test(text) ? y - 1 : y
+    const sm = Number(singleMonth[2])
+    if (sm >= 1 && sm <= 12) {
+      return {
+        from: `${sy}-${pad(sm)}-01`,
+        to: monthLastDay(sy, sm),
+        label: `${sy}年${sm}月`,
+      }
+    }
+  }
+
   if (/今年/.test(text)) return { from: `${y}-01-01`, to: today, label: '今年创建' }
   if (/去年/.test(text)) return { from: `${y - 1}-01-01`, to: `${y - 1}-12-31`, label: '去年创建' }
   return null
 }
 
+export const parseDateRange = parseRelativeDateRange
+
 const QUERY_STOPWORDS = [
   '查看一下', '查看', '查一下', '查一查', '查询', '查', '看一下', '看看', '列出', '显示', '有哪些', '哪些',
+  '统计一下', '统计', '汇总', '下单数量', '下单量', '下单数', '下了多少', '下单', '套数', '数量',
   '多少', '几张', '几个', '到哪一步了', '到哪一步', '进度', '状态', '的订单', '订单',
   '其中', '这些', '那些', '只看', '再', '帮我', '请', '一下', '了', '吗', '呢', '的',
-  '所有', '全部', '名下', '相关', '有关',
+  '所有', '全部', '名下', '相关', '有关', '之间', '期间', '以内', '之内', '到', '至',
 ]
 
 /** 从查询句里剥掉功能词，剩下的作为关键词（客户名/游戏名/订单号） */
 export function extractQueryKeyword(text: string): string {
   // 「客户」仅作功能词时清洗，避免误伤含客户二字的客户名
-  let s = text.replace(/查看客户|客户名下|客户所有|客户全部/g, ' ')
+  let s = text.replace(/查看客户|客户名下|客户所有|客户全部|客人/g, ' ')
   s = s.replace(/(^|\s)客户(?=\s|$)/g, ' ')
+  // 剥离显式日期表达式，避免把日期数字当成关键词
+  s = s
+    .replace(/\d{4}\s*[-/年.]\s*\d{1,2}\s*[-/月.]\s*\d{1,2}日?/g, ' ')
+    .replace(/\d{1,2}\s*月\s*\d{1,2}\s*[日号]?/g, ' ')
+    .replace(/(?:\d{4}\s*[-/年.]\s*)?\d{1,2}\s*月份?/g, ' ')
+    .replace(/\d{4}\s*年/g, ' ')
+    .replace(/第?\s*[1-4一二三四]\s*季度|Q[1-4]/gi, ' ')
+    .replace(/上半年|下半年/g, ' ')
   for (const w of [
     '上个月', '上月', '这个月', '本月', '今年', '去年', '未发货', '没发货', '还没发',
     '出货逾期', '逾期', '临近出货', '交期临近', '交期', '临近', '快到期', '部分发货', '发了一部分', '未发完',
@@ -226,11 +331,11 @@ export function extractQueryKeyword(text: string): string {
   }
   s = s.replace(/最近\s*\d{1,3}\s*天/g, ' ')
   for (const w of QUERY_STOPWORDS) s = s.split(w).join(' ')
-  return s.replace(/[，。？?！!、：:；;「」『』“”"'（）()]/g, ' ').replace(/\s+/g, ' ').trim()
+  return s.replace(/[，。？?！!、：:；;「」『』“”"'（）()~—–-]/g, ' ').replace(/\s+/g, ' ').trim()
 }
 
 const COMPARE_RE = /超过|大于|多于|少于|低于|不少于|不低于|不超过|不高于|至少|至多|以上|以下|大于等于|小于等于/
-const STATS_RE = /多少个|多少单|数量|合计|总计|总数|一共/
+const STATS_RE = /多少个|多少单|多少套|几套|数量|合计|总计|总数|一共|统计|下单量|下单数|下了多少/
 const NUM_UNIT_RE = /\d+(?:\.\d+)?\s*(?:张|套|个|元|块)/
 
 /** 复杂数值/统计问法判定：命中则优先 LLM，本地规则不截胡整句当关键词 */
@@ -291,7 +396,8 @@ export function parseOrderQueryFilter(text: string, today: string): OrderQueryFi
   const qty = parseQuantityCondition(text)
   if (qty) { Object.assign(filter, qty); filter.labels.push(...qty.labels) }
   if (STATS_RE.test(text)) filter.countOnly = true
-  filter.keyword = needsLlmQuery(text) ? '' : extractQueryKeyword(text)
+  const hasNumericCompare = COMPARE_RE.test(text) || (NUM_UNIT_RE.test(text) && STATS_RE.test(text))
+  filter.keyword = hasNumericCompare ? '' : extractQueryKeyword(text)
   if (filter.keyword) filter.labels.push(`关键词「${filter.keyword}」`)
   return filter
 }

@@ -61,11 +61,60 @@ export const DEFAULT_FACE_ARTWORK_SETTINGS: FaceArtworkSettings = {
   flipY: false,
 }
 
-export type FaceArtworkUrls = Partial<Record<FaceArtworkSlot, string>>
-export type FaceArtworkNames = Partial<Record<FaceArtworkSlot, string>>
+export type FaceArtworkSide = 'outer' | 'inner'
+
+export const FACE_ARTWORK_SIDE_LABELS: Record<FaceArtworkSide, string> = {
+  outer: '外面',
+  inner: '内面',
+}
+
+export type FaceArtworkKey = FaceArtworkSlot | `${FaceArtworkSlot}:inner`
+
+export type FaceArtworkUrls = Partial<Record<FaceArtworkKey, string>>
+export type FaceArtworkNames = Partial<Record<FaceArtworkKey, string>>
 export type FaceArtworkSettingsBySlot = Partial<
-  Record<FaceArtworkSlot, FaceArtworkSettings>
+  Record<FaceArtworkKey, FaceArtworkSettings>
 >
+
+export function faceArtworkKey(
+  slot: FaceArtworkSlot,
+  side: FaceArtworkSide = 'outer',
+): FaceArtworkKey {
+  return side === 'inner' ? `${slot}:inner` : slot
+}
+
+export function parseFaceArtworkKey(key: string): {
+  slot: FaceArtworkSlot
+  side: FaceArtworkSide
+} {
+  if (key.endsWith(':inner')) {
+    return {
+      slot: key.slice(0, -':inner'.length) as FaceArtworkSlot,
+      side: 'inner',
+    }
+  }
+  return { slot: key as FaceArtworkSlot, side: 'outer' }
+}
+
+export function formatFaceArtworkLabel(
+  slot: FaceArtworkSlot,
+  side: FaceArtworkSide = 'outer',
+): string {
+  return `${FACE_ARTWORK_LABELS[slot]}（${FACE_ARTWORK_SIDE_LABELS[side]}）`
+}
+
+export function countUploadedArtworkSides(
+  urls: FaceArtworkUrls,
+  slots: readonly FaceArtworkSlot[],
+): { outer: number; inner: number; total: number } {
+  let outer = 0
+  let inner = 0
+  for (const slot of slots) {
+    if (urls[faceArtworkKey(slot, 'outer')]) outer += 1
+    if (urls[faceArtworkKey(slot, 'inner')]) inner += 1
+  }
+  return { outer, inner, total: outer + inner }
+}
 
 const BOX_SLOTS: FaceArtworkSlot[] = ['front', 'back', 'left', 'right', 'top', 'bottom']
 const FLAT_SLOTS: FaceArtworkSlot[] = ['front', 'back']

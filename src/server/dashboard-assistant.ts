@@ -706,6 +706,8 @@ async function runDashboardAssistantInner(input: {
         deliveryOverdue: filter.deliveryOverdue || undefined,
         deliveryDueSoon: filter.deliveryDueSoon || undefined,
         partialUnfinished: filter.partialUnfinished || undefined,
+        createdFrom: filter.createdFrom ?? undefined,
+        createdTo: filter.createdTo ?? undefined,
         minSets: filter.quantityKind === 'sets' ? filter.minQuantity ?? undefined : undefined,
         maxSets: filter.quantityKind === 'sets' ? filter.maxQuantity ?? undefined : undefined,
         minCardsPerSet: filter.quantityKind === 'cardsPerSet' ? filter.minQuantity ?? undefined : undefined,
@@ -713,12 +715,45 @@ async function runDashboardAssistantInner(input: {
         minAmount: filter.quantityKind === 'amount' ? filter.minQuantity ?? undefined : undefined,
         maxAmount: filter.quantityKind === 'amount' ? filter.maxQuantity ?? undefined : undefined,
       })
-      const inRange = orders.filter((o) => {
-        const created = o.createdAt.slice(0, 10)
-        if (filter.createdFrom && created < filter.createdFrom) return false
-        if (filter.createdTo && created > filter.createdTo) return false
-        return true
-      })
+      const includeCancelled = filter.statuses.includes('cancelled')
+      const inRange =
+        filter.countOnly && !includeCancelled
+          ? orders.filter((o) => o.status !== 'cancelled')
+          : orders
+
+      const totalSetsAll = inRange.reduce((s, o) => s + o.totalSets, 0)
+      const shippedSetsAll = inRange.reduce((s, o) => s + o.shippedSets, 0)
+      const byCustomer = new Map<
+        string,
+        { name: string; count: number; sets: number; shipped: number; amountByCur: Record<string, number> }
+      >()
+      for (const o of inRange) {
+        const cur = byCustomer.get(o.customerId) ?? {
+          name: o.customerName,
+          count: 0,
+          sets: 0,
+          shipped: 0,
+          amountByCur: {},
+        }
+        cur.count += 1
+        cur.sets += o.totalSets
+        cur.shipped += o.shippedSets
+        if (isAdmin && o.totalAmount !== null) {
+          const c = o.currency || 'USD'
+          cur.amountByCur[c] = (cur.amountByCur[c] ?? 0) + o.totalAmount
+        }
+        byCustomer.set(o.customerId, cur)
+      }
+      const customerSummaryLines = [...byCustomer.values()]
+        .sort((a, b) => b.sets - a.sets || b.count - a.count)
+        .slice(0, 8)
+        .map((c) => {
+          const amt = Object.entries(c.amountByCur)
+            .map(([cur, v]) => `${cur} ${v.toLocaleString()}`)
+            .join(' + ')
+          return `${c.name}：${c.count} 单 · ${c.sets.toLocaleString()} 套（已发 ${c.shipped.toLocaleString()} 套）${amt ? ` · ${amt}` : ''}`
+        })
+
       const cards = inRange.slice(0, 10).map((o) => ({
         id: o.id,
         code: o.code,
@@ -733,6 +768,12 @@ async function runDashboardAssistantInner(input: {
         subContractsDelivered: o.subContractsDelivered,
         href: `/orders/${o.id}`,
       }))
+      const ordersParams = new URLSearchParams()
+      if (filter.keyword) ordersParams.set('q', filter.keyword)
+      if (filter.createdFrom) ordersParams.set('from', filter.createdFrom)
+      if (filter.createdTo) ordersParams.set('to', filter.createdTo)
+      const ordersHref = ordersParams.toString() ? `/orders?${ordersParams.toString()}` : '/orders'
+
       return emptyReply({
         intent: result.intent,
         engine,
@@ -740,13 +781,17 @@ async function runDashboardAssistantInner(input: {
           inRange.length === 0
             ? '没有符合条件的订单。可以换个说法，或去掉部分条件再查。'
             : filter.countOnly
-              ? `符合条件的订单共 ${inRange.length} 个${inRange.length > cards.length ? `，先列最靠前的 ${cards.length} 个` : ''}。`
-              : `找到 ${inRange.length} 个订单${inRange.length > cards.length ? `，先列最靠前的 ${cards.length} 个` : ''}。可以追问「其中未发货的」或「第一单详情」。`,
+              ? `符合条件的订单共 ${inRange.length} 单，累计 ${totalSetsAll.toLocaleString()} 套（已发 ${shippedSetsAll.toLocaleString()} 套）${inRange.length > cards.length ? `，先列最靠前的 ${cards.length} 个` : ''}。`
+              : `找到 ${inRange.length} 个订单（共 ${totalSetsAll.toLocaleString()} 套）${inRange.length > cards.length ? `，先列最靠前的 ${cards.length} 个` : ''}。可以追问「其中未发货的」或「第一单详情」。`,
+        summaryLines: filter.countOnly && customerSummaryLines.length > 0 ? customerSummaryLines : [],
         filterLabels: filter.labels,
         orders: cards,
         orderTotal: inRange.length,
         orderFilter: filter,
-        links: [{ href: '/orders', label: '去订单列表' }],
+        links: [
+          { href: ordersHref, label: '在订单列表查看' },
+          { href: '/products', label: '去游戏商品库' },
+        ],
         warnings,
       })
     }

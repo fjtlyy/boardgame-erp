@@ -62,14 +62,20 @@ import {
   type DielineCalibrationProfile,
 } from '@/lib/dieline/calibration'
 import {
+  countUploadedArtworkSides,
   DEFAULT_FACE_ARTWORK_SETTINGS,
   FACE_ARTWORK_LABELS,
+  FACE_ARTWORK_SIDE_LABELS,
+  faceArtworkKey,
   faceArtworkSlotsForTemplate,
+  formatFaceArtworkLabel,
   primaryFaceArtworkSlot,
   type FaceArtworkFit,
+  type FaceArtworkKey,
   type FaceArtworkNames,
   type FaceArtworkSettings,
   type FaceArtworkSettingsBySlot,
+  type FaceArtworkSide,
   type FaceArtworkSlot,
   type FaceArtworkUrls,
 } from '@/lib/dieline/face-artwork'
@@ -758,6 +764,7 @@ export function BoxTool() {
     useState<FaceArtworkSettingsBySlot>({})
   const [selectedFaceSlot, setSelectedFaceSlot] =
     useState<FaceArtworkSlot>('front')
+  const [activeFaceSide, setActiveFaceSide] = useState<FaceArtworkSide>('outer')
 
   const [favorites, setFavorites] = useState<V2TemplateId[]>([])
   const [customMaterials, setCustomMaterials] = useState<DielineMaterial[]>([])
@@ -1421,12 +1428,14 @@ export function BoxTool() {
   const effectiveFaceSlot = faceSlots.includes(selectedFaceSlot)
     ? selectedFaceSlot
     : primaryFaceSlot
+  const effectiveFaceKey = faceArtworkKey(effectiveFaceSlot, activeFaceSide)
+  const artworkSideCounts = countUploadedArtworkSides(faceArtworkUrls, faceSlots)
   const artworkUrl =
     faceArtworkUrls[primaryFaceSlot] ??
     faceSlots.map((slot) => faceArtworkUrls[slot]).find(Boolean) ??
     null
   const selectedFaceSettings =
-    faceArtworkSettings[effectiveFaceSlot] ?? DEFAULT_FACE_ARTWORK_SETTINGS
+    faceArtworkSettings[effectiveFaceKey] ?? DEFAULT_FACE_ARTWORK_SETTINGS
 
   useEffect(
     () => () => {
@@ -1435,34 +1444,74 @@ export function BoxTool() {
     [],
   )
 
-  function setFaceArtwork(slot: FaceArtworkSlot, file: File) {
-    const previous = faceArtworkUrls[slot]
-    if (previous) URL.revokeObjectURL(previous)
+  function revokeUrlIfUnused(
+    urls: FaceArtworkUrls,
+    targetUrl: string | undefined,
+    omitKey: FaceArtworkKey,
+  ) {
+    if (!targetUrl) return
+    const stillUsed = Object.entries(urls).some(([k, v]) => k !== omitKey && v === targetUrl)
+    if (!stillUsed) URL.revokeObjectURL(targetUrl)
+  }
+
+  function setFaceArtwork(
+    slot: FaceArtworkSlot,
+    file: File,
+    side: FaceArtworkSide = activeFaceSide,
+  ) {
+    const key = faceArtworkKey(slot, side)
+    const previous = faceArtworkUrls[key]
+    revokeUrlIfUnused(faceArtworkUrls, previous, key)
+    const nextUrl = URL.createObjectURL(file)
     setFaceArtworkUrls((current) => ({
       ...current,
-      [slot]: URL.createObjectURL(file),
+      [key]: nextUrl,
     }))
-    setFaceArtworkNames((current) => ({ ...current, [slot]: file.name }))
+    setFaceArtworkNames((current) => ({ ...current, [key]: file.name }))
     setSelectedFaceSlot(slot)
   }
 
-  function clearFaceArtwork(slot: FaceArtworkSlot) {
-    const previous = faceArtworkUrls[slot]
-    if (previous) URL.revokeObjectURL(previous)
+  function clearFaceArtwork(
+    slot: FaceArtworkSlot,
+    side: FaceArtworkSide = activeFaceSide,
+  ) {
+    const key = faceArtworkKey(slot, side)
+    const previous = faceArtworkUrls[key]
+    revokeUrlIfUnused(faceArtworkUrls, previous, key)
     setFaceArtworkUrls((current) => {
       const next = { ...current }
-      delete next[slot]
+      delete next[key]
       return next
     })
     setFaceArtworkNames((current) => {
       const next = { ...current }
-      delete next[slot]
+      delete next[key]
       return next
     })
   }
 
+  function clearSideFaceArtwork(side: FaceArtworkSide) {
+    const nextUrls: FaceArtworkUrls = { ...faceArtworkUrls }
+    const nextNames: FaceArtworkNames = { ...faceArtworkNames }
+    const removedUrls: string[] = []
+    faceSlots.forEach((slot) => {
+      const key = faceArtworkKey(slot, side)
+      if (nextUrls[key]) {
+        removedUrls.push(nextUrls[key] as string)
+        delete nextUrls[key]
+      }
+      delete nextNames[key]
+    })
+    const remaining = new Set(Object.values(nextUrls))
+    new Set(removedUrls).forEach((u) => {
+      if (!remaining.has(u)) URL.revokeObjectURL(u)
+    })
+    setFaceArtworkUrls(nextUrls)
+    setFaceArtworkNames(nextNames)
+  }
+
   function clearAllFaceArtwork() {
-    Object.values(faceArtworkUrls).forEach((url) => {
+    new Set(Object.values(faceArtworkUrls)).forEach((url) => {
       if (url) URL.revokeObjectURL(url)
     })
     setFaceArtworkUrls({})
@@ -1470,14 +1519,18 @@ export function BoxTool() {
   }
 
   function copyPrimaryArtworkToAllFaces() {
-    const sourceUrl = faceArtworkUrls[primaryFaceSlot]
+    const sourceKey = faceArtworkKey(primaryFaceSlot, activeFaceSide)
+    const sourceUrl = faceArtworkUrls[sourceKey]
     if (!sourceUrl) return
     const nextUrls: FaceArtworkUrls = { ...faceArtworkUrls }
     const nextNames: FaceArtworkNames = { ...faceArtworkNames }
     faceSlots.forEach((slot) => {
-      if (slot === primaryFaceSlot || nextUrls[slot]) return
-      nextUrls[slot] = sourceUrl
-      nextNames[slot] = faceArtworkNames[primaryFaceSlot] ?? '主面图稿'
+      const key = faceArtworkKey(slot, activeFaceSide)
+      if (slot === primaryFaceSlot || nextUrls[key]) return
+      nextUrls[key] = sourceUrl
+      nextNames[key] =
+        faceArtworkNames[sourceKey] ??
+        `主面${FACE_ARTWORK_SIDE_LABELS[activeFaceSide]}图稿`
     })
     setFaceArtworkUrls(nextUrls)
     setFaceArtworkNames(nextNames)
@@ -1486,19 +1539,19 @@ export function BoxTool() {
   function updateFaceSettings(patch: Partial<FaceArtworkSettings>) {
     setFaceArtworkSettings((current) => ({
       ...current,
-      [effectiveFaceSlot]: {
-        ...(current[effectiveFaceSlot] ?? DEFAULT_FACE_ARTWORK_SETTINGS),
+      [effectiveFaceKey]: {
+        ...(current[effectiveFaceKey] ?? DEFAULT_FACE_ARTWORK_SETTINGS),
         ...patch,
       },
     }))
   }
 
   function handleArtworkFile(file: File) {
-    setFaceArtwork(primaryFaceSlot, file)
+    setFaceArtwork(primaryFaceSlot, file, 'outer')
   }
 
   function clearArtwork() {
-    clearFaceArtwork(primaryFaceSlot)
+    clearFaceArtwork(primaryFaceSlot, 'outer')
   }
 
   function switchTemplate(id: V2TemplateId) {
@@ -2231,9 +2284,10 @@ export function BoxTool() {
       setFaceArtwork(
         slot,
         new File([blob], file.fileName, { type: file.mimeType }),
+        activeFaceSide,
       )
       setProjectMsg(
-        `已从订单部件读取图稿「${file.fileName}」v${file.version}，用于 2D 叠加和 3D ${FACE_ARTWORK_LABELS[slot]}`,
+        `已从订单部件读取图稿「${file.fileName}」v${file.version}，用于 2D 叠加和 3D ${formatFaceArtworkLabel(slot, activeFaceSide)}`,
       )
     } catch (error) {
       setProjectMsg(error instanceof Error ? error.message : '读取订单图稿失败')
@@ -3024,16 +3078,40 @@ export function BoxTool() {
         </Card>
 
         <Card>
-          <CardHeader>
-            <CardTitle className="text-base">每面 3D 图稿</CardTitle>
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+            <CardTitle className="text-base">每面 3D 图稿（外面 / 内面）</CardTitle>
+            <div className="inline-flex overflow-hidden rounded-full border">
+              {(['outer', 'inner'] as const).map((side) => {
+                const count = side === 'outer' ? artworkSideCounts.outer : artworkSideCounts.inner
+                const active = activeFaceSide === side
+                return (
+                  <button
+                    key={side}
+                    type="button"
+                    onClick={() => setActiveFaceSide(side)}
+                    className={`px-3 py-1 text-xs ${
+                      active
+                        ? 'bg-primary font-semibold text-primary-foreground'
+                        : 'text-muted-foreground hover:bg-muted'
+                    }`}
+                  >
+                    {FACE_ARTWORK_SIDE_LABELS[side]}
+                    {count > 0 ? ` (${count})` : ''}
+                  </button>
+                )
+              })}
+            </div>
           </CardHeader>
           <CardContent className="space-y-3">
             <p className="text-xs text-muted-foreground">
-              当前模板有 {faceSlots.length} 个可贴图面。主面图稿同时用于 2D 叠加检查；每面可单独设置覆盖、完整放入、拉伸、旋转和翻转。图稿只用于屏幕预览，不写入 PDF/SVG/DXF。
+              当前模板有 {faceSlots.length} 个可贴图面，可分别设置<strong>外面</strong>与<strong>内面</strong>（旋转盒身或展开折页即可看到内面图稿）。主面外面图稿同时用于 2D 叠加检查；图稿只用于屏幕预览，不写入 PDF/SVG/DXF。
             </p>
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
               {faceSlots.map((slot) => {
-                const url = faceArtworkUrls[slot]
+                const key = faceArtworkKey(slot, activeFaceSide)
+                const url = faceArtworkUrls[key]
+                const hasOuter = Boolean(faceArtworkUrls[faceArtworkKey(slot, 'outer')])
+                const hasInner = Boolean(faceArtworkUrls[faceArtworkKey(slot, 'inner')])
                 const selected = effectiveFaceSlot === slot
                 return (
                   <div
@@ -3053,19 +3131,31 @@ export function BoxTool() {
                           无图
                         </span>
                       )}
-                      <span className="min-w-0">
-                        <span className="block text-sm font-medium">
-                          {FACE_ARTWORK_LABELS[slot]}
-                          {slot === primaryFaceSlot ? '（主面）' : ''}
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-1 text-sm font-medium">
+                          <span className="truncate">
+                            {FACE_ARTWORK_LABELS[slot]}
+                            {slot === primaryFaceSlot ? '（主面）' : ''}
+                          </span>
+                          {hasOuter ? (
+                            <span className="shrink-0 rounded bg-emerald-500/15 px-1 text-[10px] text-emerald-700">
+                              外✓
+                            </span>
+                          ) : null}
+                          {hasInner ? (
+                            <span className="shrink-0 rounded bg-sky-500/15 px-1 text-[10px] text-sky-700">
+                              内✓
+                            </span>
+                          ) : null}
                         </span>
                         <span className="block truncate text-xs text-muted-foreground">
-                          {faceArtworkNames[slot] ?? '尚未上传'}
+                          {FACE_ARTWORK_SIDE_LABELS[activeFaceSide]}：{faceArtworkNames[key] ?? '尚未上传'}
                         </span>
                       </span>
                     </button>
                     <div className="mt-2 flex gap-2">
                       <label className="inline-flex h-8 cursor-pointer items-center rounded-md border px-2 text-xs hover:bg-muted">
-                        {url ? '更换' : '上传'}
+                        {url ? `更换${FACE_ARTWORK_SIDE_LABELS[activeFaceSide]}` : `上传${FACE_ARTWORK_SIDE_LABELS[activeFaceSide]}`}
                         <input
                           type="file"
                           accept="image/png,image/jpeg,image/webp"
@@ -3073,7 +3163,7 @@ export function BoxTool() {
                           onChange={(event) => {
                             const file = event.target.files?.[0]
                             event.target.value = ''
-                            if (file) setFaceArtwork(slot, file)
+                            if (file) setFaceArtwork(slot, file, activeFaceSide)
                           }}
                         />
                       </label>
@@ -3083,7 +3173,7 @@ export function BoxTool() {
                           size="sm"
                           variant="ghost"
                           className="h-8 px-2 text-xs"
-                          onClick={() => clearFaceArtwork(slot)}
+                          onClick={() => clearFaceArtwork(slot, activeFaceSide)}
                         >
                           移除
                         </Button>
@@ -3096,7 +3186,7 @@ export function BoxTool() {
             <div className="grid gap-2 rounded-lg bg-muted/50 p-3 sm:grid-cols-2 lg:grid-cols-4">
               <label className="space-y-1 text-xs">
                 <span className="text-muted-foreground">
-                  {FACE_ARTWORK_LABELS[effectiveFaceSlot]}贴图方式
+                  {formatFaceArtworkLabel(effectiveFaceSlot, activeFaceSide)}贴图方式
                 </span>
                 <select
                   value={selectedFaceSettings.fit}
@@ -3149,10 +3239,23 @@ export function BoxTool() {
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={!faceArtworkUrls[primaryFaceSlot]}
+                disabled={!faceArtworkUrls[faceArtworkKey(primaryFaceSlot, activeFaceSide)]}
                 onClick={copyPrimaryArtworkToAllFaces}
               >
-                主面图稿复制到未设置面
+                主面{FACE_ARTWORK_SIDE_LABELS[activeFaceSide]}复制到未设置面
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={
+                  (activeFaceSide === 'outer'
+                    ? artworkSideCounts.outer
+                    : artworkSideCounts.inner) === 0
+                }
+                onClick={() => clearSideFaceArtwork(activeFaceSide)}
+              >
+                清除{FACE_ARTWORK_SIDE_LABELS[activeFaceSide]}图稿
               </Button>
               <Button
                 type="button"

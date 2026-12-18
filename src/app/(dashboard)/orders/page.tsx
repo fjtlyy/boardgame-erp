@@ -35,9 +35,15 @@ export default async function OrdersListPage(props: {
     .filter(Boolean) as OrderStatus[]
 
   const keyword = (get('q') ?? '').trim()
+  const createdFrom = (get('from') ?? '').trim()
+  const createdTo = (get('to') ?? '').trim()
+  const customerId = (get('customerId') ?? '').trim()
   const initialView = get('view') === 'mindmap' ? 'mindmap' : 'table'
   const filter: OrderListFilter = {
     keyword: keyword || undefined,
+    customerId: customerId || undefined,
+    createdFrom: /^\d{4}-\d{2}-\d{2}$/.test(createdFrom) ? createdFrom : undefined,
+    createdTo: /^\d{4}-\d{2}-\d{2}$/.test(createdTo) ? createdTo : undefined,
     statuses: statuses.length ? statuses : undefined,
     exceptions: isOn('exceptions'),
     overdue: isOn('overdue'),
@@ -56,6 +62,9 @@ export default async function OrdersListPage(props: {
   }
   const hasFilter =
     !!keyword ||
+    !!filter.customerId ||
+    !!filter.createdFrom ||
+    !!filter.createdTo ||
     !!filter.statuses ||
     !!filter.exceptions ||
     !!filter.overdue ||
@@ -90,6 +99,9 @@ export default async function OrdersListPage(props: {
 
   const activeFilters: string[] = []
   if (keyword) activeFilters.push(`关键词=${keyword}`)
+  if (filter.createdFrom || filter.createdTo) {
+    activeFilters.push(`下单日期=${filter.createdFrom ?? '不限'}~${filter.createdTo ?? '不限'}`)
+  }
   if (statuses.length) {
     activeFilters.push(
       '状态=' + statuses.map((s) => ORDER_STATUS_LABELS[s] ?? s).join(' / '),
@@ -144,9 +156,9 @@ export default async function OrdersListPage(props: {
         </Button>
       </div>
 
-      <form method="get" action="/orders" className="flex items-center gap-2 max-w-md">
+      <form method="get" action="/orders" className="flex flex-wrap items-center gap-2">
         {initialView === 'mindmap' && <input type="hidden" name="view" value="mindmap" />}
-        <div className="relative flex-1">
+        <div className="relative min-w-60 flex-1 max-w-md">
           <Search className="size-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
           <Input
             name="q"
@@ -155,15 +167,44 @@ export default async function OrdersListPage(props: {
             className="pl-8"
           />
         </div>
+        <Input
+          type="date"
+          name="from"
+          defaultValue={filter.createdFrom ?? ''}
+          aria-label="下单开始日期"
+          className="w-36"
+        />
+        <span className="text-xs text-muted-foreground">至</span>
+        <Input
+          type="date"
+          name="to"
+          defaultValue={filter.createdTo ?? ''}
+          aria-label="下单结束日期"
+          className="w-36"
+        />
         <Button type="submit" variant="outline">
           搜索
         </Button>
-        {keyword && (
+        {(keyword || filter.createdFrom || filter.createdTo) && (
           <Button asChild variant="ghost">
             <Link href="/orders">清除</Link>
           </Button>
         )}
       </form>
+      {(filter.createdFrom || filter.createdTo || keyword) && orders.length > 0 && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+          <span>
+            当前页统计：共 <strong className="text-foreground">{orders.length}</strong> 单
+            {pageResult.total > orders.length ? `（总筛选 ${pageResult.total} 单）` : ''}
+          </span>
+          <span>
+            总套数 <strong className="text-foreground">{orders.reduce((s, o) => s + o.totalSets, 0).toLocaleString()}</strong> 套
+          </span>
+          <span>
+            已发 <strong className="text-foreground">{orders.reduce((s, o) => s + o.shippedSets, 0).toLocaleString()}</strong> 套
+          </span>
+        </div>
+      )}
 
       <OrdersView
         initialView={initialView}

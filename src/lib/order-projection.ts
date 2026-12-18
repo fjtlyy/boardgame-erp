@@ -98,7 +98,7 @@ export function buildOrderProjection(
     const componentId = it.id?.trim() || `__item_${index}`
     const group = it.productGroup?.trim() || null
     const groupKey = group ?? `__solo__:${componentId}`
-    const productName = group ? it.productName?.trim() || null : null
+    const productName = it.productName?.trim() || null
     let line = lines.get(groupKey)
     if (!line) {
       line = {
@@ -167,8 +167,12 @@ export type OrderLineStatRow = {
   customerName?: string | null
   orderCount: number
   totalSets: number
-  /** 有依据的行金额合计（多行订单行金额为空，不计入） */
+  /** 有依据的行金额合计（多行订单行金额为空，不计入；多币种时不推荐直接使用，改看 amountByCurrency） */
   lineAmountTotal: number
+  /** 分币种行金额合计（仅统计有依据行） */
+  amountByCurrency: Record<string, number>
+  /** 是否存在多币种混算 */
+  hasMixedCurrency: boolean
   /** 行金额有值的行数 / 总行数，提示金额覆盖率 */
   amountLineCount: number
   lineCount: number
@@ -184,6 +188,7 @@ export function summarizeOrderLines(
     orderId: string
     sets: number
     lineAmount: number | null
+    currency?: string | null
   }>,
 ): OrderLineStatRow[] {
   const byKey = new Map<string, OrderLineStatRow & { orders: Set<string> }>()
@@ -201,6 +206,8 @@ export function summarizeOrderLines(
         orderCount: 0,
         totalSets: 0,
         lineAmountTotal: 0,
+        amountByCurrency: {},
+        hasMixedCurrency: false,
         amountLineCount: 0,
         lineCount: 0,
         orders: new Set(),
@@ -213,9 +220,15 @@ export function summarizeOrderLines(
     if (typeof l.lineAmount === 'number') {
       row.lineAmountTotal += l.lineAmount
       row.amountLineCount += 1
+      const cur = l.currency?.trim().toUpperCase() || 'USD'
+      row.amountByCurrency[cur] = (row.amountByCurrency[cur] ?? 0) + l.lineAmount
     }
   }
   return [...byKey.values()]
-    .map(({ orders, ...row }) => ({ ...row, orderCount: orders.size }))
+    .map(({ orders, ...row }) => ({
+      ...row,
+      orderCount: orders.size,
+      hasMixedCurrency: Object.keys(row.amountByCurrency).length > 1,
+    }))
     .sort((a, b) => b.totalSets - a.totalSets)
 }

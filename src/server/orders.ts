@@ -571,6 +571,11 @@ export type OrderListFilter = {
   maxCardsPerSet?: number
   minAmount?: number
   maxAmount?: number
+  /** 按客户精确过滤 */
+  customerId?: string
+  /** 下单/创建日期区间（含，YYYY-MM-DD，按上海时区） */
+  createdFrom?: string
+  createdTo?: string
 }
 
 async function buildOrderListWhere(filter?: OrderListFilter): Promise<{ where: string[]; params: unknown[] }> {
@@ -583,6 +588,15 @@ async function buildOrderListWhere(filter?: OrderListFilter): Promise<{ where: s
 
   if (filter?.statuses?.length) {
     where.push(`o.status::text = ANY(${P(filter.statuses)})`)
+  }
+  if (filter?.customerId) {
+    where.push(`o.customer_id = ${P(filter.customerId)}`)
+  }
+  if (filter?.createdFrom) {
+    where.push(`(o.created_at AT TIME ZONE 'Asia/Shanghai')::date >= ${P(filter.createdFrom)}::date`)
+  }
+  if (filter?.createdTo) {
+    where.push(`(o.created_at AT TIME ZONE 'Asia/Shanghai')::date <= ${P(filter.createdTo)}::date`)
   }
   const keywordTokens = (filter?.keyword ?? '').split(/[\s,，、;；]+/).map((t) => t.trim()).filter(Boolean)
   for (const token of keywordTokens) {

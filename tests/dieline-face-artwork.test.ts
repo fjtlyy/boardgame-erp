@@ -3,7 +3,11 @@ import { test } from 'vitest'
 
 import {
   artworkDrawRect,
+  countUploadedArtworkSides,
+  faceArtworkKey,
   faceArtworkSlotsForTemplate,
+  formatFaceArtworkLabel,
+  parseFaceArtworkKey,
   primaryFaceArtworkSlot,
 } from '../src/lib/dieline/face-artwork'
 
@@ -63,4 +67,22 @@ test('artwork draw rect supports cover, contain, stretch and rotation', () => {
     width: 25,
     height: 50,
   })
+})
+
+test('face artwork outer/inner key helpers', () => {
+  assert.equal(faceArtworkKey('front'), 'front')
+  assert.equal(faceArtworkKey('front', 'outer'), 'front')
+  assert.equal(faceArtworkKey('front', 'inner'), 'front:inner')
+
+  assert.deepEqual(parseFaceArtworkKey('front'), { slot: 'front', side: 'outer' })
+  assert.deepEqual(parseFaceArtworkKey('front:inner'), { slot: 'front', side: 'inner' })
+
+  assert.equal(formatFaceArtworkLabel('front', 'outer'), '正面（外面）')
+  assert.equal(formatFaceArtworkLabel('top', 'inner'), '顶面 / 盖面（内面）')
+
+  const counts = countUploadedArtworkSides(
+    { front: 'blob:1', back: 'blob:2', 'front:inner': 'blob:3' },
+    ['front', 'back', 'left', 'right'],
+  )
+  assert.deepEqual(counts, { outer: 2, inner: 1, total: 3 })
 })

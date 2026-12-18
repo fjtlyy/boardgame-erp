@@ -9,9 +9,10 @@ import { BOX_TYPE_LABELS, type BoxDieline, type CardDieline, type RigidBoxDielin
 import {
   artworkDrawRect,
   DEFAULT_FACE_ARTWORK_SETTINGS,
+  faceArtworkKey,
+  type FaceArtworkKey,
   type FaceArtworkSettings,
   type FaceArtworkSettingsBySlot,
-  type FaceArtworkSlot,
   type FaceArtworkUrls,
 } from '@/lib/dieline/face-artwork'
 import type { Dieline3dSpec } from '@/lib/dieline/types'
@@ -60,20 +61,20 @@ function makePanelTexture(title: string, subtitle: string, colors: [string, stri
 
 function useArtworkTextures(urls: FaceArtworkUrls) {
   const [loaded, setLoaded] = useState<
-    Partial<Record<FaceArtworkSlot, { url: string; texture: THREE.Texture }>>
+    Partial<Record<FaceArtworkKey, { url: string; texture: THREE.Texture }>>
   >({})
   const entriesKey = Object.entries(urls)
     .filter(([, url]) => Boolean(url))
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([slot, url]) => `${slot}:${url}`)
+    .map(([slot, url]) => `${slot}=${url}`)
     .join('|')
 
   useEffect(() => {
     const entries = entriesKey
       ? entriesKey.split('|').map((entry) => {
-          const separator = entry.indexOf(':')
+          const separator = entry.indexOf('=')
           return [
-            entry.slice(0, separator) as FaceArtworkSlot,
+            entry.slice(0, separator) as FaceArtworkKey,
             entry.slice(separator + 1),
           ] as const
         })
@@ -101,9 +102,9 @@ function useArtworkTextures(urls: FaceArtworkUrls) {
 
   return Object.fromEntries(
     Object.entries(loaded)
-      .filter(([slot, item]) => item && urls[slot as FaceArtworkSlot] === item.url)
+      .filter(([slot, item]) => item && urls[slot as FaceArtworkKey] === item.url)
       .map(([slot, item]) => [slot, item?.texture]),
-  ) as Partial<Record<FaceArtworkSlot, THREE.Texture>>
+  ) as Partial<Record<FaceArtworkKey, THREE.Texture>>
 }
 
 function deriveArtworkTexture(
@@ -164,6 +165,8 @@ function Panel({
   rotation = [0, 0, 0],
   texture,
   artworkSettings = DEFAULT_FACE_ARTWORK_SETTINGS,
+  innerTexture,
+  innerArtworkSettings = DEFAULT_FACE_ARTWORK_SETTINGS,
   color = '#2f80ed',
   showEdges,
   opacity = 1,
@@ -174,6 +177,8 @@ function Panel({
   rotation?: Vec3
   texture?: THREE.Texture | null
   artworkSettings?: FaceArtworkSettings
+  innerTexture?: THREE.Texture | null
+  innerArtworkSettings?: FaceArtworkSettings
   color?: string
   showEdges: boolean
   opacity?: number
@@ -185,11 +190,19 @@ function Panel({
         : null,
     [artworkSettings, height, texture, width],
   )
+  const derivedInnerTexture = useMemo(
+    () =>
+      innerTexture
+        ? deriveArtworkTexture(innerTexture, width, height, innerArtworkSettings)
+        : null,
+    [height, innerArtworkSettings, innerTexture, width],
+  )
   useEffect(
     () => () => {
       if (derivedTexture && derivedTexture !== texture) derivedTexture.dispose()
+      if (derivedInnerTexture && derivedInnerTexture !== innerTexture) derivedInnerTexture.dispose()
     },
-    [derivedTexture, texture],
+    [derivedInnerTexture, derivedTexture, innerTexture, texture],
   )
   const materials = useMemo(() => {
     const edge = new THREE.MeshStandardMaterial({ color: '#d8c7aa', roughness: 0.92 })
@@ -201,13 +214,14 @@ function Panel({
       opacity,
     })
     const inside = new THREE.MeshStandardMaterial({
-      color: '#f7f1e5',
-      roughness: 0.95,
+      color: derivedInnerTexture ? '#ffffff' : '#f7f1e5',
+      map: derivedInnerTexture ?? undefined,
+      roughness: derivedInnerTexture ? 0.62 : 0.95,
       transparent: opacity < 1,
       opacity,
     })
     return [edge, edge, edge, edge, outside, inside]
-  }, [color, derivedTexture, opacity])
+  }, [color, derivedInnerTexture, derivedTexture, opacity])
 
   useEffect(
     () => () => {
@@ -323,20 +337,42 @@ function BoxModel({
   const rightTexture = faceTextures.right ?? textures.side
   const topTexture = faceTextures.top ?? textures.top
   const bottomTexture = faceTextures.bottom ?? null
+  const frontInner = faceTextures[faceArtworkKey('front', 'inner')] ?? null
+  const backInner = faceTextures[faceArtworkKey('back', 'inner')] ?? null
+  const leftInner = faceTextures[faceArtworkKey('left', 'inner')] ?? null
+  const rightInner = faceTextures[faceArtworkKey('right', 'inner')] ?? null
+  const topInner = faceTextures[faceArtworkKey('top', 'inner')] ?? null
+  const bottomInner = faceTextures[faceArtworkKey('bottom', 'inner')] ?? null
   const isMailer = dieline.boxType === 'mailer'
 
   return (
     <group>
       {/* Bottom / base */}
-      <mesh position={[0, 0, 0]} castShadow receiveShadow>
-        <boxGeometry args={[L, 0.65, W]} />
-        <meshStandardMaterial color={bottomTexture ? "#ffffff" : "#e9ddc9"} map={bottomTexture ?? undefined} roughness={0.92} />
-        {showEdges ? <Edges color="#334155" threshold={15} /> : null}
-      </mesh>
+      <Panel
+        width={L}
+        height={W}
+        position={[0, 0, 0]}
+        rotation={[Math.PI / 2, 0, 0]}
+        texture={bottomTexture}
+        artworkSettings={faceArtworkSettings.bottom}
+        innerTexture={bottomInner}
+        innerArtworkSettings={faceArtworkSettings[faceArtworkKey('bottom', 'inner')]}
+        color="#e9ddc9"
+        showEdges={showEdges}
+      />
 
       {/* Front wall + glue flap */}
       <group position={[0, 0, W / 2]} rotation={[wallAngle, 0, 0]}>
-        <Panel width={L} height={H} position={[0, H / 2, 0]} texture={frontTexture} artworkSettings={faceArtworkSettings.front} showEdges={showEdges} />
+        <Panel
+          width={L}
+          height={H}
+          position={[0, H / 2, 0]}
+          texture={frontTexture}
+          artworkSettings={faceArtworkSettings.front}
+          innerTexture={frontInner}
+          innerArtworkSettings={faceArtworkSettings[faceArtworkKey('front', 'inner')]}
+          showEdges={showEdges}
+        />
         {!isMailer && dieline.glueFlapMm > 0 ? (
           <group position={[-L / 2, H / 2, -0.8]} rotation={[0, deg(-flapFold * 90), 0]}>
             <Panel
@@ -358,7 +394,10 @@ function BoxModel({
           height={H}
           position={[0, H / 2, 0]}
           rotation={[0, Math.PI, 0]}
-          texture={backTexture} artworkSettings={faceArtworkSettings.back}
+          texture={backTexture}
+          artworkSettings={faceArtworkSettings.back}
+          innerTexture={backInner}
+          innerArtworkSettings={faceArtworkSettings[faceArtworkKey('back', 'inner')]}
           showEdges={showEdges}
         />
         <group position={[0, H, 0]} rotation={[lidAngle, 0, 0]}>
@@ -367,7 +406,10 @@ function BoxModel({
             height={W}
             position={[0, W / 2, 0]}
             rotation={[0, Math.PI, 0]}
-            texture={topTexture} artworkSettings={faceArtworkSettings.top}
+            texture={topTexture}
+            artworkSettings={faceArtworkSettings.top}
+            innerTexture={topInner}
+            innerArtworkSettings={faceArtworkSettings[faceArtworkKey('top', 'inner')]}
             showEdges={showEdges}
           />
           {isMailer ? (
@@ -377,7 +419,10 @@ function BoxModel({
                   width={H}
                   height={W}
                   position={[-H / 2, 0, 0]}
-                  texture={leftTexture} artworkSettings={faceArtworkSettings.left}
+                  texture={leftTexture}
+                  artworkSettings={faceArtworkSettings.left}
+                  innerTexture={leftInner}
+                  innerArtworkSettings={faceArtworkSettings[faceArtworkKey('left', 'inner')]}
                   showEdges={showEdges}
                 />
               </group>
@@ -386,7 +431,10 @@ function BoxModel({
                   width={H}
                   height={W}
                   position={[H / 2, 0, 0]}
-                  texture={rightTexture} artworkSettings={faceArtworkSettings.right}
+                  texture={rightTexture}
+                  artworkSettings={faceArtworkSettings.right}
+                  innerTexture={rightInner}
+                  innerArtworkSettings={faceArtworkSettings[faceArtworkKey('right', 'inner')]}
                   showEdges={showEdges}
                 />
               </group>
@@ -413,7 +461,14 @@ function BoxModel({
             height={H}
             position={[0, H / 2, 0]}
             rotation={[0, sign > 0 ? Math.PI / 2 : -Math.PI / 2, 0]}
-            texture={sign > 0 ? rightTexture : leftTexture} artworkSettings={sign > 0 ? faceArtworkSettings.right : faceArtworkSettings.left}
+            texture={sign > 0 ? rightTexture : leftTexture}
+            artworkSettings={sign > 0 ? faceArtworkSettings.right : faceArtworkSettings.left}
+            innerTexture={sign > 0 ? rightInner : leftInner}
+            innerArtworkSettings={
+              sign > 0
+                ? faceArtworkSettings[faceArtworkKey('right', 'inner')]
+                : faceArtworkSettings[faceArtworkKey('left', 'inner')]
+            }
             showEdges={showEdges}
           />
           {!isMailer ? (
@@ -452,7 +507,7 @@ function RigidTray({
   W: number
   H: number
   y: number
-  faceTextures: Partial<Record<FaceArtworkSlot, THREE.Texture>>
+  faceTextures: Partial<Record<FaceArtworkKey, THREE.Texture>>
   faceArtworkSettings: FaceArtworkSettingsBySlot
   prefix: 'lid' | 'base'
   fallbackTexture?: THREE.Texture | null
@@ -470,18 +525,47 @@ function RigidTray({
   const leftSlot = prefix === 'lid' ? 'lid_left' : 'base_left'
   const rightSlot = prefix === 'lid' ? 'lid_right' : 'base_right'
   const topTexture = faceTextures[topSlot] ?? fallbackTexture ?? null
+  const topInnerTexture = faceTextures[faceArtworkKey(topSlot, 'inner')] ?? null
   return (
     <group position={[0, y, 0]}>
-      <mesh castShadow receiveShadow>
-        <boxGeometry args={[L, 1.6, W]} />
-        <meshStandardMaterial color={topTexture ? '#ffffff' : color} map={topTexture ?? undefined} roughness={0.62} />
-        {showEdges ? <Edges color="#334155" threshold={15} /> : null}
-      </mesh>
+      <Panel
+        width={L}
+        height={W}
+        position={[0, 0, 0]}
+        rotation={flipWalls ? [-Math.PI / 2, 0, 0] : [Math.PI / 2, 0, 0]}
+        texture={topTexture}
+        artworkSettings={faceArtworkSettings[topSlot]}
+        innerTexture={topInnerTexture}
+        innerArtworkSettings={faceArtworkSettings[faceArtworkKey(topSlot, 'inner')]}
+        color={color}
+        showEdges={showEdges}
+      />
       <group position={[0, 0, W / 2]} rotation={[wallSign * wallAngle, 0, 0]}>
-        <Panel width={L} height={H} position={[0, wallY, 0]} texture={faceTextures[frontSlot] ?? fallbackTexture} artworkSettings={faceArtworkSettings[frontSlot]} color={color} showEdges={showEdges} />
+        <Panel
+          width={L}
+          height={H}
+          position={[0, wallY, 0]}
+          texture={faceTextures[frontSlot] ?? fallbackTexture}
+          artworkSettings={faceArtworkSettings[frontSlot]}
+          innerTexture={faceTextures[faceArtworkKey(frontSlot, 'inner')]}
+          innerArtworkSettings={faceArtworkSettings[faceArtworkKey(frontSlot, 'inner')]}
+          color={color}
+          showEdges={showEdges}
+        />
       </group>
       <group position={[0, 0, -W / 2]} rotation={[-wallSign * wallAngle, 0, 0]}>
-        <Panel width={L} height={H} position={[0, wallY, 0]} rotation={[0, Math.PI, 0]} texture={faceTextures[backSlot] ?? fallbackTexture} artworkSettings={faceArtworkSettings[backSlot]} color={color} showEdges={showEdges} />
+        <Panel
+          width={L}
+          height={H}
+          position={[0, wallY, 0]}
+          rotation={[0, Math.PI, 0]}
+          texture={faceTextures[backSlot] ?? fallbackTexture}
+          artworkSettings={faceArtworkSettings[backSlot]}
+          innerTexture={faceTextures[faceArtworkKey(backSlot, 'inner')]}
+          innerArtworkSettings={faceArtworkSettings[faceArtworkKey(backSlot, 'inner')]}
+          color={color}
+          showEdges={showEdges}
+        />
       </group>
       {([1, -1] as const).map((sign) => (
         <group key={sign} position={[sign * L / 2, 0, 0]} rotation={[0, 0, sign > 0 ? -wallSign * wallAngle : wallSign * wallAngle]}>
@@ -492,6 +576,8 @@ function RigidTray({
             rotation={[0, sign > 0 ? Math.PI / 2 : -Math.PI / 2, 0]}
             texture={faceTextures[sign > 0 ? rightSlot : leftSlot] ?? fallbackTexture}
             artworkSettings={faceArtworkSettings[sign > 0 ? rightSlot : leftSlot]}
+            innerTexture={faceTextures[faceArtworkKey(sign > 0 ? rightSlot : leftSlot, 'inner')]}
+            innerArtworkSettings={faceArtworkSettings[faceArtworkKey(sign > 0 ? rightSlot : leftSlot, 'inner')]}
             color={color}
             showEdges={showEdges}
           />
@@ -687,6 +773,29 @@ function V2ModelScene({
   const bottomSettings = faceArtworkSettings.bottom ?? faceArtworkSettings.base_bottom
   const spineArtwork = faceTextures.spine ?? null
   const innerArtwork = faceTextures.inner ?? null
+  const frontInnerArtwork =
+    faceTextures[faceArtworkKey('front', 'inner')] ??
+    faceTextures[faceArtworkKey('cover', 'inner')] ??
+    innerArtwork
+  const frontInnerSettings =
+    faceArtworkSettings[faceArtworkKey('front', 'inner')] ??
+    faceArtworkSettings[faceArtworkKey('cover', 'inner')] ??
+    faceArtworkSettings.inner
+  const backInnerArtwork =
+    faceTextures[faceArtworkKey('back', 'inner')] ??
+    faceTextures[faceArtworkKey('back_cover', 'inner')] ??
+    null
+  const backInnerSettings =
+    faceArtworkSettings[faceArtworkKey('back', 'inner')] ??
+    faceArtworkSettings[faceArtworkKey('back_cover', 'inner')]
+  const leftInnerArtwork = faceTextures[faceArtworkKey('left', 'inner')] ?? null
+  const leftInnerSettings = faceArtworkSettings[faceArtworkKey('left', 'inner')]
+  const rightInnerArtwork = faceTextures[faceArtworkKey('right', 'inner')] ?? null
+  const rightInnerSettings = faceArtworkSettings[faceArtworkKey('right', 'inner')]
+  const topInnerArtwork = faceTextures[faceArtworkKey('top', 'inner')] ?? null
+  const topInnerSettings = faceArtworkSettings[faceArtworkKey('top', 'inner')]
+  const bottomInnerArtwork = faceTextures[faceArtworkKey('bottom', 'inner')] ?? null
+  const bottomInnerSettings = faceArtworkSettings[faceArtworkKey('bottom', 'inner')]
   const op = xray ? 0.52 : 1
   const wallFold = deg(clamp01(fold / 0.55) * 90)
   const topFold = deg(clamp01((fold - 0.55) / 0.45) * 90)
@@ -701,15 +810,15 @@ function V2ModelScene({
     return (
       <group>
         {/* 外套筒 */}
-        <Panel width={sW} height={sL} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={bottomArtwork} artworkSettings={bottomSettings} color="#1e3a8a" opacity={op * 0.85} showEdges={showEdges} />
-        <Panel width={sW} height={sL} position={[0, sH, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={topArtwork ?? artwork} artworkSettings={topSettings ?? artworkSettings} color="#2563eb" opacity={op * 0.85} showEdges={showEdges} />
-        <Panel width={sH} height={sL} position={[-sW / 2, sH / 2, 0]} rotation={[-Math.PI / 2, Math.PI / 2, 0]} texture={leftArtwork} artworkSettings={leftSettings} color="#1d4ed8" opacity={op * 0.85} showEdges={showEdges} />
-        <Panel width={sH} height={sL} position={[sW / 2, sH / 2, 0]} rotation={[-Math.PI / 2, -Math.PI / 2, 0]} texture={rightArtwork} artworkSettings={rightSettings} color="#1d4ed8" opacity={op * 0.85} showEdges={showEdges} />
+        <Panel width={sW} height={sL} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={bottomArtwork} artworkSettings={bottomSettings} innerTexture={bottomInnerArtwork} innerArtworkSettings={bottomInnerSettings} color="#1e3a8a" opacity={op * 0.85} showEdges={showEdges} />
+        <Panel width={sW} height={sL} position={[0, sH, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={topArtwork ?? artwork} artworkSettings={topSettings ?? artworkSettings} innerTexture={topInnerArtwork ?? frontInnerArtwork} innerArtworkSettings={topInnerSettings ?? frontInnerSettings} color="#2563eb" opacity={op * 0.85} showEdges={showEdges} />
+        <Panel width={sH} height={sL} position={[-sW / 2, sH / 2, 0]} rotation={[-Math.PI / 2, Math.PI / 2, 0]} texture={leftArtwork} artworkSettings={leftSettings} innerTexture={leftInnerArtwork} innerArtworkSettings={leftInnerSettings} color="#1d4ed8" opacity={op * 0.85} showEdges={showEdges} />
+        <Panel width={sH} height={sL} position={[sW / 2, sH / 2, 0]} rotation={[-Math.PI / 2, -Math.PI / 2, 0]} texture={rightArtwork} artworkSettings={rightSettings} innerTexture={rightInnerArtwork} innerArtworkSettings={rightInnerSettings} color="#1d4ed8" opacity={op * 0.85} showEdges={showEdges} />
         {/* 内抽屉 */}
         <group position={[0, t, slideZ]}>
           <Panel width={W} height={L} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} color="#e2e8f0" opacity={op} showEdges={showEdges} />
-          <Panel width={W} height={H} position={[0, H / 2, L / 2]} texture={artwork} artworkSettings={artworkSettings} color="#cbd5e1" opacity={op} showEdges={showEdges} />
-          <Panel width={W} height={H} position={[0, H / 2, -L / 2]} rotation={[0, Math.PI, 0]} texture={backArtwork} artworkSettings={backSettings} color="#cbd5e1" opacity={op} showEdges={showEdges} />
+          <Panel width={W} height={H} position={[0, H / 2, L / 2]} texture={artwork} artworkSettings={artworkSettings} innerTexture={frontInnerArtwork} innerArtworkSettings={frontInnerSettings} color="#cbd5e1" opacity={op} showEdges={showEdges} />
+          <Panel width={W} height={H} position={[0, H / 2, -L / 2]} rotation={[0, Math.PI, 0]} texture={backArtwork} artworkSettings={backSettings} innerTexture={backInnerArtwork} innerArtworkSettings={backInnerSettings} color="#cbd5e1" opacity={op} showEdges={showEdges} />
           <Panel width={H} height={L} position={[-W / 2, H / 2, 0]} rotation={[-Math.PI / 2, Math.PI / 2, 0]} color="#cbd5e1" opacity={op} showEdges={showEdges} />
           <Panel width={H} height={L} position={[W / 2, H / 2, 0]} rotation={[-Math.PI / 2, -Math.PI / 2, 0]} color="#cbd5e1" opacity={op} showEdges={showEdges} />
         </group>
@@ -727,7 +836,7 @@ function V2ModelScene({
     return (
       <group>
         {/* 底层板 + 内盒 */}
-        <Panel width={coverW} height={coverL} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={backArtwork} artworkSettings={backSettings} color="#1e293b" opacity={op} showEdges={showEdges} />
+        <Panel width={coverW} height={coverL} position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={backArtwork} artworkSettings={backSettings} innerTexture={backInnerArtwork} innerArtworkSettings={backInnerSettings} color="#1e293b" opacity={op} showEdges={showEdges} />
         <group position={[0, t, 0]}>
           <Panel width={W} height={H} position={[0, H / 2, L / 2]} color="#f8fafc" opacity={op} showEdges={showEdges} />
           <Panel width={W} height={H} position={[0, H / 2, -L / 2]} color="#f8fafc" opacity={op} showEdges={showEdges} />
@@ -736,9 +845,9 @@ function V2ModelScene({
         </group>
         {/* 书脊 + 翻盖 + 磁吸舌 */}
         <group position={[-coverW / 2, spineH / 2, 0]}>
-          <Panel width={spineH} height={coverL} position={[0, 0, 0]} rotation={[-Math.PI / 2, Math.PI / 2, 0]} texture={spineArtwork} artworkSettings={faceArtworkSettings.spine} color="#0f172a" opacity={op} showEdges={showEdges} />
+          <Panel width={spineH} height={coverL} position={[0, 0, 0]} rotation={[-Math.PI / 2, Math.PI / 2, 0]} texture={spineArtwork} artworkSettings={faceArtworkSettings.spine} innerTexture={faceTextures[faceArtworkKey('spine', 'inner')]} innerArtworkSettings={faceArtworkSettings[faceArtworkKey('spine', 'inner')]} color="#0f172a" opacity={op} showEdges={showEdges} />
           <group position={[0, spineH / 2, 0]} rotation={[0, 0, lidAngle]}>
-            <Panel width={coverW} height={coverL} position={[coverW / 2, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} artworkSettings={artworkSettings} color="#2563eb" opacity={op} showEdges={showEdges} />
+            <Panel width={coverW} height={coverL} position={[coverW / 2, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={artwork} artworkSettings={artworkSettings} innerTexture={frontInnerArtwork} innerArtworkSettings={frontInnerSettings} color="#2563eb" opacity={op} showEdges={showEdges} />
             <group position={[coverW, 0, 0]} rotation={[0, 0, -flapAngle]}>
               <Panel width={flapMm} height={coverL} position={[flapMm / 2, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} texture={innerArtwork} artworkSettings={faceArtworkSettings.inner} color={hasMagnet ? '#1d4ed8' : '#3b82f6'} opacity={op} showEdges={showEdges} />
             </group>
@@ -755,10 +864,10 @@ function V2ModelScene({
       <group>
         {/* 四壁围绕 L x W */}
         <group position={[0, H / 2, 0]}>
-          <Panel width={L} height={H} position={[0, 0, W / 2]} texture={artwork} artworkSettings={artworkSettings} color="#b45309" opacity={op} showEdges={showEdges} />
-          <Panel width={L} height={H} position={[0, 0, -W / 2]} rotation={[0, Math.PI, 0]} texture={backArtwork} artworkSettings={backSettings} color="#b45309" opacity={op} showEdges={showEdges} />
-          <Panel width={W} height={H} position={[-L / 2, 0, 0]} rotation={[0, -Math.PI / 2, 0]} texture={leftArtwork} artworkSettings={leftSettings} color="#d97706" opacity={op} showEdges={showEdges} />
-          <Panel width={W} height={H} position={[L / 2, 0, 0]} rotation={[0, Math.PI / 2, 0]} texture={rightArtwork} artworkSettings={rightSettings} color="#d97706" opacity={op} showEdges={showEdges} />
+          <Panel width={L} height={H} position={[0, 0, W / 2]} texture={artwork} artworkSettings={artworkSettings} innerTexture={frontInnerArtwork} innerArtworkSettings={frontInnerSettings} color="#b45309" opacity={op} showEdges={showEdges} />
+          <Panel width={L} height={H} position={[0, 0, -W / 2]} rotation={[0, Math.PI, 0]} texture={backArtwork} artworkSettings={backSettings} innerTexture={backInnerArtwork} innerArtworkSettings={backInnerSettings} color="#b45309" opacity={op} showEdges={showEdges} />
+          <Panel width={W} height={H} position={[-L / 2, 0, 0]} rotation={[0, -Math.PI / 2, 0]} texture={leftArtwork} artworkSettings={leftSettings} innerTexture={leftInnerArtwork} innerArtworkSettings={leftInnerSettings} color="#d97706" opacity={op} showEdges={showEdges} />
+          <Panel width={W} height={H} position={[L / 2, 0, 0]} rotation={[0, Math.PI / 2, 0]} texture={rightArtwork} artworkSettings={rightSettings} innerTexture={rightInnerArtwork} innerArtworkSettings={rightInnerSettings} color="#d97706" opacity={op} showEdges={showEdges} />
           {/* 顶底摇盖 */}
           <group position={[0, H / 2, W / 2]} rotation={[-topFold, 0, 0]}>
             <Panel width={L} height={flapH} position={[0, flapH / 2, 0]} color="#d97706" opacity={op} showEdges={showEdges} />
