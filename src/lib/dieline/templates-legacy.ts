@@ -15,7 +15,7 @@ import {
 } from './types'
 
 const BOX_TITLES: Record<BoxDieline['boxType'], { zh: string; en: string }> = {
-  tuck_end: { zh: '双插盒', en: 'Reverse Tuck Carton' },
+  tuck_end: { zh: '双插盒（反插/纸卡盒）', en: 'Reverse Tuck End (RTE) Card Tuck Box' },
   lock_bottom: { zh: '扣底盒', en: 'Snap Lock Bottom Box' },
   mailer: { zh: '飞机盒', en: 'FEFCO 0427 Mailer' },
 }

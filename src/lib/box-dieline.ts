@@ -12,7 +12,7 @@
 export type BoxType = 'tuck_end' | 'lock_bottom' | 'mailer'
 
 export const BOX_TYPE_LABELS: Record<BoxType, string> = {
-  tuck_end: '双插盒',
+  tuck_end: '双插盒（反插/纸卡盒）',
   lock_bottom: '扣底盒',
   mailer: '飞机盒',
 }
@@ -97,7 +97,7 @@ function polygonAreaM2(points: Point[]) {
 function validate(input: BoxDielineInput) {
   const values = [
     ['长度 L', input.lengthMm, 30, 600],
-    ['宽度 W', input.widthMm, 20, 500],
+    ['盒深 W', input.widthMm, 15, 500],
     ['高度 H', input.heightMm, 15, 400],
   ] as const
   for (const [label, value, min, max] of values) {
@@ -134,7 +134,7 @@ function tuckLikeDieline(input: BoxDielineInput, lockBottom: boolean): BoxDielin
   const bodyBottom = topDepth + H
   const dustTop = bodyTop - dust
   const dustBottom = bodyBottom + dust
-  const tongueInset = Math.min(18, L * 0.14)
+  const tongueInset = Math.min(6, L * 0.07)
 
   const panels: DielinePanel[] = [
     { code: 'glue', name: '粘口', x: x0, y: bodyTop, widthMm: glue, heightMm: H, kind: 'glue' },
@@ -142,8 +142,24 @@ function tuckLikeDieline(input: BoxDielineInput, lockBottom: boolean): BoxDielin
     { code: 'front', name: '正面', x: x2, y: bodyTop, widthMm: L, heightMm: H, kind: 'body' },
     { code: 'side_right', name: '侧面', x: x3, y: bodyTop, widthMm: W, heightMm: H, kind: 'body' },
     { code: 'back', name: '背面', x: x4, y: bodyTop, widthMm: L, heightMm: H, kind: 'body' },
-    { code: 'top_lid', name: '上盖', x: x2, y: tongue, widthMm: L, heightMm: W, kind: 'lid' },
-    { code: 'top_tongue', name: '上插舌', x: x2 + tongueInset, y: 0, widthMm: L - tongueInset * 2, heightMm: tongue, kind: 'flap' },
+    {
+      code: 'top_lid',
+      name: '上盖',
+      x: lockBottom ? x2 : x4,
+      y: tongue,
+      widthMm: L,
+      heightMm: W,
+      kind: 'lid',
+    },
+    {
+      code: 'top_tongue',
+      name: '上插舌',
+      x: (lockBottom ? x2 : x4) + tongueInset,
+      y: 0,
+      widthMm: L - tongueInset * 2,
+      heightMm: tongue,
+      kind: 'flap',
+    },
     { code: 'dust_top_left', name: '防尘翼', x: x1, y: dustTop, widthMm: W, heightMm: dust, kind: 'flap' },
     { code: 'dust_top_right', name: '防尘翼', x: x3, y: dustTop, widthMm: W, heightMm: dust, kind: 'flap' },
     {
@@ -152,14 +168,76 @@ function tuckLikeDieline(input: BoxDielineInput, lockBottom: boolean): BoxDielin
       x: x2,
       y: bodyBottom,
       widthMm: L,
-      heightMm: bottomDepth,
+      heightMm: lockBottom ? bottomDepth : W,
       kind: 'base',
     },
+    ...(lockBottom
+      ? []
+      : [
+          {
+            code: 'bottom_tongue',
+            name: '下插舌',
+            x: x2 + tongueInset,
+            y: bodyBottom + W,
+            widthMm: L - tongueInset * 2,
+            heightMm: tongue,
+            kind: 'flap' as const,
+          },
+        ]),
     { code: 'dust_bottom_left', name: '防尘翼', x: x1, y: bodyBottom, widthMm: W, heightMm: dust, kind: 'flap' },
     { code: 'dust_bottom_right', name: '防尘翼', x: x3, y: bodyBottom, widthMm: W, heightMm: dust, kind: 'flap' },
   ]
 
-  const cutOutline = [
+  const notchRadius = Math.min(10, L * 0.14)
+  const notchPoints = (
+    centerX: number,
+    edgeY: number,
+    direction: 1 | -1,
+    reverse = false,
+  ) => {
+    const points = Array.from({ length: 9 }, (_, index) => {
+      const angle = Math.PI - (index / 8) * Math.PI
+      return p(
+        centerX + Math.cos(angle) * notchRadius,
+        edgeY + direction * Math.sin(angle) * notchRadius,
+      )
+    })
+    return reverse ? points.reverse() : points
+  }
+  const dustInset = Math.min(10, W * 0.12)
+  const glueTaper = Math.min(5, H * 0.05)
+  const reverseTuckOutline = [
+    p(x0, bodyTop + glueTaper),
+    p(x1, bodyTop),
+    p(x1 + dustInset, dustTop),
+    p(x2 - dustInset, dustTop),
+    p(x2, bodyTop),
+    ...notchPoints((x2 + x3) / 2, bodyTop, 1),
+    p(x3, bodyTop),
+    p(x3 + dustInset, dustTop),
+    p(x4 - dustInset, dustTop),
+    p(x4, bodyTop),
+    p(x4, tongue),
+    p(x4 + tongueInset, 0),
+    p(x5 - tongueInset, 0),
+    p(x5, tongue),
+    p(x5, bodyBottom),
+    ...notchPoints((x4 + x5) / 2, bodyBottom, -1, true),
+    p(x4, bodyBottom),
+    p(x4 - dustInset, dustBottom),
+    p(x3 + dustInset, dustBottom),
+    p(x3, bodyBottom),
+    p(x3, bodyBottom + W),
+    p(x3 - tongueInset, envelopeHeight),
+    p(x2 + tongueInset, envelopeHeight),
+    p(x2, bodyBottom + W),
+    p(x2, bodyBottom),
+    p(x2 - dustInset, dustBottom),
+    p(x1 + dustInset, dustBottom),
+    p(x1, bodyBottom),
+    p(x0, bodyBottom - glueTaper),
+  ]
+  const cutOutline = lockBottom ? [
     p(x0, bodyTop),
     p(x1, bodyTop),
     p(x1 + Math.min(10, W * 0.12), dustTop),
@@ -191,7 +269,7 @@ function tuckLikeDieline(input: BoxDielineInput, lockBottom: boolean): BoxDielin
     p(x1 + Math.min(10, W * 0.12), dustBottom),
     p(x1, bodyBottom),
     p(x0, bodyBottom),
-  ]
+  ] : reverseTuckOutline
 
   const creases = [
     seg(x1, bodyTop, x1, bodyBottom),
@@ -200,8 +278,12 @@ function tuckLikeDieline(input: BoxDielineInput, lockBottom: boolean): BoxDielin
     seg(x4, bodyTop, x4, bodyBottom),
     seg(x1, bodyTop, x5, bodyTop),
     seg(x1, bodyBottom, x5, bodyBottom),
-    seg(x2, tongue, x3, tongue),
-    seg(x4, tongue, x5, tongue),
+    ...(lockBottom
+      ? [seg(x2, tongue, x3, tongue), seg(x4, tongue, x5, tongue)]
+      : [
+          seg(x4, tongue, x5, tongue),
+          seg(x2, bodyBottom + W, x3, bodyBottom + W),
+        ]),
   ]
 
   const dimensions: DimensionAnnotation[] = [

@@ -142,4 +142,25 @@ describe('box dieline geometry', () => {
     expect(rigidPdf).toContain('/Count 2')
     expect(cardPdf).toContain('CARD DIE-LINE TEMPLATE: 63 x 88 mm')
   })
+
+it('reverse tuck card box 66x91x22.5 matches the reference flat size', () => {
+  const box = buildBoxDieline({
+    boxType: 'tuck_end',
+    lengthMm: 66,
+    widthMm: 22.5,
+    heightMm: 91,
+    thicknessMm: 0.4,
+    glueFlapMm: 14,
+    tongueMm: 17.6,
+  })
+  expect(box.envelopeWidthMm).toBe(191)
+  expect(box.envelopeHeightMm).toBe(171.2)
+  const topLid = box.panels.find((panel) => panel.code === 'top_lid')
+  const bottomLid = box.panels.find((panel) => panel.code === 'bottom')
+  const back = box.panels.find((panel) => panel.code === 'back')
+  const front = box.panels.find((panel) => panel.code === 'front')
+  expect(topLid?.x).toBe(back?.x)
+  expect(bottomLid?.x).toBe(front?.x)
+  expect(box.panels.some((panel) => panel.code === 'bottom_tongue')).toBe(true)
+})
 })

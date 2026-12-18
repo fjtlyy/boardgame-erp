@@ -937,6 +937,7 @@ export function BoxTool() {
       return (
         item.nameZh.toLowerCase().includes(q) ||
         item.nameEn.toLowerCase().includes(q) ||
+        item.summary.toLowerCase().includes(q) ||
         item.id.toLowerCase().includes(q)
       )
     })
@@ -2441,7 +2442,7 @@ export function BoxTool() {
               <Input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="搜索盒型/配件（如：书型盒、0201、筹码、腰封）…"
+                placeholder="搜索盒型/配件（如：反插、纸卡盒、RTE、书型盒、0201）…"
                 className="pl-8"
               />
             </div>
@@ -3218,11 +3219,42 @@ export function BoxTool() {
             </p>
 
             {isLegacyCarton ? (
-              <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-                <NumberField label="长 L (mm)" value={lengthMm} onChange={setLengthMm} min={30} max={600} />
-                <NumberField label="宽 W (mm)" value={widthMm} onChange={setWidthMm} min={20} max={500} />
-                <NumberField label="高 H (mm)" value={heightMm} onChange={setHeightMm} min={15} max={400} />
-                <NumberField label="纸厚 (mm)" value={thicknessMm} onChange={setThicknessMm} min={0.1} max={3} step={0.05} />
+              <div className="space-y-3">
+                {template === 'tuck_end' ? (
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-muted-foreground">卡牌盒常用规格：</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setLengthMm(66)
+                        setWidthMm(22.5)
+                        setHeightMm(91)
+                        setThicknessMm(0.4)
+                        setParam('glueFlapMm', 14)
+                        setParam('tongueMm', 17.6)
+                      }}
+                    >
+                      66×91×22.5 反插卡牌盒
+                    </Button>
+                    <span className="text-muted-foreground">
+                      成品 66（正面宽）×91（高）×22.5（盒深），展开 191×171.2mm
+                    </span>
+                  </div>
+                ) : null}
+                <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
+                  <NumberField label="正面宽 L (mm)" value={lengthMm} onChange={setLengthMm} min={30} max={600} />
+                  <NumberField label="盒深 W (mm)" value={widthMm} onChange={setWidthMm} min={15} max={500} step={0.5} />
+                  <NumberField label="盒高 H (mm)" value={heightMm} onChange={setHeightMm} min={15} max={400} />
+                  <NumberField label="纸厚 (mm)" value={thicknessMm} onChange={setThicknessMm} min={0.1} max={3} step={0.05} />
+                  {template !== 'mailer' ? (
+                    <>
+                      <NumberField label="粘口 (mm)" value={numParam('glueFlapMm', 15)} onChange={setNumParam('glueFlapMm')} min={8} max={40} step={0.1} />
+                      <NumberField label="插舌 (mm)" value={numParam('tongueMm', 16)} onChange={setNumParam('tongueMm')} min={8} max={60} step={0.1} />
+                    </>
+                  ) : null}
+                </div>
               </div>
             ) : null}
 

@@ -83,9 +83,9 @@ export const DIELINE_CATALOG: CatalogItem[] = [
   {
     id: 'tuck_end',
     category: 'packaging',
-    nameZh: '双插盒',
-    nameEn: 'Reverse Tuck Carton',
-    summary: '标准白卡/铜版卡双端插舌折叠盒',
+    nameZh: '双插盒（反插/纸卡盒）',
+    nameEn: 'Reverse Tuck End (RTE) Card Tuck Box',
+    summary: '反插纸卡盒：上盖连背面、下盖连正面，带拇指扣；适合卡牌盒',
     defaultSize: '120×80×40 mm',
     multiPart: false,
     has3d: true,
