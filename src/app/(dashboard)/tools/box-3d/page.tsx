@@ -11,8 +11,8 @@ export default function Box3dPage() {
         <p className="text-xs uppercase tracking-widest text-muted-foreground">Tools</p>
         <h1 className="text-3xl font-semibold tracking-tight">盒型刀线与 3D 预览</h1>
         <p className="max-w-3xl text-muted-foreground">
-          选择双插盒、扣底盒或飞机盒并填写成品尺寸，自动生成带尺寸标注的刀线图，
-          再用 Three.js / WebGL 按压线铰链折叠成 3D 实物预览，可下载 SVG、DXF 和 PNG 发给工厂核对。
+          选择双插盒、扣底盒、飞机盒、天地盒或卡牌并填写成品尺寸，自动生成带尺寸标注的刀线图，
+          再用 Three.js / WebGL 做 3D 实物预览，可下载固定公司信息的 1:1 PDF、SVG、DXF 和 PNG 发给工厂核对。
         </p>
       </header>
       <BoxTool />

@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'vitest'
 
-import { buildBoxDieline, dielineToDxf, dielineToSvg } from '@/lib/box-dieline'
+import {
+  buildBoxDieline,
+  buildCardDieline,
+  buildRigidBoxDieline,
+  cardToDxf,
+  cardToSvg,
+  dielineToDxf,
+  dielineToSvg,
+  rigidPartToDxf,
+  rigidPartToSvg,
+} from '@/lib/box-dieline'
+import { boxDielineToPdf, cardToPdf, rigidBoxToPdf } from '@/lib/dieline-pdf'
 
 describe('box dieline geometry', () => {
   it('builds a tuck-end envelope from panel dimensions', () => {
@@ -79,5 +90,56 @@ describe('box dieline geometry', () => {
     expect(() =>
       buildBoxDieline({ boxType: 'tuck_end', lengthMm: 10, widthMm: 80, heightMm: 40 }),
     ).toThrow('长度 L')
+  })
+
+  it('builds card bleed and safe geometry with matching corner radii', () => {
+    const card = buildCardDieline({ widthMm: 63, heightMm: 88, radiusMm: 3, bleedMm: 3, safeMm: 3 })
+    expect(card).toMatchObject({
+      bleedWidthMm: 69,
+      bleedHeightMm: 94,
+      bleedRadiusMm: 6,
+      safeWidthMm: 57,
+      safeHeightMm: 82,
+      safeRadiusMm: 0,
+    })
+    expect(cardToSvg(card)).toContain('id="BLEED"')
+    expect(cardToDxf(card)).toContain('CARD 63x88 R3')
+  })
+
+  it('derives the rigid-box base from board thickness and clearance', () => {
+    const rigid = buildRigidBoxDieline({
+      lengthMm: 150,
+      widthMm: 100,
+      heightMm: 50,
+      boardThicknessMm: 2,
+      turnInMm: 15,
+      bleedMm: 3,
+    })
+    expect(rigid.base).toMatchObject({ lengthMm: 145, widthMm: 95, heightMm: 48 })
+    expect(rigid.lid.envelopeWidthMm).toBe(280)
+    expect(rigid.lid.envelopeHeightMm).toBe(230)
+    expect(rigidPartToSvg(rigid, rigid.lid)).toContain('id="BLEED"')
+    expect(rigidPartToDxf(rigid.base)).toContain('RIGID BASE 145x95x48')
+  })
+
+  it('exports 1:1 vector PDFs with fixed company information and calibration', async () => {
+    const boxPdf = await boxDielineToPdf(
+      buildBoxDieline({ boxType: 'tuck_end', lengthMm: 120, widthMm: 80, heightMm: 40 }),
+    ).text()
+    const cardPdf = await cardToPdf(
+      buildCardDieline({ widthMm: 63, heightMm: 88, radiusMm: 3 }),
+    ).text()
+    const rigidPdf = await rigidBoxToPdf(
+      buildRigidBoxDieline({ lengthMm: 150, widthMm: 100, heightMm: 50, boardThicknessMm: 2 }),
+    ).text()
+
+    for (const pdf of [boxPdf, cardPdf, rigidPdf]) {
+      expect(pdf.startsWith('%PDF-1.4')).toBe(true)
+      expect(pdf).toContain('HAOCHI TRADING')
+      expect(pdf).toContain('100 mm calibration ruler')
+      expect(pdf).toContain('/MediaBox')
+    }
+    expect(rigidPdf).toContain('/Count 2')
+    expect(cardPdf).toContain('CARD DIE-LINE TEMPLATE: 63 x 88 mm')
   })
 })

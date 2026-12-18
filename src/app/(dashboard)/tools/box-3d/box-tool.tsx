@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Box, Download, ImageUp, Play, RotateCcw } from 'lucide-react'
+import { Box, Download, FileText, ImageUp, Play, RotateCcw } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -15,12 +15,20 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import {
-  BOX_TYPE_LABELS,
+  DIELINE_TEMPLATE_LABELS,
   buildBoxDieline,
+  buildCardDieline,
+  buildRigidBoxDieline,
+  cardToDxf,
+  cardToSvg,
   dielineToDxf,
   dielineToSvg,
+  rigidPartToDxf,
+  rigidPartToSvg,
   type BoxType,
+  type DielineTemplate,
 } from '@/lib/box-dieline'
+import { boxDielineToPdf, cardToPdf, rigidBoxToPdf } from '@/lib/dieline-pdf'
 
 import { BoxView } from './box-view'
 
@@ -63,12 +71,34 @@ function NumberField({
   )
 }
 
+const CARD_PRESETS = [
+  { label: 'Poker 63×88', width: 63, height: 88, radius: 3 },
+  { label: 'Bridge 57×87', width: 57, height: 87, radius: 3 },
+  { label: 'Tarot 70×120', width: 70, height: 120, radius: 3 },
+  { label: 'Mini 45×68', width: 45, height: 68, radius: 2.5 },
+]
+
 export function BoxTool() {
-  const [boxType, setBoxType] = useState<BoxType>('tuck_end')
+  const [template, setTemplate] = useState<DielineTemplate>('tuck_end')
   const [lengthMm, setLengthMm] = useState(120)
   const [widthMm, setWidthMm] = useState(80)
   const [heightMm, setHeightMm] = useState(40)
   const [thicknessMm, setThicknessMm] = useState(0.5)
+
+  const [rigidLengthMm, setRigidLengthMm] = useState(150)
+  const [rigidWidthMm, setRigidWidthMm] = useState(100)
+  const [rigidHeightMm, setRigidHeightMm] = useState(50)
+  const [boardThicknessMm, setBoardThicknessMm] = useState(2)
+  const [turnInMm, setTurnInMm] = useState(15)
+  const [rigidBleedMm, setRigidBleedMm] = useState(3)
+  const [rigidPart, setRigidPart] = useState<'lid' | 'base'>('lid')
+
+  const [cardWidthMm, setCardWidthMm] = useState(63)
+  const [cardHeightMm, setCardHeightMm] = useState(88)
+  const [cardRadiusMm, setCardRadiusMm] = useState(3)
+  const [cardBleedMm, setCardBleedMm] = useState(3)
+  const [cardSafeMm, setCardSafeMm] = useState(3)
+
   const [fold, setFold] = useState(1)
   const [lid, setLid] = useState(0)
   const [showDimensions, setShowDimensions] = useState(true)
@@ -78,29 +108,95 @@ export function BoxTool() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const animationRef = useRef<number | null>(null)
 
+  const isBox = template !== 'rigid' && template !== 'card'
+  const boxType = isBox ? (template as BoxType) : 'tuck_end'
+
   const result = useMemo(() => {
     try {
+      if (template === 'card') {
+        return {
+          dieline: null,
+          rigid: null,
+          card: buildCardDieline({
+            widthMm: cardWidthMm,
+            heightMm: cardHeightMm,
+            radiusMm: cardRadiusMm,
+            bleedMm: cardBleedMm,
+            safeMm: cardSafeMm,
+          }),
+          error: '',
+        }
+      }
+      if (template === 'rigid') {
+        return {
+          dieline: null,
+          card: null,
+          rigid: buildRigidBoxDieline({
+            lengthMm: rigidLengthMm,
+            widthMm: rigidWidthMm,
+            heightMm: rigidHeightMm,
+            boardThicknessMm,
+            turnInMm,
+            bleedMm: rigidBleedMm,
+          }),
+          error: '',
+        }
+      }
       return {
+        card: null,
+        rigid: null,
         dieline: buildBoxDieline({ boxType, lengthMm, widthMm, heightMm, thicknessMm }),
         error: '',
       }
     } catch (error) {
       return {
         dieline: null,
+        card: null,
+        rigid: null,
         error: error instanceof Error ? error.message : '尺寸参数不正确',
       }
     }
-  }, [boxType, lengthMm, widthMm, heightMm, thicknessMm])
+  }, [
+    template,
+    boxType,
+    lengthMm,
+    widthMm,
+    heightMm,
+    thicknessMm,
+    rigidLengthMm,
+    rigidWidthMm,
+    rigidHeightMm,
+    boardThicknessMm,
+    turnInMm,
+    rigidBleedMm,
+    cardWidthMm,
+    cardHeightMm,
+    cardRadiusMm,
+    cardBleedMm,
+    cardSafeMm,
+  ])
 
-  const dieline = result.dieline
-  const svg = useMemo(() => (dieline ? dielineToSvg(dieline) : ''), [dieline])
+  const { dieline, card, rigid } = result
+  const activeRigidPart = rigid ? rigid[rigidPart] : null
+  const svg = useMemo(() => {
+    if (dieline) return dielineToSvg(dieline)
+    if (card) return cardToSvg(card)
+    if (rigid && activeRigidPart) return rigidPartToSvg(rigid, activeRigidPart)
+    return ''
+  }, [dieline, card, rigid, activeRigidPart])
   const svgUrl = useMemo(
     () => (svg ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` : ''),
     [svg],
   )
   const fileBase = dieline
     ? `${dieline.boxType}-${dieline.lengthMm}x${dieline.widthMm}x${dieline.heightMm}-dieline`
-    : 'box-dieline'
+    : card
+      ? `card-${card.widthMm}x${card.heightMm}-R${card.radiusMm}-dieline`
+      : rigid
+        ? `rigid-box-${rigid.lid.lengthMm}x${rigid.lid.widthMm}x${rigid.lid.heightMm}-dieline`
+        : 'dieline'
+  const warnings = dieline?.warnings ?? card?.warnings ?? rigid?.warnings ?? []
+  const hasPreview = Boolean(dieline || card || rigid)
 
   useEffect(
     () => () => {
@@ -125,16 +221,48 @@ export function BoxTool() {
   }
 
   function reset() {
-    setBoxType('tuck_end')
+    setTemplate('tuck_end')
     setLengthMm(120)
     setWidthMm(80)
     setHeightMm(40)
     setThicknessMm(0.5)
+    setRigidLengthMm(150)
+    setRigidWidthMm(100)
+    setRigidHeightMm(50)
+    setBoardThicknessMm(2)
+    setTurnInMm(15)
+    setRigidBleedMm(3)
+    setRigidPart('lid')
+    setCardWidthMm(63)
+    setCardHeightMm(88)
+    setCardRadiusMm(3)
+    setCardBleedMm(3)
+    setCardSafeMm(3)
     setFold(1)
     setLid(0)
     setShowDimensions(true)
     setShowEdges(true)
     setAutoRotate(false)
+  }
+
+  function downloadPdf() {
+    if (dieline) downloadBlob(boxDielineToPdf(dieline), `${fileBase}-1to1.pdf`)
+    else if (card) downloadBlob(cardToPdf(card), `${fileBase}-1to1.pdf`)
+    else if (rigid) downloadBlob(rigidBoxToPdf(rigid), `${fileBase}-1to1.pdf`)
+  }
+
+  function downloadDxf() {
+    const dxf = dieline
+      ? dielineToDxf(dieline)
+      : card
+        ? cardToDxf(card)
+        : rigid && activeRigidPart
+          ? rigidPartToDxf(activeRigidPart)
+          : ''
+    if (dxf) {
+      const suffix = rigid ? `-${rigidPart}` : ''
+      downloadBlob(new Blob([dxf], { type: 'application/dxf' }), `${fileBase}${suffix}.dxf`)
+    }
   }
 
   return (
@@ -144,44 +272,102 @@ export function BoxTool() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <Box className="size-5" />
-              盒型与尺寸
+              模板与尺寸
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-5">
             <p className="rounded-lg bg-muted/60 p-3 text-sm leading-6 text-muted-foreground">
-              先选盒型并填写成品长、宽、高，系统会同步生成带尺寸标注的刀线图和 3D 实物预览。
-              当前是报价预览模板，粘口、插舌、防尘翼等参数生产前需工厂确认。
+              选择白卡盒、天地盒或卡牌，系统同步生成带尺寸标注的刀线图、3D 预览和固定公司信息的
+              1:1 矢量 PDF。当前为报价预览模板，生产前需工厂确认。
             </p>
 
             <div className="space-y-1.5">
-              <Label>盒型</Label>
-              <Select value={boxType} onValueChange={(value) => setBoxType(value as BoxType)}>
+              <Label>模板</Label>
+              <Select value={template} onValueChange={(value) => setTemplate(value as DielineTemplate)}>
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {(Object.keys(BOX_TYPE_LABELS) as BoxType[]).map((type) => (
+                  {(Object.keys(DIELINE_TEMPLATE_LABELS) as DielineTemplate[]).map((type) => (
                     <SelectItem key={type} value={type}>
-                      {BOX_TYPE_LABELS[type]}
+                      {DIELINE_TEMPLATE_LABELS[type]}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-              <NumberField label="长 L (mm)" value={lengthMm} onChange={setLengthMm} min={30} max={600} />
-              <NumberField label="宽 W (mm)" value={widthMm} onChange={setWidthMm} min={20} max={500} />
-              <NumberField label="高 H (mm)" value={heightMm} onChange={setHeightMm} min={15} max={400} />
-              <NumberField
-                label="纸厚 (mm)"
-                value={thicknessMm}
-                onChange={setThicknessMm}
-                min={0.1}
-                max={3}
-                step={0.05}
-              />
-            </div>
+            {isBox ? (
+              <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+                <NumberField label="长 L (mm)" value={lengthMm} onChange={setLengthMm} min={30} max={600} />
+                <NumberField label="宽 W (mm)" value={widthMm} onChange={setWidthMm} min={20} max={500} />
+                <NumberField label="高 H (mm)" value={heightMm} onChange={setHeightMm} min={15} max={400} />
+                <NumberField label="纸厚 (mm)" value={thicknessMm} onChange={setThicknessMm} min={0.1} max={3} step={0.05} />
+              </div>
+            ) : null}
+
+            {template === 'rigid' ? (
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
+                  <NumberField label="天盖长 L (mm)" value={rigidLengthMm} onChange={setRigidLengthMm} min={40} max={500} />
+                  <NumberField label="天盖宽 W (mm)" value={rigidWidthMm} onChange={setRigidWidthMm} min={40} max={400} />
+                  <NumberField label="天盖高 H (mm)" value={rigidHeightMm} onChange={setRigidHeightMm} min={15} max={200} />
+                  <NumberField label="包边 (mm)" value={turnInMm} onChange={setTurnInMm} min={8} max={30} />
+                  <NumberField label="出血 (mm)" value={rigidBleedMm} onChange={setRigidBleedMm} min={0} max={10} step={0.5} />
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-sm">
+                  <span className="text-muted-foreground">灰板厚度（自动算地盒）</span>
+                  {[1.5, 2, 2.5].map((value) => (
+                    <Button
+                      key={value}
+                      type="button"
+                      size="sm"
+                      variant={boardThicknessMm === value ? 'default' : 'outline'}
+                      onClick={() => setBoardThicknessMm(value)}
+                    >
+                      {value.toFixed(1)}mm
+                    </Button>
+                  ))}
+                </div>
+                <div className="flex gap-2">
+                  <Button type="button" size="sm" variant={rigidPart === 'lid' ? 'default' : 'outline'} onClick={() => setRigidPart('lid')}>
+                    天盖刀线
+                  </Button>
+                  <Button type="button" size="sm" variant={rigidPart === 'base' ? 'default' : 'outline'} onClick={() => setRigidPart('base')}>
+                    地盒刀线
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+
+            {template === 'card' ? (
+              <div className="space-y-4">
+                <div className="flex flex-wrap gap-2">
+                  {CARD_PRESETS.map((preset) => (
+                    <Button
+                      key={preset.label}
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setCardWidthMm(preset.width)
+                        setCardHeightMm(preset.height)
+                        setCardRadiusMm(preset.radius)
+                      }}
+                    >
+                      {preset.label}
+                    </Button>
+                  ))}
+                </div>
+                <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
+                  <NumberField label="宽 W (mm)" value={cardWidthMm} onChange={setCardWidthMm} min={20} max={300} step={0.5} />
+                  <NumberField label="高 H (mm)" value={cardHeightMm} onChange={setCardHeightMm} min={20} max={350} step={0.5} />
+                  <NumberField label="圆角 R (mm)" value={cardRadiusMm} onChange={setCardRadiusMm} min={0} max={30} step={0.5} />
+                  <NumberField label="出血 (mm)" value={cardBleedMm} onChange={setCardBleedMm} min={0} max={15} step={0.5} />
+                  <NumberField label="安全边距 (mm)" value={cardSafeMm} onChange={setCardSafeMm} min={0} max={15} step={0.5} />
+                </div>
+              </div>
+            ) : null}
 
             {result.error ? (
               <p className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
@@ -193,9 +379,7 @@ export function BoxTool() {
               <div className="grid grid-cols-2 gap-3 text-sm md:grid-cols-4">
                 <div className="rounded-lg border p-3">
                   <div className="text-muted-foreground">展开包络</div>
-                  <div className="mt-1 font-semibold">
-                    {dieline.envelopeWidthMm} × {dieline.envelopeHeightMm} mm
-                  </div>
+                  <div className="mt-1 font-semibold">{dieline.envelopeWidthMm} × {dieline.envelopeHeightMm} mm</div>
                 </div>
                 <div className="rounded-lg border p-3">
                   <div className="text-muted-foreground">单盒净面积</div>
@@ -212,31 +396,61 @@ export function BoxTool() {
               </div>
             ) : null}
 
+            {rigid && activeRigidPart ? (
+              <div className="grid grid-cols-2 gap-3 text-sm md:grid-cols-4">
+                <div className="rounded-lg border p-3">
+                  <div className="text-muted-foreground">天盖外径</div>
+                  <div className="mt-1 font-semibold">{rigid.lid.lengthMm} × {rigid.lid.widthMm} × {rigid.lid.heightMm} mm</div>
+                </div>
+                <div className="rounded-lg border p-3">
+                  <div className="text-muted-foreground">地盒外径（自动）</div>
+                  <div className="mt-1 font-semibold">{rigid.base.lengthMm} × {rigid.base.widthMm} × {rigid.base.heightMm} mm</div>
+                </div>
+                <div className="rounded-lg border p-3">
+                  <div className="text-muted-foreground">当前展开</div>
+                  <div className="mt-1 font-semibold">{activeRigidPart.envelopeWidthMm} × {activeRigidPart.envelopeHeightMm} mm</div>
+                </div>
+                <div className="rounded-lg border p-3">
+                  <div className="text-muted-foreground">滑动间隙</div>
+                  <div className="mt-1 font-semibold">每边 {rigid.clearancePerSideMm} mm</div>
+                </div>
+              </div>
+            ) : null}
+
+            {card ? (
+              <div className="grid grid-cols-2 gap-3 text-sm md:grid-cols-4">
+                <div className="rounded-lg border p-3">
+                  <div className="text-muted-foreground">裁切尺寸</div>
+                  <div className="mt-1 font-semibold">{card.widthMm} × {card.heightMm} R{card.radiusMm}</div>
+                </div>
+                <div className="rounded-lg border p-3">
+                  <div className="text-muted-foreground">出血尺寸</div>
+                  <div className="mt-1 font-semibold">{card.bleedWidthMm} × {card.bleedHeightMm} R{card.bleedRadiusMm}</div>
+                </div>
+                <div className="rounded-lg border p-3">
+                  <div className="text-muted-foreground">安全区</div>
+                  <div className="mt-1 font-semibold">{card.safeWidthMm} × {card.safeHeightMm} R{card.safeRadiusMm}</div>
+                </div>
+                <div className="rounded-lg border p-3">
+                  <div className="text-muted-foreground">出血 / 安全</div>
+                  <div className="mt-1 font-semibold">{card.bleedMm} / {card.safeMm} mm</div>
+                </div>
+              </div>
+            ) : null}
+
             <div className="space-y-4">
               <div className="grid grid-cols-[84px_1fr_48px] items-center gap-3 text-sm">
-                <span>折叠成盒</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={Math.round(fold * 100)}
-                  onChange={(event) => setFold(Number(event.target.value) / 100)}
-                  className="w-full accent-blue-600"
-                />
+                <span>{template === 'card' ? '卡牌展开' : '折叠成盒'}</span>
+                <input type="range" min={0} max={100} value={Math.round(fold * 100)} onChange={(event) => setFold(Number(event.target.value) / 100)} className="w-full accent-blue-600" />
                 <strong>{Math.round(fold * 100)}%</strong>
               </div>
-              <div className="grid grid-cols-[84px_1fr_48px] items-center gap-3 text-sm">
-                <span>打开盒盖</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={Math.round(lid * 100)}
-                  onChange={(event) => setLid(Number(event.target.value) / 100)}
-                  className="w-full accent-blue-600"
-                />
-                <strong>{Math.round(lid * 100)}%</strong>
-              </div>
+              {template !== 'card' ? (
+                <div className="grid grid-cols-[84px_1fr_48px] items-center gap-3 text-sm">
+                  <span>{template === 'rigid' ? '抬起天盖' : '打开盒盖'}</span>
+                  <input type="range" min={0} max={100} value={Math.round(lid * 100)} onChange={(event) => setLid(Number(event.target.value) / 100)} className="w-full accent-blue-600" />
+                  <strong>{Math.round(lid * 100)}%</strong>
+                </div>
+              ) : null}
             </div>
 
             <div className="flex flex-wrap gap-4 text-sm">
@@ -257,7 +471,7 @@ export function BoxTool() {
             <div className="flex flex-wrap gap-2">
               <Button type="button" onClick={playFoldAnimation}>
                 <Play className="mr-2 size-4" />
-                播放折叠动画
+                播放动画
               </Button>
               <Button type="button" variant="outline" onClick={reset}>
                 <RotateCcw className="mr-2 size-4" />
@@ -289,36 +503,30 @@ export function BoxTool() {
             <CardTitle>自动刀线图</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
-            {dieline ? (
+            {hasPreview ? (
               <>
                 {/* Generated locally from validated numeric geometry; no user HTML is injected. */}
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={svgUrl}
-                  alt={`${BOX_TYPE_LABELS[dieline.boxType]}刀线图`}
-                  className="w-full rounded-lg border bg-white"
-                />
+                <img src={svgUrl} alt={`${DIELINE_TEMPLATE_LABELS[template]}刀线图`} className="w-full rounded-lg border bg-white" />
                 <div className="space-y-1 text-sm text-amber-700">
-                  {dieline.warnings.map((warning) => (
+                  {warnings.map((warning) => (
                     <p key={warning}>⚠ {warning}</p>
                   ))}
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => downloadBlob(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }), `${fileBase}.svg`)}
-                  >
-                    <Download className="mr-2 size-4" />
-                    下载 SVG
+                  <Button type="button" onClick={downloadPdf}>
+                    <FileText className="mr-2 size-4" />
+                    下载 1:1 PDF{rigid ? '（天盖+地盒）' : ''}
                   </Button>
                   <Button
                     type="button"
                     variant="outline"
-                    onClick={() =>
-                      downloadBlob(new Blob([dielineToDxf(dieline)], { type: 'application/dxf' }), `${fileBase}.dxf`)
-                    }
+                    onClick={() => downloadBlob(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }), `${fileBase}${rigid ? `-${rigidPart}` : ''}.svg`)}
                   >
+                    <Download className="mr-2 size-4" />
+                    下载 SVG
+                  </Button>
+                  <Button type="button" variant="outline" onClick={downloadDxf}>
                     <Download className="mr-2 size-4" />
                     下载 DXF
                   </Button>
@@ -337,6 +545,9 @@ export function BoxTool() {
                     导出 3D PNG
                   </Button>
                 </div>
+                <p className="text-sm text-muted-foreground">
+                  PDF 公司信息固定不变，带 100mm 校准尺；打印时选 100% / 实际大小，不要缩放。
+                </p>
               </>
             ) : (
               <p className="text-sm text-muted-foreground">修正尺寸后，这里会生成刀线图。</p>
@@ -346,9 +557,11 @@ export function BoxTool() {
       </div>
 
       <div className="space-y-3 xl:sticky xl:top-6 xl:self-start">
-        {dieline ? (
+        {hasPreview ? (
           <BoxView
             dieline={dieline}
+            card={card}
+            rigid={rigid}
             fold={fold}
             lid={lid}
             showDimensions={showDimensions}
@@ -365,7 +578,7 @@ export function BoxTool() {
           </div>
         )}
         <p className="text-sm text-muted-foreground">
-          拖动旋转，滚轮缩放。3D 模型与左侧刀线共用同一份面板尺寸；图稿上传后贴到正面和盒盖。
+          拖动旋转，滚轮缩放。天地盒可抬起天盖，卡牌可展开成扇形；图稿上传后贴到正面。
         </p>
       </div>
     </div>

@@ -17,6 +17,14 @@ export const BOX_TYPE_LABELS: Record<BoxType, string> = {
   mailer: '飞机盒',
 }
 
+export type DielineTemplate = BoxType | 'rigid' | 'card'
+
+export const DIELINE_TEMPLATE_LABELS: Record<DielineTemplate, string> = {
+  ...BOX_TYPE_LABELS,
+  rigid: '天地盒',
+  card: '卡牌',
+}
+
 export type Point = { x: number; y: number }
 export type Segment = { from: Point; to: Point }
 
@@ -378,6 +386,227 @@ export function buildBoxDieline(input: BoxDielineInput): BoxDieline {
   return tuckLikeDieline(input, input.boxType === 'lock_bottom')
 }
 
+export type CardDielineInput = {
+  widthMm: number
+  heightMm: number
+  radiusMm: number
+  bleedMm?: number
+  safeMm?: number
+}
+
+export type CardDieline = {
+  widthMm: number
+  heightMm: number
+  radiusMm: number
+  bleedMm: number
+  safeMm: number
+  bleedWidthMm: number
+  bleedHeightMm: number
+  bleedRadiusMm: number
+  safeWidthMm: number
+  safeHeightMm: number
+  safeRadiusMm: number
+  warnings: string[]
+}
+
+export function buildCardDieline(input: CardDielineInput): CardDieline {
+  const bleed = input.bleedMm ?? 3
+  const safe = input.safeMm ?? 3
+  const checks = [
+    ['卡牌宽度 W', input.widthMm, 20, 300],
+    ['卡牌高度 H', input.heightMm, 20, 350],
+    ['圆角 R', input.radiusMm, 0, Math.min(input.widthMm, input.heightMm) / 2],
+    ['出血', bleed, 0, 15],
+    ['安全边距', safe, 0, Math.max(0, Math.min(input.widthMm, input.heightMm) / 2 - 2)],
+  ] as const
+  for (const [label, value, min, max] of checks) {
+    if (!Number.isFinite(value) || value < min || value > max) {
+      throw new Error(`${label}须在 ${min}–${round2(max)} mm 之间`)
+    }
+  }
+  return {
+    widthMm: round2(input.widthMm),
+    heightMm: round2(input.heightMm),
+    radiusMm: round2(input.radiusMm),
+    bleedMm: round2(bleed),
+    safeMm: round2(safe),
+    bleedWidthMm: round2(input.widthMm + bleed * 2),
+    bleedHeightMm: round2(input.heightMm + bleed * 2),
+    bleedRadiusMm: round2(input.radiusMm + bleed),
+    safeWidthMm: round2(input.widthMm - safe * 2),
+    safeHeightMm: round2(input.heightMm - safe * 2),
+    safeRadiusMm: round2(Math.max(0, input.radiusMm - safe)),
+    warnings: ['卡牌刀线预览：圆角和成品尺寸生产前请与现有刀模核对'],
+  }
+}
+
+export type RigidBoxInput = {
+  lengthMm: number
+  widthMm: number
+  heightMm: number
+  boardThicknessMm: number
+  turnInMm?: number
+  bleedMm?: number
+}
+
+export type RigidBoxPart = {
+  part: 'lid' | 'base'
+  lengthMm: number
+  widthMm: number
+  heightMm: number
+  turnInMm: number
+  tabMm: number
+  bleedMm: number
+  safeMm: number
+  envelopeWidthMm: number
+  envelopeHeightMm: number
+  panels: DielinePanel[]
+  cutOutline: Point[]
+  bleedOutline: Point[]
+  creases: Segment[]
+  dimensions: DimensionAnnotation[]
+  warnings: string[]
+}
+
+export type RigidBoxDieline = {
+  lid: RigidBoxPart
+  base: RigidBoxPart
+  boardThicknessMm: number
+  clearancePerSideMm: number
+  warnings: string[]
+}
+
+function rigidPart(
+  part: 'lid' | 'base',
+  L: number,
+  W: number,
+  H: number,
+  turnIn: number,
+  bleed: number,
+): RigidBoxPart {
+  const tab = Math.min(turnIn, Math.max(8, H - 4))
+  const a = L / 2
+  const b = W / 2
+  const t = turnIn
+  const tp = Math.min(2, t * 0.25, tab * 0.25)
+  const flatW = L + 2 * H + 2 * t
+  const flatH = W + 2 * H + 2 * t
+  const centered: Array<[number, number]> = [
+    [-a + tp, -b - H - t], [a - tp, -b - H - t], [a, -b - H],
+    [a + tab, -b - H + tp], [a + tab, -b - tp], [a, -b],
+    [a + H, -b], [a + H + t, -b + tp], [a + H + t, b - tp], [a + H, b],
+    [a, b], [a + tab, b + tp], [a + tab, b + H - tp], [a, b + H],
+    [a - tp, b + H + t], [-a + tp, b + H + t], [-a, b + H],
+    [-a - tab, b + H - tp], [-a - tab, b + tp], [-a, b],
+    [-a - H, b], [-a - H - t, b - tp], [-a - H - t, -b + tp], [-a - H, -b],
+    [-a, -b], [-a - tab, -b - tp], [-a - tab, -b - H + tp], [-a, -b - H],
+  ]
+  const cutOutline = centered.map(([x, y]) => p(x + flatW / 2, y + flatH / 2))
+  const bleedOutline = centered.map(([x, y]) =>
+    p(
+      flatW / 2 + (x * (flatW + bleed * 2)) / flatW,
+      flatH / 2 + (y * (flatH + bleed * 2)) / flatH,
+    ),
+  )
+  const x0 = t
+  const x1 = t + H
+  const x2 = t + H + L
+  const x3 = t + 2 * H + L
+  const y0 = t
+  const y1 = t + H
+  const y2 = t + H + W
+  const y3 = t + 2 * H + W
+  const centerName = part === 'lid' ? '天盖顶面' : '地盒底面'
+  const panels: DielinePanel[] = [
+    { code: 'center', name: centerName, x: x1, y: y1, widthMm: L, heightMm: W, kind: part === 'lid' ? 'lid' : 'base' },
+    { code: 'back_wall', name: '后墙', x: x1, y: y0, widthMm: L, heightMm: H, kind: 'body' },
+    { code: 'front_wall', name: '前墙', x: x1, y: y2, widthMm: L, heightMm: H, kind: 'body' },
+    { code: 'left_wall', name: '左墙', x: x0, y: y1, widthMm: H, heightMm: W, kind: 'body' },
+    { code: 'right_wall', name: '右墙', x: x2, y: y1, widthMm: H, heightMm: W, kind: 'body' },
+    { code: 'turn_in_top', name: '包边', x: x1, y: 0, widthMm: L, heightMm: t, kind: 'flap' },
+    { code: 'turn_in_bottom', name: '包边', x: x1, y: y3, widthMm: L, heightMm: t, kind: 'flap' },
+    { code: 'turn_in_left', name: '包边', x: 0, y: y1, widthMm: t, heightMm: W, kind: 'flap' },
+    { code: 'turn_in_right', name: '包边', x: x3, y: y1, widthMm: t, heightMm: W, kind: 'flap' },
+  ]
+  const creases = [
+    seg(x1, y1, x2, y1), seg(x1, y2, x2, y2), seg(x1, y1, x1, y2), seg(x2, y1, x2, y2),
+    seg(x1, y0, x2, y0), seg(x1, y3, x2, y3), seg(x0, y1, x0, y2), seg(x3, y1, x3, y2),
+    seg(x1, y0, x1, y1), seg(x2, y0, x2, y1), seg(x1, y2, x1, y3), seg(x2, y2, x2, y3),
+  ]
+  const dimensions: DimensionAnnotation[] = [
+    { from: p(0, -18), to: p(x0, -18), label: `${round2(t)} 包边`, orientation: 'horizontal' },
+    { from: p(x0, -18), to: p(x1, -18), label: `${round2(H)} H`, orientation: 'horizontal' },
+    { from: p(x1, -18), to: p(x2, -18), label: `${round2(L)} L`, orientation: 'horizontal' },
+    { from: p(x2, -18), to: p(x3, -18), label: `${round2(H)} H`, orientation: 'horizontal' },
+    { from: p(x3, -18), to: p(flatW, -18), label: `${round2(t)} 包边`, orientation: 'horizontal' },
+    { from: p(-20, 0), to: p(-20, y0), label: `${round2(t)} 包边`, orientation: 'vertical' },
+    { from: p(-20, y0), to: p(-20, y1), label: `${round2(H)} H`, orientation: 'vertical' },
+    { from: p(-20, y1), to: p(-20, y2), label: `${round2(W)} W`, orientation: 'vertical' },
+    { from: p(-20, y2), to: p(-20, y3), label: `${round2(H)} H`, orientation: 'vertical' },
+    { from: p(-20, y3), to: p(-20, flatH), label: `${round2(t)} 包边`, orientation: 'vertical' },
+    { from: p(0, flatH + 20), to: p(flatW, flatH + 20), label: `展开总宽 ${round2(flatW)} mm`, orientation: 'horizontal' },
+    { from: p(flatW + 22, 0), to: p(flatW + 22, flatH), label: `展开总高 ${round2(flatH)} mm`, orientation: 'vertical' },
+  ]
+  return {
+    part,
+    lengthMm: round2(L),
+    widthMm: round2(W),
+    heightMm: round2(H),
+    turnInMm: round2(t),
+    tabMm: round2(tab),
+    bleedMm: round2(bleed),
+    safeMm: 3,
+    envelopeWidthMm: round2(flatW),
+    envelopeHeightMm: round2(flatH),
+    panels,
+    cutOutline,
+    bleedOutline,
+    creases,
+    dimensions,
+    warnings: ['天地盒为包纸展开预览，不含灰板芯板/V槽刀线，生产前需工厂确认'],
+  }
+}
+
+export function buildRigidBoxDieline(input: RigidBoxInput): RigidBoxDieline {
+  const turnIn = input.turnInMm ?? 15
+  const bleed = input.bleedMm ?? 3
+  const checks = [
+    ['天盖长度 L', input.lengthMm, 40, 500],
+    ['天盖宽度 W', input.widthMm, 40, 400],
+    ['天盖高度 H', input.heightMm, 15, 200],
+    ['灰板厚度', input.boardThicknessMm, 0.8, 4],
+    ['包边', turnIn, 8, 30],
+    ['出血', bleed, 0, 10],
+  ] as const
+  for (const [label, value, min, max] of checks) {
+    if (!Number.isFinite(value) || value < min || value > max) {
+      throw new Error(`${label}须在 ${min}–${max} mm 之间`)
+    }
+  }
+  const bt = input.boardThicknessMm
+  const clearancePerSideMm = 0.5
+  const lid = rigidPart('lid', input.lengthMm, input.widthMm, input.heightMm, turnIn, bleed)
+  const base = rigidPart(
+    'base',
+    input.lengthMm - bt * 2 - clearancePerSideMm * 2,
+    input.widthMm - bt * 2 - clearancePerSideMm * 2,
+    input.heightMm - bt,
+    turnIn,
+    bleed,
+  )
+  return {
+    lid,
+    base,
+    boardThicknessMm: round2(bt),
+    clearancePerSideMm,
+    warnings: [
+      '地盒按灰板厚度与每边 0.5mm 滑动间隙自动计算',
+      '天地盒为包纸展开预览，不含灰板芯板/V槽刀线，生产前需工厂确认',
+    ],
+  }
+}
+
+
 function escapeXml(text: string) {
   return text
     .replace(/&/g, '&amp;')
@@ -386,7 +615,17 @@ function escapeXml(text: string) {
     .replace(/"/g, '&quot;')
 }
 
-export function dielineToSvg(dieline: BoxDieline, title?: string) {
+type SvgDieline = {
+  envelopeWidthMm: number
+  envelopeHeightMm: number
+  panels: DielinePanel[]
+  cutOutline: Point[]
+  bleedOutline?: Point[]
+  creases: Segment[]
+  dimensions: DimensionAnnotation[]
+}
+
+function renderDielineSvg(dieline: SvgDieline, heading: string, subtitle: string) {
   const margin = 58
   const width = dieline.envelopeWidthMm + margin * 2
   const height = dieline.envelopeHeightMm + margin * 2 + 34
@@ -395,9 +634,6 @@ export function dielineToSvg(dieline: BoxDieline, title?: string) {
   const X = (x: number) => round2(ox + x)
   const Y = (y: number) => round2(oy + y)
   const outline = dieline.cutOutline.map((point) => `${X(point.x)},${Y(point.y)}`).join(' ')
-  const heading =
-    title ??
-    `${BOX_TYPE_LABELS[dieline.boxType]} ${dieline.lengthMm}×${dieline.widthMm}×${dieline.heightMm} mm`
 
   const panels = dieline.panels
     .map(
@@ -451,16 +687,63 @@ export function dielineToSvg(dieline: BoxDieline, title?: string) {
   <rect width="${width}" height="${height}" fill="white"/>
   <g id="INFO">
     <text x="18" y="24" class="title">${escapeXml(heading)}</text>
-    <text x="18" y="40" class="subtitle">报价预览：生产前需工厂确认 · 单位 mm · 展开 ${dieline.envelopeWidthMm}×${dieline.envelopeHeightMm} mm</text>
+    <text x="18" y="40" class="subtitle">${escapeXml(subtitle)}</text>
   </g>
   <g id="PANELS">${panels}</g>
+  ${dieline.bleedOutline ? `<g id="BLEED"><polygon points="${dieline.bleedOutline.map((point) => `${X(point.x)},${Y(point.y)}`).join(' ')}" fill="none" stroke="#0284c7" stroke-width="0.55"/></g>` : ''}
   <g id="CUT"><polygon points="${outline}" fill="none" stroke="#e00000" stroke-width="0.8" stroke-linejoin="round"/></g>
   <g id="CREASE" stroke="#0066cc" stroke-width="0.55" stroke-dasharray="4 2.5">${creases}</g>
   <g id="DIMENSION" stroke="#111827" stroke-width="0.4">${dimensions}</g>
 </svg>`
 }
 
-export function dielineToDxf(dieline: BoxDieline) {
+export function dielineToSvg(dieline: BoxDieline, title?: string) {
+  return renderDielineSvg(
+    dieline,
+    title ?? `${BOX_TYPE_LABELS[dieline.boxType]} ${dieline.lengthMm}×${dieline.widthMm}×${dieline.heightMm} mm`,
+    `报价预览：生产前需工厂确认 · 单位 mm · 展开 ${dieline.envelopeWidthMm}×${dieline.envelopeHeightMm} mm`,
+  )
+}
+
+export function rigidPartToSvg(rigid: RigidBoxDieline, part: RigidBoxPart) {
+  const name = part.part === 'lid' ? '天地盒天盖' : '天地盒地盒'
+  return renderDielineSvg(
+    part,
+    `${name} ${part.lengthMm}×${part.widthMm}×${part.heightMm} mm`,
+    `包纸展开预览：灰板 ${rigid.boardThicknessMm}mm · 包边 ${part.turnInMm}mm · 出血 ${part.bleedMm}mm · 生产前需工厂确认`,
+  )
+}
+
+export function cardToSvg(card: CardDieline) {
+  const margin = 58
+  const width = card.bleedWidthMm + margin * 2
+  const height = card.bleedHeightMm + margin * 2 + 34
+  const cx = width / 2
+  const cy = margin + 34 + card.bleedHeightMm / 2
+  const rect = (w: number, h: number, r: number, attrs: string) =>
+    `<rect x="${round2(cx - w / 2)}" y="${round2(cy - h / 2)}" width="${w}" height="${h}" rx="${r}" ry="${r}" ${attrs}/>`
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="${width}mm" height="${height}mm" viewBox="0 0 ${width} ${height}">
+  <defs><style>text{font-family:Arial,"Microsoft YaHei",sans-serif;fill:#111827}.title{font-size:15px;font-weight:700}.subtitle{font-size:9px;fill:#b91c1c;font-weight:700}.label{font-size:8px;font-weight:600;text-anchor:middle}</style></defs>
+  <rect width="${width}" height="${height}" fill="white"/>
+  <g id="INFO"><text x="18" y="24" class="title">卡牌 ${card.widthMm}×${card.heightMm} mm R${card.radiusMm}</text><text x="18" y="40" class="subtitle">出血 ${card.bleedWidthMm}×${card.bleedHeightMm} mm · 安全 ${card.safeWidthMm}×${card.safeHeightMm} mm · 生产前与刀模核对</text></g>
+  <g id="BLEED">${rect(card.bleedWidthMm, card.bleedHeightMm, card.bleedRadiusMm, 'fill="#f0f9ff" stroke="#0284c7" stroke-width="0.55"')}</g>
+  <g id="CUT">${rect(card.widthMm, card.heightMm, card.radiusMm, 'fill="white" stroke="#e00000" stroke-width="0.8"')}</g>
+  <g id="SAFE">${rect(card.safeWidthMm, card.safeHeightMm, card.safeRadiusMm, 'fill="none" stroke="#15803d" stroke-width="0.55" stroke-dasharray="4 2.5"')}</g>
+  <g id="DIMENSION" stroke="#111827" stroke-width="0.4">
+    <line x1="${cx - card.widthMm / 2}" y1="${cy - card.bleedHeightMm / 2 - 14}" x2="${cx + card.widthMm / 2}" y2="${cy - card.bleedHeightMm / 2 - 14}"/>
+    <line x1="${cx + card.bleedWidthMm / 2 + 14}" y1="${cy - card.heightMm / 2}" x2="${cx + card.bleedWidthMm / 2 + 14}" y2="${cy + card.heightMm / 2}"/>
+  </g>
+  <text x="${cx}" y="${cy - card.bleedHeightMm / 2 - 18}" class="label">${card.widthMm} mm</text>
+  <text x="${cx + card.bleedWidthMm / 2 + 20}" y="${cy}" class="label" transform="rotate(-90 ${cx + card.bleedWidthMm / 2 + 20} ${cy})">${card.heightMm} mm</text>
+  <text x="${cx}" y="${cy}" class="label">SAFE ${card.safeWidthMm}×${card.safeHeightMm} mm</text>
+</svg>`
+}
+
+
+type DxfDieline = SvgDieline & { info: string }
+
+function renderDielineDxf(dieline: DxfDieline) {
   const lines: string[] = []
   const pair = (code: number, value: string | number) => {
     lines.push(String(code), String(value))
@@ -493,6 +776,9 @@ export function dielineToDxf(dieline: BoxDieline) {
   pair(0, 'SECTION')
   pair(2, 'ENTITIES')
 
+  dieline.bleedOutline?.forEach((point, index, points) => {
+    line('BLEED', point, points[(index + 1) % points.length])
+  })
   dieline.cutOutline.forEach((point, index) => {
     line('CUT', point, dieline.cutOutline[(index + 1) % dieline.cutOutline.length])
   })
@@ -512,10 +798,66 @@ export function dielineToDxf(dieline: BoxDieline) {
     0,
     -42,
     7,
-    `${dieline.boxType.toUpperCase()} ${dieline.lengthMm}x${dieline.widthMm}x${dieline.heightMm} mm PREVIEW ONLY`,
+    dieline.info,
   )
 
   pair(0, 'ENDSEC')
   pair(0, 'EOF')
   return `${lines.join('\n')}\n`
+}
+
+
+export function dielineToDxf(dieline: BoxDieline) {
+  return renderDielineDxf({
+    ...dieline,
+    info: `${dieline.boxType.toUpperCase()} ${dieline.lengthMm}x${dieline.widthMm}x${dieline.heightMm} mm PREVIEW ONLY`,
+  })
+}
+
+export function rigidPartToDxf(part: RigidBoxPart) {
+  return renderDielineDxf({
+    ...part,
+    info: `RIGID ${part.part.toUpperCase()} ${part.lengthMm}x${part.widthMm}x${part.heightMm} mm WRAP PREVIEW ONLY`,
+  })
+}
+
+export function cardToDxf(card: CardDieline) {
+  const rounded = (w: number, h: number, r: number) => {
+    const points: Point[] = []
+    const corners = [
+      [w / 2 - r, -h / 2 + r, -90],
+      [w / 2 - r, h / 2 - r, 0],
+      [-w / 2 + r, h / 2 - r, 90],
+      [-w / 2 + r, -h / 2 + r, 180],
+    ] as const
+    for (const [cx, cy, start] of corners) {
+      for (let i = 0; i <= 8; i++) {
+        const angle = ((start + i * 11.25) * Math.PI) / 180
+        points.push(p(cx + Math.cos(angle) * r, cy + Math.sin(angle) * r))
+      }
+    }
+    return points
+  }
+  const bleed = rounded(card.bleedWidthMm, card.bleedHeightMm, card.bleedRadiusMm)
+  const cut = rounded(card.widthMm, card.heightMm, card.radiusMm)
+  const safe = rounded(card.safeWidthMm, card.safeHeightMm, card.safeRadiusMm)
+  const shift = (points: Point[]) =>
+    points.map((point) => p(point.x + card.bleedWidthMm / 2, point.y + card.bleedHeightMm / 2))
+  return renderDielineDxf({
+    envelopeWidthMm: card.bleedWidthMm,
+    envelopeHeightMm: card.bleedHeightMm,
+    panels: [],
+    bleedOutline: shift(bleed),
+    cutOutline: shift(cut),
+    creases: safe.map((point, index) => {
+      const a = shift([point])[0]
+      const b = shift([safe[(index + 1) % safe.length]])[0]
+      return { from: a, to: b }
+    }),
+    dimensions: [
+      { from: p(card.bleedMm, -14), to: p(card.bleedMm + card.widthMm, -14), label: `${card.widthMm} mm`, orientation: 'horizontal' },
+      { from: p(card.bleedWidthMm + 14, card.bleedMm), to: p(card.bleedWidthMm + 14, card.bleedMm + card.heightMm), label: `${card.heightMm} mm`, orientation: 'vertical' },
+    ],
+    info: `CARD ${card.widthMm}x${card.heightMm} R${card.radiusMm} mm PREVIEW ONLY`,
+  })
 }

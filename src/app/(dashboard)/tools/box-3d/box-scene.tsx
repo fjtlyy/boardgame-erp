@@ -5,7 +5,7 @@ import { Canvas } from '@react-three/fiber'
 import { Edges, Line, OrbitControls } from '@react-three/drei'
 import * as THREE from 'three'
 
-import { BOX_TYPE_LABELS, type BoxDieline } from '@/lib/box-dieline'
+import { BOX_TYPE_LABELS, type BoxDieline, type CardDieline, type RigidBoxDieline } from '@/lib/box-dieline'
 
 type Vec3 = [number, number, number]
 
@@ -328,8 +328,166 @@ function BoxModel({
   )
 }
 
+function RigidTray({
+  L,
+  W,
+  H,
+  y,
+  texture,
+  color,
+  showEdges,
+  wallFold,
+  flipWalls = false,
+}: {
+  L: number
+  W: number
+  H: number
+  y: number
+  texture: THREE.Texture | null
+  color: string
+  showEdges: boolean
+  wallFold: number
+  flipWalls?: boolean
+}) {
+  const wallAngle = deg((1 - wallFold) * 90)
+  const wallY = flipWalls ? -H / 2 : H / 2
+  const wallSign = flipWalls ? -1 : 1
+  return (
+    <group position={[0, y, 0]}>
+      <mesh castShadow receiveShadow>
+        <boxGeometry args={[L, 1.6, W]} />
+        <meshStandardMaterial color={texture ? '#ffffff' : color} map={texture ?? undefined} roughness={0.62} />
+        {showEdges ? <Edges color="#334155" threshold={15} /> : null}
+      </mesh>
+      <group position={[0, 0, W / 2]} rotation={[wallSign * wallAngle, 0, 0]}>
+        <Panel width={L} height={H} position={[0, wallY, 0]} texture={texture} color={color} showEdges={showEdges} />
+      </group>
+      <group position={[0, 0, -W / 2]} rotation={[-wallSign * wallAngle, 0, 0]}>
+        <Panel width={L} height={H} position={[0, wallY, 0]} rotation={[0, Math.PI, 0]} texture={texture} color={color} showEdges={showEdges} />
+      </group>
+      {([1, -1] as const).map((sign) => (
+        <group key={sign} position={[sign * L / 2, 0, 0]} rotation={[0, 0, sign > 0 ? -wallSign * wallAngle : wallSign * wallAngle]}>
+          <Panel
+            width={W}
+            height={H}
+            position={[0, wallY, 0]}
+            rotation={[0, sign > 0 ? Math.PI / 2 : -Math.PI / 2, 0]}
+            texture={texture}
+            color={color}
+            showEdges={showEdges}
+          />
+        </group>
+      ))}
+    </group>
+  )
+}
+
+function RigidModel({
+  rigid,
+  fold,
+  lidOpen,
+  showEdges,
+  artworkUrl,
+}: {
+  rigid: RigidBoxDieline
+  fold: number
+  lidOpen: number
+  showEdges: boolean
+  artworkUrl: string | null
+}) {
+  const artwork = useArtworkTexture(artworkUrl)
+  const texture = useMemo(
+    () => makePanelTexture('BOARD GAME', `${rigid.lid.lengthMm} x ${rigid.lid.widthMm} x ${rigid.lid.heightMm} mm`, ['#173a7a', '#2f80ed', '#7dd3fc']),
+    [rigid],
+  )
+  useEffect(() => () => texture?.dispose(), [texture])
+  const wallFold = clamp01(fold)
+  const lidY = rigid.lid.heightMm + lidOpen * Math.max(45, rigid.lid.heightMm * 1.15)
+  return (
+    <group>
+      <RigidTray
+        L={rigid.base.lengthMm}
+        W={rigid.base.widthMm}
+        H={rigid.base.heightMm}
+        y={0}
+        texture={null}
+        color="#dbeafe"
+        showEdges={showEdges}
+        wallFold={wallFold}
+      />
+      <RigidTray
+        L={rigid.lid.lengthMm}
+        W={rigid.lid.widthMm}
+        H={rigid.lid.heightMm}
+        y={lidY}
+        texture={artwork ?? texture}
+        color="#2f80ed"
+        showEdges={showEdges}
+        wallFold={wallFold}
+        flipWalls
+      />
+    </group>
+  )
+}
+
+function CardModel({
+  card,
+  fold,
+  showEdges,
+  artworkUrl,
+}: {
+  card: CardDieline
+  fold: number
+  showEdges: boolean
+  artworkUrl: string | null
+}) {
+  const artwork = useArtworkTexture(artworkUrl)
+  const texture = useMemo(
+    () => makePanelTexture('CARD', `${card.widthMm} x ${card.heightMm} mm R${card.radiusMm}`, ['#173a7a', '#2f80ed', '#7dd3fc']),
+    [card],
+  )
+  useEffect(() => () => texture?.dispose(), [texture])
+  const shape = useMemo(() => {
+    const w = card.widthMm
+    const h = card.heightMm
+    const r = card.radiusMm
+    const result = new THREE.Shape()
+    result.moveTo(-w / 2 + r, -h / 2)
+    result.lineTo(w / 2 - r, -h / 2)
+    result.quadraticCurveTo(w / 2, -h / 2, w / 2, -h / 2 + r)
+    result.lineTo(w / 2, h / 2 - r)
+    result.quadraticCurveTo(w / 2, h / 2, w / 2 - r, h / 2)
+    result.lineTo(-w / 2 + r, h / 2)
+    result.quadraticCurveTo(-w / 2, h / 2, -w / 2, h / 2 - r)
+    result.lineTo(-w / 2, -h / 2 + r)
+    result.quadraticCurveTo(-w / 2, -h / 2, -w / 2 + r, -h / 2)
+    return result
+  }, [card])
+  const spread = fold * 18
+  return (
+    <group rotation={[-0.35, 0, 0]}>
+      {[-1, 0, 1].map((index) => (
+        <group key={index} position={[index * spread * 0.55, index * spread * 0.28, index * 1.4]} rotation={[0, 0, index * fold * 0.16]}>
+          <mesh castShadow receiveShadow>
+            <extrudeGeometry args={[shape, { depth: 0.45, bevelEnabled: false }]} />
+            <meshStandardMaterial color="#f7f1e5" roughness={0.8} />
+            {showEdges ? <Edges color="#334155" threshold={15} /> : null}
+          </mesh>
+          <mesh position={[0, 0, 0.52]}>
+            <shapeGeometry args={[shape]} />
+            <meshStandardMaterial color="#ffffff" map={(artwork ?? texture) ?? undefined} roughness={0.62} />
+          </mesh>
+        </group>
+      ))}
+    </group>
+  )
+}
+
+
 export function BoxScene({
   dieline,
+  card,
+  rigid,
   fold,
   lid,
   showDimensions,
@@ -338,7 +496,9 @@ export function BoxScene({
   artworkUrl,
   onCanvasReady,
 }: {
-  dieline: BoxDieline
+  dieline: BoxDieline | null
+  card: CardDieline | null
+  rigid: RigidBoxDieline | null
   fold: number
   lid: number
   showDimensions: boolean
@@ -347,14 +507,16 @@ export function BoxScene({
   artworkUrl: string | null
   onCanvasReady: (canvas: HTMLCanvasElement | null) => void
 }) {
-  const { lengthMm: L, widthMm: W, heightMm: H } = dieline
+  const L = dieline?.lengthMm ?? rigid?.lid.lengthMm ?? card?.widthMm ?? 120
+  const W = dieline?.widthMm ?? rigid?.lid.widthMm ?? card?.heightMm ?? 80
+  const H = dieline?.heightMm ?? rigid?.lid.heightMm ?? 12
   const maxDim = Math.max(L, W, H)
   const distance = Math.max(2.2, maxDim * 0.026)
   const gap = Math.max(18, maxDim * 0.18)
 
   return (
     <Canvas
-      key={`${dieline.boxType}-${L}-${W}-${H}`}
+      key={`${dieline?.boxType ?? (rigid ? 'rigid' : 'card')}-${L}-${W}-${H}`}
       shadows
       dpr={[1, 1.75]}
       camera={{ position: [distance, distance * 0.72, distance * 1.15], fov: 42, near: 0.05, far: 100 }}
@@ -376,7 +538,15 @@ export function BoxScene({
       />
 
       <group scale={0.01} position={[0, -H * 0.005, 0]}>
-        <BoxModel dieline={dieline} fold={fold} lid={lid} showEdges={showEdges} artworkUrl={artworkUrl} />
+        {dieline ? (
+          <BoxModel dieline={dieline} fold={fold} lid={lid} showEdges={showEdges} artworkUrl={artworkUrl} />
+        ) : rigid ? (
+          <RigidModel rigid={rigid} fold={fold} lidOpen={lid} showEdges={showEdges} artworkUrl={artworkUrl} />
+        ) : card ? (
+          <group position={[0, H * 0.5 + 28, 0]}>
+            <CardModel card={card} fold={fold} showEdges={showEdges} artworkUrl={artworkUrl} />
+          </group>
+        ) : null}
         {showDimensions ? (
           <group>
             <Dimension
