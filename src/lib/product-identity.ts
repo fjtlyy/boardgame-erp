@@ -43,6 +43,9 @@ type: string
 perSetQty: number | null
 productGroup?: string | null
 productName?: string | null
+/** 订单行投影认领的商品库 ID（第 7 批）；分组仍按 productGroup，
+ * 同一商品在订单里出现两组时不合并，productId 只作身份标注。 */
+productId?: string | null
 }
 
 export type ProductSplitGroup = {
@@ -50,6 +53,8 @@ key: string
 /** 商品名；散件组为 null */
 productName: string | null
 productGroup: string | null
+/** 投影认领的商品库 ID；未匹配/散件为 null */
+productId: string | null
 isSolo: boolean
 items: SplitAllocation[]
 }
@@ -71,6 +76,7 @@ bucket = {
 key,
 productName: group? (ref?.productName?.trim() || null): null,
 productGroup: group,
+productId: group? (ref?.productId ?? null): null,
 isSolo:!group,
 items: [],
 }

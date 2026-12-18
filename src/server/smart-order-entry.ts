@@ -24,6 +24,7 @@ import {
 import { normalizeProductName } from '@/lib/product-identity'
 
 import { requireUser } from './auth'
+import { findHistoryOrderIdsByProductNames } from './order-projection'
 import { listCustomerProducts } from './products'
 
 /**
@@ -125,6 +126,14 @@ async function fetchHistoryCandidates(
   const where: string[] = []
   let limit = 100
   if (names.length > 0) {
+    // 第 7 批：优先按订单行投影 product_id/归一化名定向查单（改名后
+    // 旧名经别名落 product_id 仍可认领）；投影未迁移才回退 JSON 扫描。
+    const projectionIds = await findHistoryOrderIdsByProductNames(customerId, names, 200)
+    if (projectionIds !== null) {
+      if (projectionIds.length === 0) return []
+      where.push(`o.id = ANY(${P(projectionIds)}::uuid[])`)
+      limit = 200
+    } else {
     if (customerId) where.push(`o.customer_id = ${P(customerId)}`)
     const conds = names.map((n) => {
       const exact = P(n)
@@ -136,6 +145,7 @@ async function fetchHistoryCandidates(
     where.push(`EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(o.components->'items','[]'::jsonb)) it
       WHERE erp.normalize_product_name(it->>'productName') <> '' AND (${conds.join(' OR ')}))`)
     limit = 200
+    }
   } else if (keyword) {
     const tokens = keyword.split(/[\s,，、;；]+/).map((t) => t.trim()).filter(Boolean).slice(0, 6)
     for (const token of tokens) {

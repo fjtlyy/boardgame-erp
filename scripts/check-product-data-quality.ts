@@ -10,6 +10,8 @@
  *   5. 模板归档与商品库不一致（0050 后模板应全部 retired，客户模板应已合并）
  *   6. 结构一致性（0051）：冗余 FK 归属不一致、NOT VALID 未验证约束、
  *      核销往来单位不一致、报关附件跨订单、汇率快照缺失
+ *   7. 订单行投影对账（0053）：未匹配 product_id 的商品行清单、套数
+ *      冲突组、投影与 JSON 部件数差异、重复 component_id
  */
 import { config as loadEnv } from 'dotenv'
 import { Client } from 'pg'
@@ -195,6 +197,69 @@ async function main() {
     console.log('  未验证约束/汇率快照：无法核对（迁移 0051 可能未部署）')
   }
 
+  // 7. 订单行投影对账（0053）：只报告不自动修；重建走
+  //    SELECT erp.rebuild_order_projection(id) FROM erp.orders
+  try {
+    const proj = await query<{
+      lines: string; matched: string; unmatched: string; solo: string
+      conflicts: string; components: string
+    }>(
+      `SELECT COUNT(*)::text AS lines,
+              COUNT(product_id)::text AS matched,
+              COUNT(*) FILTER (
+                WHERE product_id IS NULL AND product_name IS NOT NULL
+              )::text AS unmatched,
+              COUNT(*) FILTER (WHERE product_name IS NULL)::text AS solo,
+              COUNT(*) FILTER (WHERE sets_conflict)::text AS conflicts,
+              (SELECT COUNT(*) FROM erp.order_components)::text AS components
+       FROM erp.order_lines`,
+    )
+    const p = proj.rows[0]
+    console.log(
+      `\n订单行投影（0053）：共 ${p.lines} 行（部件 ${p.components}），` +
+        `已匹配 product_id ${p.matched}，有商品名未匹配 ${p.unmatched}，` +
+        `散件行 ${p.solo}，套数冲突组 ${p.conflicts}`,
+    )
+    const unmatched = await query<{ customer_name: string; product_name: string; n: string }>(
+      `SELECT c.name AS customer_name, l.product_name, COUNT(*)::text AS n
+       FROM erp.order_lines l
+       JOIN erp.orders o ON o.id = l.order_id
+       JOIN erp.customers c ON c.id = o.customer_id
+       WHERE l.product_id IS NULL AND l.product_name IS NOT NULL
+       GROUP BY c.name, l.product_name
+       ORDER BY n DESC, c.name, l.product_name
+       LIMIT 50`,
+    )
+    for (const r of unmatched.rows) {
+      console.log(
+        `  未匹配：${r.customer_name} · ${r.product_name} × ${r.n} 行` +
+          '（商品库无此名/别名，人工确认后建商品或加别名再重建投影）',
+      )
+    }
+    const drift = await query<{ orders: string }>(
+      `SELECT COUNT(*)::text AS orders FROM erp.orders o
+       WHERE (SELECT COUNT(*) FROM erp.order_components oc WHERE oc.order_id = o.id)
+          <> (SELECT COUNT(*) FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(o.components -> 'items') = 'array'
+                     THEN o.components -> 'items' ELSE '[]'::jsonb END))`,
+    )
+    console.log(
+      `  投影与 JSON 部件数不一致的订单：${drift.rows[0].orders}` +
+        (drift.rows[0].orders !== '0' ? ' ⚠ 重跑 rebuild_order_projection 对账' : ''),
+    )
+    const dup = await query<{ n: string }>(
+      `SELECT COUNT(*)::text AS n FROM (
+         SELECT order_id, component_id FROM erp.order_components
+         GROUP BY order_id, component_id HAVING COUNT(*) > 1
+       ) d`,
+    )
+    console.log(
+      `  重复 component_id（同订单）：${dup.rows[0].n} 组` +
+        (dup.rows[0].n !== '0' ? ' ⚠ 历史存量，拆单/发货引用可能串行，人工核对' : ''),
+    )
+  } catch {
+    console.log('\n订单行投影：无法核对（迁移 0053 可能未部署）')
+  }
 }
 
 main()

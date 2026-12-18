@@ -53,6 +53,11 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const fileSettings = await getOrderFileSettings()
   const missingFiles = filesMigrated ? await missingComponentLabelsForOrder(id, order.status) : []
 
+  // 订单行投影：部件 → 商品库 product_id（整商品外发按 ID 认领身份）
+  const productIdByComponent = new Map<string, string | null>()
+  for (const line of order.productLines) {
+    for (const cid of line.componentIds) productIdByComponent.set(cid, line.productId)
+  }
   const componentRefs: Record<string, ComponentRef> = {}
   for (const it of order.components.items) {
     const perSetQty =
@@ -67,6 +72,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       sku: typeof it.values?.sku === 'string' ? it.values.sku : null,
       productGroup: it.productGroup ?? null,
       productName: it.productName ?? null,
+      productId: productIdByComponent.get(it.id) ?? null,
       perSetQty: Number.isFinite(perSetQty) ? perSetQty : null,
       productSets: typeof it.productSets === 'number' ? it.productSets : null,
     }

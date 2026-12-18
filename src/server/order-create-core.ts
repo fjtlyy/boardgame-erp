@@ -26,6 +26,7 @@ import {
 import { touchAccessoryLastValuesInTx } from './accessory-last-values'
 import { recordEntityAudit } from './entity-audit'
 import { attachCarryReferencesInTx } from './order-files'
+import { syncOrderProjectionInTx } from './order-projection'
 import {
   touchProductIdentityInTx,
   type ProductTemplateComponent,
@@ -371,6 +372,10 @@ export async function insertOrderInTx(
       )
     }
   }
+
+  // 订单行投影同事务同步（第 7 批）：触发器已在 INSERT 时重建一次，
+  // 商品库学习后新商品才有身份，再同步一次才能匹配上 product_id。
+  await syncOrderProjectionInTx(client, ins.rows[0].id)
 
   if (data.carryFileIds && data.carryFileIds.length > 0) {
     await attachCarryReferencesInTx(client, {

@@ -17,6 +17,8 @@ export type ComponentRef = {
   sku: string | null
   productGroup: string | null
   productName: string | null
+  /** 订单行投影认领的商品库 ID（第 7 批） */
+  productId?: string | null
   /** 单套用量（quantity 字段） */
   perSetQty: number | null
   /** 商品套数（productSets 字段） */

@@ -119,7 +119,12 @@ async function buildSubcontractReply(ctx: Ctx): Promise<AssistantReply> {
   const order = await resolveOrder(ctx)
   if (!order) return needOrder(ctx, 'subcontract', '拆单')
 
-  // 配件引用（商品分组/单套用量）与商品组：拆分优先按商品整组，也可按配件
+  // 配件引用（商品分组/单套用量）与商品组：拆分优先按商品整组，也可按配件；
+  // productId 来自订单行投影（第 7 批），整组身份按 ID 认领不靠名字猜
+  const productIdByComponent = new Map<string, string | null>()
+  for (const line of order.productLines) {
+    for (const cid of line.componentIds) productIdByComponent.set(cid, line.productId)
+  }
   const refs: Record<string, SplitComponentRef> = {}
   for (const it of order.components.items) {
     refs[it.id] = {
@@ -128,6 +133,7 @@ async function buildSubcontractReply(ctx: Ctx): Promise<AssistantReply> {
       perSetQty: typeof it.values.quantity === 'number' ? it.values.quantity : 1,
       productGroup: it.productGroup ?? null,
       productName: it.productName ?? null,
+      productId: productIdByComponent.get(it.id) ?? null,
     }
   }
   const groups = groupAllocationsByProduct(order.allocations, refs)

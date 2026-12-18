@@ -30,6 +30,11 @@ import { touchAccessoryLastValuesInTx } from './accessory-last-values'
 import { requireUser } from './auth'
 import { recordEntityAudit } from './entity-audit'
 import { OrderFileError } from './order-files'
+import {
+  listOrderProductLines,
+  syncOrderProjectionInTx,
+  type OrderProductLine,
+} from './order-projection'
 import { getDeliveryReminderSettings } from './dashboard'
 import {
   assertPlannedSuppliersExist,
@@ -71,6 +76,8 @@ export type OrderDetail = OrderSummary & {
   poNumber: string | null
   notes: string | null
   components: ComponentsBom
+  /** 订单商品行投影（第 7 批）：product_id 认领、统一套数；投影缺失时 JSON 现算 */
+  productLines: OrderProductLine[]
   allocations: ComponentAllocation[]
   subContracts: SubContractRow[]
   shipments: ShipmentRow[]
@@ -327,6 +334,9 @@ export async function updateOrder(input: UpdateOrderInput): Promise<UpdateOrderR
           data.customerId,
         )
       }
+
+      // 订单行投影同事务同步（第 7 批，学习后匹配 product_id）
+      await syncOrderProjectionInTx(client, data.orderId)
 
       const beforeRow = lock.rows[0]
       await recordEntityAudit(client, {
@@ -919,11 +929,18 @@ export async function getOrder(id: string): Promise<OrderDetail | null> {
       return ia - ib
     })
 
+  const productLines = await listOrderProductLines(id, {
+    items: sortedItems,
+    totalAmount:
+      head.rows[0].total_amount === null ? null : Number(head.rows[0].total_amount),
+  })
+
   return {
     ...rowToSummary(head.rows[0]),
     poNumber: extra.rows[0]?.po_number ?? null,
     notes: extra.rows[0]?.notes ?? null,
     components: { ...bom, items: sortedItems },
+    productLines,
     allocations,
     subContracts: subs.rows.map((row) => ({
       id: row.id,
