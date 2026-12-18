@@ -156,7 +156,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
 
       <OrderStatusPanel orderId={order.id} status={order.status as OrderStatus} />
 
-      <Card>
+      <Card id="components" className="scroll-mt-20">
         <CardHeader>
           <CardTitle className="text-base">配件规格明细</CardTitle>
           <CardDescription>按业务规格展示（含扩展属性与图片缩略图）</CardDescription>
@@ -283,7 +283,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       </Card>
 
       <div className="grid gap-6 md:grid-cols-2">
-        <Card>
+        <Card id="subcontracts" className="scroll-mt-20">
           <CardHeader>
             <CardTitle className="text-base">子合同 ({order.subContracts.length})</CardTitle>
             <CardDescription>按「供应商 × 工艺」拆分</CardDescription>
@@ -333,7 +333,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           </CardContent>
         </Card>
 
-        <Card>
+        <Card id="shipments" className="scroll-mt-20">
           <CardHeader>
             <CardTitle className="text-base">发货批次 ({order.shipments.length})</CardTitle>
             <CardDescription>同一订单可对应多个目的地</CardDescription>
@@ -454,6 +454,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         </Card>
       </div>
 
+      <div id="files" className="scroll-mt-20">
       <OrderFilesPanel
         orderId={order.id}
         initialFiles={orderFiles}
@@ -463,6 +464,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         settingsPersisted={fileSettings.persisted && filesMigrated}
         scopeOptions={scopeOptionsFromBom(order.components.items)}
       />
+      </div>
     </main>
   )
 }

@@ -58,10 +58,14 @@ export type AssistantOrderCard = {
   code: string
   title: string
   customerName: string
+  /** 状态枚举（思维导图逾期判定/按状态分组用；旧缓存回复可能缺失，故可选） */
+  status?: string
   statusLabel: string
   expectedShipDate: string | null
   totalSets: number
   shippedSets: number
+  subContractCount?: number
+  subContractsDelivered?: number
   href: string
 }
 
@@ -314,10 +318,13 @@ export async function runDashboardAssistant(input: {
         code: o.code,
         title: o.title,
         customerName: o.customerName,
+        status: o.status,
         statusLabel: ORDER_STATUS_LABELS[o.status] ?? o.status,
         expectedShipDate: o.expectedShipDate,
         totalSets: o.totalSets,
         shippedSets: o.shippedSets,
+        subContractCount: o.subContractCount,
+        subContractsDelivered: o.subContractsDelivered,
         href: `/orders/${o.id}`,
       }))
       return emptyReply({
@@ -398,10 +405,13 @@ export async function runDashboardAssistant(input: {
             code: order.code,
             title: order.title,
             customerName: order.customerName,
+            status: order.status,
             statusLabel: ORDER_STATUS_LABELS[order.status] ?? order.status,
             expectedShipDate: order.expectedShipDate,
             totalSets: order.totalSets,
             shippedSets: order.shippedSets,
+            subContractCount: order.subContractCount,
+            subContractsDelivered: order.subContractsDelivered,
             href: `/orders/${order.id}`,
           },
         ],

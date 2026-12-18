@@ -11,9 +11,11 @@ import {
   FileUp,
   History,
   Keyboard,
+  List,
   Loader2,
   Mic,
   Monitor,
+  Network,
   Pencil,
   Plus,
   RotateCcw,
@@ -26,6 +28,7 @@ import {
   X,
 } from 'lucide-react'
 
+import { OrderMindmap } from '@/components/order-mindmap/OrderMindmap'
 import {
   parseSseChunk,
   type AiActionReceipt,
@@ -50,6 +53,7 @@ import {
   trimChatHistory,
   type ConfirmState,
 } from '@/lib/mobile-chat'
+import { assistantCardToMindmapOrder } from '@/lib/order-mindmap'
 import type { SmartParseResult } from '@/lib/smart-order-entry'
 import {
   browserSpeechFallbackHint,
@@ -182,6 +186,8 @@ export function MobileChat({
   const [error, setError] = useState<string | null>(null)
   const [turns, setTurns] = useState<Turn[]>([])
   const [expandedOrders, setExpandedOrders] = useState<Set<string>>(new Set())
+  /** 哪些轮次的查询结果切到了思维导图（默认列表） */
+  const [mindmapTurns, setMindmapTurns] = useState<Set<string>>(new Set())
   const [expandedDrafts, setExpandedDrafts] = useState<Set<string>>(new Set())
   const [editingDraftId, setEditingDraftId] = useState<string | null>(null)
   const [customerSearch, setCustomerSearch] = useState('')
@@ -1318,7 +1324,59 @@ export function MobileChat({
                       {l}
                     </p>
                   ))}
-                  {turn.reply.orders.map((o) => (
+                  {turn.reply.orders.length > 0 && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setMindmapTurns((s) => {
+                            const n = new Set(s)
+                            n.delete(turn.id)
+                            return n
+                          })
+                        }
+                        className={`flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs ${
+                          mindmapTurns.has(turn.id)
+                            ? 'text-muted-foreground'
+                            : 'border-primary bg-primary font-semibold text-primary-foreground'
+                        }`}
+                      >
+                        <List className="h-3.5 w-3.5" /> 列表
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setMindmapTurns((s) => new Set(s).add(turn.id))
+                        }
+                        className={`flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs ${
+                          mindmapTurns.has(turn.id)
+                            ? 'border-primary bg-primary font-semibold text-primary-foreground'
+                            : 'text-muted-foreground'
+                        }`}
+                      >
+                        <Network className="h-3.5 w-3.5" /> 思维导图
+                      </button>
+                      {turn.reply.orderTotal > turn.reply.orders.length && (
+                        <span className="text-[11px] text-muted-foreground">
+                          共 {turn.reply.orderTotal} 个，先显示 {turn.reply.orders.length} 个
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {turn.reply.orders.length > 0 && mindmapTurns.has(turn.id) && (
+                    <OrderMindmap
+                      orders={turn.reply.orders.map(assistantCardToMindmapOrder)}
+                      centerTitle={
+                        turn.reply.filterLabels.length > 0
+                          ? turn.reply.filterLabels.join(' · ')
+                          : '查询结果'
+                      }
+                      centerSub={`助手查询 · ${turn.reply.orderTotal || turn.reply.orders.length} 个订单`}
+                      height={440}
+                    />
+                  )}
+                  {!mindmapTurns.has(turn.id) &&
+                    turn.reply.orders.map((o) => (
                     <div key={o.id} className="rounded-lg border px-3 py-2 text-left">
                       <button
                         type="button"

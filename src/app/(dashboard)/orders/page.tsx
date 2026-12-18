@@ -13,8 +13,11 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import type { MindmapOrder } from '@/lib/order-mindmap'
 import { ORDER_STATUS_LABELS, orderStatusBadgeVariant, type OrderStatus } from '@/lib/order-status-workflow'
 import { listOrders, type OrderListFilter } from '@/server/orders'
+
+import { OrdersView } from './OrdersView'
 
 export const dynamic = 'force-dynamic'
 
@@ -145,6 +148,27 @@ export default async function OrdersListPage(props: {
         )}
       </form>
 
+      <OrdersView
+        orders={orders.map(
+          (o): MindmapOrder => ({
+            id: o.id,
+            code: o.code,
+            title: o.title,
+            customerName: o.customerName,
+            status: o.status,
+            statusLabel: ORDER_STATUS_LABELS[o.status as OrderStatus] ?? o.status,
+            totalSets: o.totalSets,
+            shippedSets: o.shippedSets,
+            expectedShipDate: o.expectedShipDate,
+            subContractCount: o.subContractCount,
+            subContractsDelivered: o.subContractsDelivered,
+            currency: o.currency,
+            totalAmount: o.totalAmount,
+          }),
+        )}
+        centerTitle={activeFilters.length > 0 ? '筛选结果' : '订单列表'}
+        centerSub={`${activeFilters.length > 0 ? '当前筛选' : '全部订单'} · ${orders.length} 个订单`}
+      >
       <Card>
         <CardHeader>
           <CardTitle className="text-base">全部订单</CardTitle>
@@ -222,6 +246,7 @@ export default async function OrdersListPage(props: {
           )}
         </CardContent>
       </Card>
+      </OrdersView>
     </main>
   )
 }

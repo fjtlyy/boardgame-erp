@@ -1,12 +1,14 @@
 'use client'
 
-import { startTransition, useEffect, useRef, useState } from 'react'
+import { startTransition, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import {
   ArrowRight,
+  List,
   Loader2,
   Mic,
+  Network,
   Paperclip,
   SendHorizonal,
   Settings2,
@@ -17,6 +19,7 @@ import {
   X,
 } from 'lucide-react'
 
+import { OrderMindmap } from '@/components/order-mindmap/OrderMindmap'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -31,6 +34,7 @@ import {
   INVOICE_IMAGE_PRIVACY_NOTICE,
   isInvoiceImageFileName,
 } from '@/lib/incoming-invoice-image'
+import { assistantCardToMindmapOrder } from '@/lib/order-mindmap'
 import { componentSummary } from '@/lib/smart-order-entry'
 import {
   browserSpeechFallbackHint,
@@ -814,6 +818,11 @@ function ReplyCard({
   draftDismissed?: boolean
   onConfirmDraft: () => void
 }) {
+  const [ordersView, setOrdersView] = useState<'list' | 'mindmap'>('list')
+  const mindmapOrders = useMemo(
+    () => reply.orders.map(assistantCardToMindmapOrder),
+    [reply.orders],
+  )
   return (
     <div className="rounded-xl border bg-muted/20 p-3 space-y-3 sm:p-4">
       <div className="flex flex-wrap items-start gap-2">
@@ -844,6 +853,45 @@ function ReplyCard({
       ) : null}
 
       {reply.orders.length > 0 ? (
+        <div className="flex items-center gap-1.5">
+          <Button
+            type="button"
+            size="sm"
+            variant={ordersView === 'list' ? 'default' : 'outline'}
+            className="h-7 rounded-full px-2.5 text-xs"
+            onClick={() => setOrdersView('list')}
+          >
+            <List className="size-3.5" /> 列表
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={ordersView === 'mindmap' ? 'default' : 'outline'}
+            className="h-7 rounded-full px-2.5 text-xs"
+            onClick={() => setOrdersView('mindmap')}
+          >
+            <Network className="size-3.5" /> 思维导图
+          </Button>
+          {reply.orderTotal > reply.orders.length ? (
+            <span className="text-xs text-muted-foreground">
+              共 {reply.orderTotal} 个，先显示 {reply.orders.length} 个
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+
+      {reply.orders.length > 0 && ordersView === 'mindmap' ? (
+        <OrderMindmap
+          orders={mindmapOrders}
+          centerTitle={
+            reply.filterLabels.length > 0 ? reply.filterLabels.join(' · ') : '查询结果'
+          }
+          centerSub={`助手查询 · ${reply.orderTotal || reply.orders.length} 个订单`}
+          height={520}
+        />
+      ) : null}
+
+      {reply.orders.length > 0 && ordersView === 'list' ? (
         <ul className="divide-y rounded-md bg-background">
           {reply.orders.map((o) => (
             <li key={o.id}>
