@@ -43,6 +43,7 @@ import {
   type MaterialByTemplate,
 } from '@/lib/dieline/materials'
 import { dielineDocToPdf, dielinePdfPreflight } from '@/lib/dieline/pdf-v2'
+import { exportDielineProjectPack } from '@/lib/dieline/project-export'
 import {
   DIELINE_PROJECTS_STORAGE_KEY,
   duplicateDielineProject,
@@ -724,6 +725,7 @@ export function BoxTool() {
   const [componentQuantity, setComponentQuantity] = useState(1)
   const [componentNotes, setComponentNotes] = useState('')
   const [projectMsg, setProjectMsg] = useState<string | null>(null)
+  const [projectExporting, setProjectExporting] = useState(false)
   const [presets, setPresets] = useState<DielineUserPreset[]>([])
   const [presetName, setPresetName] = useState('')
   const [presetMsg, setPresetMsg] = useState<string | null>(null)
@@ -1480,6 +1482,29 @@ export function BoxTool() {
     loadProject(copy)
   }
 
+
+  async function exportProjectPack() {
+    if (!activeProject) return
+    setProjectExporting(true)
+    setProjectMsg(`正在生成整项目导出包（${activeProject.components.length} 个部件）…`)
+    try {
+      const result = await exportDielineProjectPack(activeProject, {
+        layers,
+        materialNames: Object.fromEntries(
+          allMaterials.map((material) => [material.id, material.name]),
+        ),
+      })
+      downloadBlob(result.blob, result.fileName)
+      setProjectMsg(
+        `整项目导出包已生成：${result.componentCount} 个部件、${result.fileCount} 个文件`,
+      )
+    } catch (error) {
+      setProjectMsg(error instanceof Error ? error.message : '整项目导出失败')
+    } finally {
+      setProjectExporting(false)
+    }
+  }
+
   function currentComponentSnapshot(id: string): DielineProjectComponent {
     return {
       id,
@@ -1893,6 +1918,15 @@ export function BoxTool() {
                 >
                   <Download className="size-3.5" /> 导出 JSON
                 </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={projectExporting || activeProject.components.length === 0}
+                  onClick={exportProjectPack}
+                >
+                  <Download className="size-3.5" />
+                  {projectExporting ? '正在生成导出包…' : '导出整项目包 ZIP'}
+                </Button>
                 <Button type="button" size="sm" variant="outline" onClick={() => deleteProject(activeProject)}>
                   <Trash2 className="size-3.5" /> 删除项目
                 </Button>
@@ -2015,7 +2049,7 @@ export function BoxTool() {
             ) : null}
             {projectMsg ? <p className="text-xs text-muted-foreground">{projectMsg}</p> : null}
             <p className="text-[11px] leading-5 text-muted-foreground">
-              当前为浏览器本地项目保存，尚未写入 ERP 数据库，也未自动关联订单/游戏部件文件；可用 JSON 导出备份或迁移。
+              当前为浏览器本地项目保存，尚未写入 ERP 数据库，也未自动关联订单/游戏部件文件；整项目包按游戏/部件分文件夹，包含标注 PDF、生产 PDF、SVG、DXF、清单和项目 JSON。
             </p>
           </CardContent>
         </Card>

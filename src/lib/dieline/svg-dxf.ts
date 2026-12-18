@@ -362,7 +362,10 @@ function safeFilePart(value: string): string {
   return value.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'part'
 }
 
-export function createStoredZip(files: Array<{ name: string; content: string }>): Blob {
+export function createStoredZip(
+  files: Array<{ name: string; content: string | Uint8Array }>,
+  options: { preservePaths?: boolean } = {},
+): Blob {
   const encoder = new TextEncoder()
   const now = new Date()
   const dosTime =
@@ -375,8 +378,15 @@ export function createStoredZip(files: Array<{ name: string; content: string }>)
   const central: Uint8Array[] = []
   let offset = 0
   for (const file of files) {
-    const name = encoder.encode(safeFilePart(file.name))
-    const data = encoder.encode(file.content)
+    const zipName = options.preservePaths
+      ? file.name
+          .split('/')
+          .map((part) => part.replace(/[\\:*?"<>|\u0000-\u001f]/g, '-').trim())
+          .filter((part) => part && part !== '.' && part !== '..')
+          .join('/') || 'file'
+      : safeFilePart(file.name)
+    const name = encoder.encode(zipName)
+    const data = typeof file.content === 'string' ? encoder.encode(file.content) : file.content
     const crc = crc32(data)
     const local = new DataView(new ArrayBuffer(30))
     local.setUint32(0, 0x04034b50, true)
