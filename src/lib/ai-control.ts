@@ -130,6 +130,7 @@ export const AI_ACTION_REGISTRY: readonly AiActionDef[] = [
   { id: 'order.detail', module: '订单', label: '订单全貌（进度/拆单/发货/文件）', kind: 'query', permission: 'staff', confirmTier: 'direct', connected: true, examples: ['第一单详情'] },
   { id: 'order.create_draft', module: '订单', label: '一句话建单草稿（确认才保存）', kind: 'create', permission: 'staff', confirmTier: 'diff_confirm', connected: true, examples: ['给示例客户做 5000 套卡牌，63×88mm'] },
   { id: 'order.update', module: '订单', label: '修改订单（出货日/套数/标题/备注/部件规格）', kind: 'update', permission: 'staff', confirmTier: 'diff_confirm', connected: true, examples: ['把预计出货改到下周五', '套数改成 3500', '卡牌改成 63×88'] },
+  { id: 'order.bulk_update_component_quantity', module: '订单', label: '批量改部件每套数量（客户全部订单按旧值命中，管理员确认）', kind: 'update', permission: 'admin', confirmTier: 'admin_confirm', connected: true, examples: ['示例客户所有订单旗下，卡牌 150 张的全部改成 151 张', '卡牌150张全部改151'] },
   { id: 'order.advance_status', module: '订单', label: '推进订单状态', kind: 'update', permission: 'staff', confirmTier: 'diff_confirm', connected: true, examples: ['把第一单推进到生产中'] },
   { id: 'order.copy', module: '订单', label: '复制订单为新单（草稿，清空 PO/交期/金额，文件引用带入）', kind: 'create', permission: 'staff', confirmTier: 'diff_confirm', connected: true, examples: ['复制这个订单再做一单'] },
   // 刀线与刀模（第一批）

@@ -45,6 +45,8 @@ import { parseSmartOrderEntry } from './smart-order-entry'
 import { loadTaxRebateAlerts } from './tax-rebate'
 import { matchCardDies } from './card-dies'
 import { buildBatch2Reply } from './ai-control-batch2'
+import { parseBulkComponentQuantity } from '@/lib/ai-bulk-component-quantity'
+import { buildBulkQuantityPreview } from './ai-bulk-component-quantity'
 import {
   AUDIT_ACTION_LABELS,
   AUDIT_ENTITY_LABELS,
@@ -250,7 +252,7 @@ async function buildOrderUpdateReply(input: {
   if (!mod) {
     return emptyReply({
       intent: 'update_order',
-      message: '没识别到要改的字段。可以说「把预计出货改到下周五」「套数改成 3500」「标题改成…」「备注加上…」。',
+      message: '没识别到要改的字段。可以说「把预计出货改到下周五」「套数改成 3500」「示例客户所有订单旗下，卡牌 150 张的全部改成 151 张」「标题改成…」「备注加上…」。',
       contextLabels: input.contextLabels,
       warnings: input.warnings,
     })
@@ -509,6 +511,24 @@ async function runDashboardAssistantInner(input: {
       contextOrderId: pageContext?.orderId ?? null,
       contextLabels,
       warnings: [],
+    })
+  }
+  // 批量改部件每套数量：客户全部订单按旧值命中，管理员确认卡，确认前不写库
+  const bulkReq = parseBulkComponentQuantity(text)
+  if (bulkReq) {
+    emit('plan_update', '正在查命中订单并生成批量确认清单…')
+    const preview = await buildBulkQuantityPreview({
+      req: bulkReq,
+      text,
+      isAdmin,
+      contextOrderId: pageContext?.orderId ?? null,
+    })
+    return emptyReply({
+      intent: 'update_order',
+      message: preview.message,
+      summaryLines: preview.lines,
+      actionProposal: preview.kind === 'proposal' ? preview.proposal : null,
+      contextLabels,
     })
   }
   // 通用审计查询（仅管理员）：「这个订单最近谁改了什么」

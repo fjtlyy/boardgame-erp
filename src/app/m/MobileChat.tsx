@@ -156,6 +156,7 @@ const ACTION_TYPE_LABELS: Record<AiActionLogRow['actionType'], string> = {
   generate_paper_orders: '生成订纸工单',
   confirm_paper_order: '确认订纸工单',
   update_paper_order: '修改订纸工单',
+  bulk_update_component_quantity: '批量改部件每套数量',
 }
 
 function emptyAssistantReply(message: string, partial: Partial<AssistantReply> = {}): AssistantReply {

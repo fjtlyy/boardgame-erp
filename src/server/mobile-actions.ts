@@ -51,6 +51,8 @@ import {
   uploadOrderFiles,
 } from './order-files'
 import { advanceOrderStatus, createOrder, getOrder, updateOrder, updateOrderMeta } from './orders'
+import { executeBulkQuantityUpdate } from './ai-bulk-component-quantity'
+import { BULK_KIND_LABELS, BULK_KIND_UNITS } from '@/lib/ai-bulk-component-quantity'
 import { createShipment, deleteShipment, updateShipment } from './shipments'
 import { createSubContract, updateSubContractDraft } from './subcontracts'
 import {
@@ -93,7 +95,7 @@ type ClaimOutcome =
  */
 export async function claimAiActionLog(input: {
   idempotencyKey: string
-  actionType: 'create_order' | 'advance_order_status' | 'create_shipment' | 'record_payment' | 'update_order' | 'save_dieline_to_order' | 'create_subcontract' | 'update_subcontract' | 'update_shipment' | 'delete_shipment' | 'confirm_invoice' | 'update_invoice' | 'copy_order' | 'update_tax_rebate' | 'convert_quote' | 'create_party' | 'update_party' | 'archive_party' | 'update_dictionary' | 'update_order_file' | 'delete_order_file' | 'generate_customs' | 'create_paper_order' | 'update_paper_order' | 'generate_paper_orders' | 'confirm_paper_order'
+  actionType: 'create_order' | 'advance_order_status' | 'create_shipment' | 'record_payment' | 'update_order' | 'save_dieline_to_order' | 'create_subcontract' | 'update_subcontract' | 'update_shipment' | 'delete_shipment' | 'confirm_invoice' | 'update_invoice' | 'copy_order' | 'update_tax_rebate' | 'convert_quote' | 'create_party' | 'update_party' | 'archive_party' | 'update_dictionary' | 'update_order_file' | 'delete_order_file' | 'generate_customs' | 'create_paper_order' | 'update_paper_order' | 'generate_paper_orders' | 'confirm_paper_order' | 'bulk_update_component_quantity'
   targetType: string | null
   targetId: string | null
   targetLabel: string | null
@@ -321,7 +323,7 @@ export async function finalizeAiActionLog(
 
 export type AiActionLogRow = {
   id: string
-  actionType: 'create_order' | 'advance_order_status' | 'create_shipment' | 'record_payment' | 'update_order' | 'save_dieline_to_order' | 'create_subcontract' | 'update_subcontract' | 'update_shipment' | 'delete_shipment' | 'confirm_invoice' | 'update_invoice' | 'copy_order' | 'update_tax_rebate' | 'convert_quote' | 'create_party' | 'update_party' | 'archive_party' | 'update_dictionary' | 'update_order_file' | 'delete_order_file' | 'generate_customs' | 'create_paper_order' | 'update_paper_order' | 'generate_paper_orders' | 'confirm_paper_order'
+  actionType: 'create_order' | 'advance_order_status' | 'create_shipment' | 'record_payment' | 'update_order' | 'save_dieline_to_order' | 'create_subcontract' | 'update_subcontract' | 'update_shipment' | 'delete_shipment' | 'confirm_invoice' | 'update_invoice' | 'copy_order' | 'update_tax_rebate' | 'convert_quote' | 'create_party' | 'update_party' | 'archive_party' | 'update_dictionary' | 'update_order_file' | 'delete_order_file' | 'generate_customs' | 'create_paper_order' | 'update_paper_order' | 'generate_paper_orders' | 'confirm_paper_order' | 'bulk_update_component_quantity'
   targetType: string | null
   targetId: string | null
   targetLabel: string | null
@@ -420,6 +422,7 @@ export async function executeMobileAction(
     action.type === 'delete_order_file' ||
     action.type === 'generate_customs' ||
     action.type === 'confirm_paper_order' ||
+    action.type === 'bulk_update_component_quantity' ||
     // 含账期（付款条款）变更的客户/供应商确认卡同样仅管理员
     ((action.type === 'create_party' || action.type === 'update_party') &&
       action.payload?.fields.termsDays !== undefined)
@@ -479,6 +482,8 @@ export async function executeMobileAction(
           return { type: 'order', id: action.payload.orderId, label: action.payload.orderCode }
         case 'confirm_paper_order':
           return { type: 'paper_order', id: action.payload.paperOrderId, label: action.payload.code }
+        case 'bulk_update_component_quantity':
+          return { type: 'customer', id: action.payload.customerId, label: action.payload.customerName }
         case 'create_subcontract':
         case 'update_subcontract':
           return { type: 'sub_contract', id: action.payload.subContractId ?? action.payload.orderId, label: action.payload.subContractCode ?? action.payload.orderCode }
@@ -579,6 +584,31 @@ export async function executeMobileAction(
         return { ok: true, receipt, alreadyExisted: false }
       }
 
+
+      if (action.type === 'bulk_update_component_quantity') {
+        const p = action.payload
+        try {
+          const res = await executeBulkQuantityUpdate({ payload: p, actorId: user.id })
+          const receipt: AiActionReceipt = {
+            summary: `已整批修改 ${p.customerName} ${res.orderCount} 单 ${res.componentCount} 个${BULK_KIND_LABELS[p.componentKind]}部件：${p.oldQuantity} → ${p.newQuantity} ${BULK_KIND_UNITS[p.componentKind]}/套`,
+            href: '/orders',
+            code: p.customerName,
+          }
+          await finalizeAiActionLog(idempotencyKey, claim.auditTracked, {
+            ok: true,
+            receipt,
+            targetId: p.customerId,
+          })
+          return { ok: true, receipt, alreadyExisted: false }
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : '批量修改失败，整批未修改'
+          await finalizeAiActionLog(idempotencyKey, claim.auditTracked, {
+            ok: false,
+            error: msg,
+          })
+          return { ok: false, errors: [msg] }
+        }
+      }
 
       if (action.type === 'update_order') {
         const p = action.payload

@@ -135,6 +135,7 @@ export const ASSISTANT_EXAMPLES = [
   '退税待申报还有多少',
   '进项发票待确认有几张',
   '打开进项发票',
+  '示例客户所有订单旗下，卡牌 150 张的全部改成 151 张',
 ] as const
 
 const NAV_TARGETS: Array<{ keywords: string[]; href: string; label: string }> = [

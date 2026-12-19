@@ -98,6 +98,30 @@ const UpdateOrderPayloadSchema = z.object({
   }),
 })
 
+
+const BulkUpdateComponentQuantityPayloadSchema = z.object({
+  customerId: z.string().uuid(),
+  customerName: z.string().min(1).max(200),
+  componentKind: z.enum(['card', 'box', 'manual']),
+  oldQuantity: z.number().int().positive().max(100_000),
+  newQuantity: z.number().int().positive().max(100_000),
+  originalText: z.string().min(1).max(2000),
+  /** 确认卡生成时的命中清单；执行时逐项复核旧值/状态，变了整批拒绝 */
+  hits: z
+    .array(
+      z.object({
+        orderId: z.string().uuid(),
+        orderCode: z.string().min(1).max(64),
+        componentId: z.string().min(1).max(120),
+        productName: z.string().max(200).nullable(),
+        sets: z.number().int().positive(),
+        status: z.string().max(60),
+      }),
+    )
+    .min(1)
+    .max(200),
+})
+
 const SaveDielinePayloadSchema = z.object({
   orderId: z.string().uuid(),
   orderCode: z.string().min(1).max(64),
@@ -457,6 +481,15 @@ export const AiActionProposalSchema = z.discriminatedUnion('type', [
     adminOnly: z.literal(false),
     missing: z.array(z.string().max(200)).max(10),
     payload: UpdateOrderPayloadSchema.nullable(),
+  }),
+  z.object({
+    type: z.literal('bulk_update_component_quantity'),
+    title: z.string().min(1).max(100),
+    summary: z.string().min(1).max(500),
+    diff: z.array(DiffItemSchema).max(12),
+    adminOnly: z.literal(true),
+    missing: z.array(z.string().max(200)).max(10),
+    payload: BulkUpdateComponentQuantityPayloadSchema.nullable(),
   }),
   z.object({
     type: z.literal('save_dieline_to_order'),
