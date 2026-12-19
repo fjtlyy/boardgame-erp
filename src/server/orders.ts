@@ -173,7 +173,10 @@ export type CreateOrderResult =
   | { ok: true; orderId: string; orderCode: string }
   | { ok: false; errors: Array<{ path: string[]; message: string }> }
 
-export async function createOrder(input: NewOrderInput): Promise<CreateOrderResult> {
+export async function createOrder(
+  input: NewOrderInput,
+  internalOpts?: { allowMissingCardBackMode?: boolean },
+): Promise<CreateOrderResult> {
   const user = await requireUser()
   const parsed = NewOrderSchema.safeParse(input)
   if (!parsed.success) {
@@ -187,7 +190,7 @@ export async function createOrder(input: NewOrderInput): Promise<CreateOrderResu
   }
   try {
     return await withTransaction((client) =>
-      insertOrderInTx(client, user.id, parsed.data),
+      insertOrderInTx(client, user.id, parsed.data, internalOpts),
     )
   } catch (e) {
     if (e instanceof OrderFileError) {

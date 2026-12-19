@@ -58,7 +58,19 @@ export const cardConfig = defineAccessory({
             { value: '1c-1c', label: '1c+1c (黑白)' },
           ],
         },
-        { kind: 'datalist', id: 'finish', label: '表面工艺', dictKey: 'card.finish', placeholder: '光膜/哑膜/UV/烫金', span: 8 },
+        {
+          kind: 'select',
+          id: 'cardBackMode',
+          label: '卡牌背面',
+          required: true,
+          span: 4,
+          options: [
+            { value: 'same', label: '同一背面（通用牌背）' },
+            { value: 'different', label: '不同背面' },
+          ],
+        },
+        { kind: 'number', id: 'spotColorCount', label: '专色数（每面）', min: 0, integer: true, span: 4 },
+        { kind: 'datalist', id: 'finish', label: '表面工艺', dictKey: 'card.finish', placeholder: '光膜/哑膜/UV/烫金', span: 4 },
       ],
     },
     {

@@ -2,6 +2,11 @@ import { z } from 'zod'
 
 import { resolveComponentKind } from './component-kind'
 import { normalizeProductName } from './product-identity'
+import {
+  parseCardBackModeFromText,
+  resolveCardBackMode,
+  type CardBackMode,
+} from './card-back-mode'
 
 export { normalizeProductName } from './product-identity'
 
@@ -426,6 +431,9 @@ export type SmartCardFields = {
   paperType: string | null
   paperWeight: number | null
   colorMode: string | null
+  /** 同一背面/不同背面必选；原文未提及为 null，草稿标待确认不默认 */ 
+  cardBackMode: CardBackMode | null
+  spotColorCount: number | null
   finish: string | null
   roundedCorner: boolean | null
 }
@@ -532,6 +540,8 @@ export function emptySmartCard(): SmartCardFields {
     paperType: null,
     paperWeight: null,
     colorMode: null,
+    cardBackMode: null,
+    spotColorCount: null,
     finish: null,
     roundedCorner: null,
   }
@@ -990,6 +1000,30 @@ export function parseOrderTextByRules(
     sources['card.colorMode'] = '原文（CMYK印刷，单双面请核对）'
   }
 
+  const backMode = parseCardBackModeFromText(segments.card ?? t)
+  if (backMode) {
+    fields.card.cardBackMode = backMode
+    sources['card.cardBackMode'] = '原文'
+  }
+
+  const spotText = segments.card ?? t
+  const spotCounted =
+    spotText.match(/(\d+)\s*个?\s*专色/) ?? spotText.match(/专色\s*[x×*]\s*(\d+)/i)
+  if (spotCounted) {
+    fields.card.spotColorCount = Number(spotCounted[1])
+    sources['card.spotColorCount'] = '原文'
+  } else {
+    const pantone = new Set(
+      [...spotText.matchAll(/pantone\s*([0-9]{3,4}[a-z]?)/gi)].map((m) =>
+        m[1].toLowerCase(),
+      ),
+    )
+    if (pantone.size > 0) {
+      fields.card.spotColorCount = pantone.size
+      sources['card.spotColorCount'] = '原文'
+    }
+  }
+
   const cardFinish = finishFromSegment(segments.card ?? t)
   if (cardFinish) {
     fields.card.finish = cardFinish
@@ -1248,6 +1282,7 @@ const LlmCardSchema = z.object({
   colorMode: NullableString,
   finish: NullableString,
   roundedCorner: z.boolean().nullable().optional(),
+  cardBackMode: z.enum(['same', 'different']).nullable().optional(),
 })
 const LlmBoxSchema = z.object({
   boxType: NullableString,
@@ -1352,6 +1387,10 @@ function normCard(raw: unknown): RawObj | undefined {
     colorMode: normString(pick(o, ['colorMode', 'color', 'printing', 'print', '印刷', '印刷色'])),
     finish: normString(pick(o, ['finish', 'surfaceFinish', 'coating', 'surface', '表面处理', '表面工艺', '工艺'])),
     roundedCorner: normBool(pick(o, ['roundedCorner', 'rounded', '圆角'])),
+    cardBackMode: (() => {
+      const v = normString(pick(o, ['cardBackMode', 'backMode', '卡牌背面', '背面模式']))
+      return v === 'same' || v === 'different' ? v : v ? parseCardBackModeFromText(v) : null
+    })(),
   }
 }
 
@@ -1679,6 +1718,14 @@ export function mergeLlmOutput(
         sources[`products[${i}].card.paperWeight`] = 'AI推断（原文有出处）'
       } else drop('纸张克重')
     }
+    const llmBackMode = (card as { cardBackMode?: CardBackMode | null }).cardBackMode
+    if (llmBackMode && product.card.cardBackMode == null) {
+      // 防编造：原文必须有对应说法才采信模型给的背面模式
+      if (parseCardBackModeFromText(originalText) === llmBackMode) {
+        product.card.cardBackMode = llmBackMode
+        sources[`products[${i}].card.cardBackMode`] = 'AI推断（原文有出处）'
+      } else drop('卡牌背面模式')
+    }
     if (card.roundedCorner != null && product.card.roundedCorner == null) {
       product.card.roundedCorner = card.roundedCorner
       sources[`products[${i}].card.roundedCorner`] = 'AI推断'
@@ -1926,6 +1973,8 @@ function componentsFromExplicit(
       independentPack: false,
     }
     if (product.card.finish) values.finish = product.card.finish
+    if (product.card.cardBackMode) values.cardBackMode = product.card.cardBackMode
+    if (product.card.spotColorCount != null) values.spotColorCount = product.card.spotColorCount
     components.push({ type: 'card', kindCode: 'card', alias: '卡牌', values })
     const defaulted: string[] = []
     if (product.card.quantity == null) defaulted.push('每套张数54')
@@ -2043,6 +2092,8 @@ function mergeHistoryComponents(
         ['paperType', product.card.paperType],
         ['paperWeight', product.card.paperWeight],
         ['colorMode', product.card.colorMode],
+        ['cardBackMode', product.card.cardBackMode],
+        ['spotColorCount', product.card.spotColorCount],
         ['finish', product.card.finish],
         ['roundedCorner', product.card.roundedCorner],
       ])
@@ -2249,6 +2300,15 @@ export function buildProductsDraft(
       }
     } else {
       components = componentsFromExplicit(product, outSources, index)
+    }
+
+    for (const c of components) {
+      if (c.type === 'card' && !resolveCardBackMode(c.values)) {
+        warnings.push(
+          `产品「${product.name ?? index + 1}」卡牌背面未确认：请确认是同一背面（通用牌背）还是不同背面，补选后才能保存订单`,
+        )
+        outSources[`products[${index}].card.cardBackMode`] = '待确认（同一背面/不同背面）'
+      }
     }
 
     return {

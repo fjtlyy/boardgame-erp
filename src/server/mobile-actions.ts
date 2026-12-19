@@ -1000,7 +1000,7 @@ export async function executeMobileAction(
           components,
           carryFromOrderId: source.id,
           carryFileIds: carry.slice(0, 100).map((c) => c.id),
-        })
+        }, { allowMissingCardBackMode: true })
         if (!res.ok) return fail(res.errors.map((e) => e.message))
         return succeed(
           {

@@ -8,6 +8,8 @@ import {
 
 import { calcWasteSheets, enumerateImpositionSchemes, validateImpositionInput } from './card-imposition'
 import type { ImpositionPlan, ImpositionScheme } from './card-imposition.types'
+import type { CardBackMode } from './card-back-mode'
+import type { MakereadyFace } from './print-makeready'
 
 export function round2(n: number): number {
   return Math.round(n * 100) / 100
@@ -16,7 +18,6 @@ export function round2(n: number): number {
 export type PrintFace = {
   label: string
   impressions: number
-  cost?: number
 }
 
 export type CardCostInput = {
@@ -29,12 +30,16 @@ export type CardCostInput = {
   bleedPerSideMm?: number
   orderSets: number
   commonBack?: boolean
+  /** 卡牌背面模式：same=同一背面只出一个背面版；different=逐版背面。优先于 commonBack */
+  cardBackMode?: CardBackMode | null
+  /** 每面专色数（手工）；null=待确认暂按 0 */
+  spotColorCount?: number | null
+  spotColorCountFront?: number | null
+  spotColorCountBack?: number | null
   printSetupFee: number
   printPriceMid?: number
   printPriceHigh?: number
   surfacePricePerSqm: number
-  /** true 表示 surfacePricePerSqm 为单面单价，双面自动 ×2；默认 false（按双面合价计） */
-  surfaceBothSides?: boolean
   slitPricePerSheet: number
   dieCost: number
   laborCost: number
@@ -57,6 +62,14 @@ export type CardCostResult = {
   orderSheets: number
   printImpressions: number
   printFaces: PrintFace[]
+  cardBackMode: CardBackMode
+  frontPlates: number
+  backPlates: number
+  backImpressions: number
+  /** 背面纸规与正面一致（同一方案同一纸张尺寸） */
+  backSheetSize: string
+  makereadyFaces: MakereadyFace[]
+  makereadyPending: boolean
   debugSheets: number
   totalSheets: number
   paperCost: number
@@ -73,6 +86,15 @@ export type CardCostResult = {
   goodSheets: number
   productionWasteSheets: number
   warnings: string[]
+}
+
+export function resolveCommonBack(input: {
+  cardBackMode?: CardBackMode | null
+  commonBack?: boolean
+}): boolean {
+  if (input.cardBackMode === 'same') return true
+  if (input.cardBackMode === 'different') return false
+  return input.commonBack ?? false
 }
 
 function sheetMetrics(
@@ -98,7 +120,9 @@ export function validateCardCostInput(input: CardCostInput): string[] {
     cardsPerSet: input.cardsPerSet,
     bleedPerSideMm: input.bleedPerSideMm ?? DEFAULT_BLEED_PER_SIDE_MM,
     orderSets: input.orderSets,
-    commonBack: input.commonBack ?? false,
+    commonBack: resolveCommonBack(input),
+    spotColorCountFront: input.spotColorCountFront ?? input.spotColorCount,
+    spotColorCountBack: input.spotColorCountBack ?? input.spotColorCount,
     rotate90: input.rotate90,
     rotationMode: input.rotationMode,
     manualLayout: input.manualLayout,
@@ -138,10 +162,20 @@ export function validateCardCostInput(input: CardCostInput): string[] {
   if (shape && !['rect', 'rectangle', '矩形', '方形', '圆角矩形'].includes(shape)) {
     warnings.push(`卡牌形状「${input.shape}」仍按矩形占位拼版，异形利用率待人工核对`)
   }
+  if (
+    (input.spotColorCountFront ?? input.spotColorCount) === null ||
+    (input.spotColorCountBack ?? input.spotColorCount) === null
+  ) {
+    warnings.push('专色数量待确认，跑纸暂按 0 个专色估算，请补填专色数后重新计算')
+  }
   return warnings
 }
 
-/** 单面印数分段计价（保留既有 3000 / 10000 印分段口径） */
+/**
+ * 单面印刷费：上机费含首 PRINT_TIER_LOW 印，超出部分按边际单价续印。
+ * 沿用现行数值（450 / 0.08 / 0.09，默认值待确认），但公式改为单调阶梯，
+ * 消除旧公式 9,999 印 1009.92 元、10,000 印反而 900 元的倒挂。
+ */
 export function calcPrintCostForFace(
   impressions: number,
   setupFee: number,
@@ -155,13 +189,12 @@ export function calcPrintCostForFace(
   assertNonNegativeFinite(priceMid, '印刷续印价（中档）')
   assertNonNegativeFinite(priceHigh, '印刷续印价（大档）')
   if (impressions === 0) return 0
-  if (impressions < PRINT_TIER_LOW) {
-    return round2(setupFee)
-  }
-  if (impressions < PRINT_TIER_HIGH) {
-    return round2(setupFee + (impressions - PRINT_TIER_LOW) * priceMid)
-  }
-  return round2(impressions * priceHigh)
+  const midImpressions = Math.min(
+    Math.max(impressions - PRINT_TIER_LOW, 0),
+    PRINT_TIER_HIGH - PRINT_TIER_LOW,
+  )
+  const highImpressions = Math.max(impressions - PRINT_TIER_HIGH, 0)
+  return round2(setupFee + midImpressions * priceMid + highImpressions * priceHigh)
 }
 
 export function buildPrintFaces(
@@ -177,7 +210,8 @@ export function buildPrintFaces(
     scheme.commonBackMode !== 'none'
 
   if (sharedBack) {
-    const totalOrderImpressions = scheme.steps.reduce((sum, st) => sum + st.impressions, 0)
+    // 同一背面只出一个背面版：背面印数 = 各正面印数之和
+    // （1出N 时正面印数已按每印套数折算，不能再用套数×版数多算）。
     return [
       ...scheme.steps.map((st) => ({
         label: `版${st.plateIndex}正面`,
@@ -185,7 +219,7 @@ export function buildPrintFaces(
       })),
       {
         label: '背面',
-        impressions: totalOrderImpressions,
+        impressions: scheme.steps.reduce((sum, st) => sum + st.impressions, 0),
       },
     ]
   }
@@ -241,22 +275,19 @@ function costForScheme(
     input.paperTonPrice,
   )
   const wasteSheets = calcWasteSheets(input.orderSets)
-  const printFaces: PrintFace[] = buildPrintFaces(
+  const commonBack = resolveCommonBack(input)
+  const printFaces = buildPrintFaces(
     scheme,
     input.orderSets,
     wasteSheets,
-    input.commonBack ?? false,
-  ).map((f) => ({
-    ...f,
-    cost: calcPrintCostForFace(f.impressions, setupFee, priceMid, priceHigh),
-  }))
+    commonBack,
+  )
   const paperCost = round2(scheme.totalSheets * sheetPrice)
-  const printCost = round2(printFaces.reduce((sum, f) => sum + (f.cost ?? 0), 0))
+  const printCost = calcPrintCostTotal(printFaces, setupFee, priceMid, priceHigh)
   const noFinish = /^(无|不覆膜|不上油|none)$/i.test((input.finish ?? '').trim())
-  const surfaceMultiplier = input.surfaceBothSides ? 2 : 1
   const finishCost = noFinish
     ? 0
-    : round2(scheme.orderSheets * sheetAreaSqm * input.surfacePricePerSqm * surfaceMultiplier)
+    : round2(scheme.orderSheets * sheetAreaSqm * input.surfacePricePerSqm)
   const slitCost = round2(scheme.orderSheets * input.slitPricePerSheet)
   const dieCost = round2(input.dieCost)
   const laborCost = round2(input.laborCost)
@@ -282,6 +313,15 @@ function costForScheme(
     orderSheets: scheme.orderSheets,
     printImpressions: scheme.orderSheets,
     printFaces,
+    cardBackMode: commonBack ? 'same' : 'different',
+    frontPlates: scheme.numPlates,
+    backPlates: commonBack ? 1 : scheme.numPlates,
+    backImpressions: printFaces
+      .filter((f) => f.label.includes('背面'))
+      .reduce((sum, f) => sum + f.impressions, 0),
+    backSheetSize: `${scheme.reelWidthMm}×${scheme.cutLengthMm}`,
+    makereadyFaces: scheme.makereadyFaces,
+    makereadyPending: scheme.makereadyPending,
     debugSheets: scheme.debugSheets,
     totalSheets: scheme.totalSheets,
     paperCost,
@@ -309,7 +349,9 @@ export function calcCardCost(input: CardCostInput): CardCostResult {
     cardsPerSet: input.cardsPerSet,
     bleedPerSideMm: input.bleedPerSideMm ?? DEFAULT_BLEED_PER_SIDE_MM,
     orderSets: input.orderSets,
-    commonBack: input.commonBack ?? false,
+    commonBack: resolveCommonBack(input),
+    spotColorCountFront: input.spotColorCountFront ?? input.spotColorCount,
+    spotColorCountBack: input.spotColorCountBack ?? input.spotColorCount,
     rotate90: input.rotate90,
     rotationMode: input.rotationMode,
     manualLayout: input.manualLayout,

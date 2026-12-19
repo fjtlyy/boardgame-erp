@@ -122,17 +122,27 @@ async function loadHistory(
   excludeOrderId: string,
 ): Promise<HistoryPaperOrderLike[]> {
   const r = await client.query<Record<string, unknown>>(
-    `SELECT id, code, customer_id, product_id, plate_name, front_plates,
-            back_plates, paper_name, paper_weight_gsm, sheet_size, cut_size,
-            imposition, print_quantity, waste_quantity, color_count,
-            surface_treatment, paper_total, supplier_id, card_snapshot,
-            candidate_options, selected_candidate_id, generation_basis,
-            estimated_cost_cents, order_date::text AS order_date, created_at
-     FROM erp.paper_orders
-     WHERE customer_id = $1 AND status <> 'cancelled'
-       AND (order_id IS NULL OR order_id <> $2)
-     ORDER BY order_date DESC NULLS LAST, created_at DESC
-     LIMIT 200`,
+    `SELECT po.id, po.code, po.customer_id, po.product_id, po.plate_name,
+            po.front_plates, po.back_plates, po.paper_name,
+            po.paper_weight_gsm, po.sheet_size, po.cut_size, po.imposition,
+            po.print_quantity, po.waste_quantity, po.color_count,
+            po.surface_treatment, po.paper_total, po.supplier_id,
+            po.card_snapshot, po.candidate_options, po.selected_candidate_id,
+            po.generation_basis, po.estimated_cost_cents, po.cards_per_set,
+            po.order_date::text AS order_date, po.created_at,
+            o.code AS order_code, l.product_name,
+            oc.per_set_quantity::text AS comp_per_set_quantity,
+            oc.values AS comp_values
+     FROM erp.paper_orders po
+     LEFT JOIN erp.orders o ON o.id = po.order_id
+     LEFT JOIN erp.order_lines l ON l.id = po.order_line_id
+     LEFT JOIN erp.order_components oc
+       ON oc.order_id = po.order_id AND oc.component_id = po.component_id
+     WHERE po.status <> 'cancelled'
+       AND (po.order_id IS NULL OR po.order_id <> $2)
+     ORDER BY (po.customer_id = $1) DESC,
+              po.order_date DESC NULLS LAST, po.created_at DESC
+     LIMIT 500`,
     [customerId, excludeOrderId],
   )
   return r.rows.map((row) => ({
@@ -162,6 +172,12 @@ async function loadHistory(
       row.estimated_cost_cents === null ? null : Number(row.estimated_cost_cents),
     orderDate: (row.order_date as string) ?? null,
     createdAt: String(row.created_at),
+    orderCode: (row.order_code as string) ?? null,
+    productName: (row.product_name as string) ?? null,
+    cardsPerSet:
+      (row.cards_per_set as number) ??
+      (row.comp_per_set_quantity ? Number(row.comp_per_set_quantity) : null),
+    componentValues: (row.comp_values as Record<string, unknown>) ?? null,
   }))
 }
 
@@ -206,14 +222,19 @@ export async function generatePaperOrdersForOrderInTx(
     })
     const fingerprint = cardSpecFingerprint(spec)
     const matched = matchHistoryPaperOrders(spec, row.customer_id, history)
-    const historyCandidates = matched.slice(0, 3).map((h) => historyCandidate(spec, h))
+    const sharedHistory = matched.filter((h) => h.matchTier !== 3).slice(0, 3)
+    const referenceHistory = matched.filter((h) => h.matchTier === 3).slice(0, 2)
+    const historyCandidates = sharedHistory.map((h) => historyCandidate(spec, h))
+    const referenceCandidates = referenceHistory.map((h) => historyCandidate(spec, h))
     const cost = costCalcCandidates(spec, { limit: 5 })
-    const candidates = [...historyCandidates, ...cost.candidates].slice(0, 8)
-    const selected = candidates[0] ?? null
+    // 共用历史优先，成本候选其次，同产品参考候选垫底且不作默认选中
+    const candidates = [...historyCandidates, ...cost.candidates, ...referenceCandidates].slice(0, 8)
+    const selected = candidates.find((c) => !c.referenceOnly) ?? null
     const cols = candidateColumns(selected, spec)
     const basis = {
       generatedAt: new Date().toISOString(),
       historyCount: historyCandidates.length,
+      referenceHistoryCount: referenceCandidates.length,
       costCandidateCount: cost.candidates.length,
       missing: cost.missing,
       selectedBasis: selected?.basis ?? '无历史且成本计算缺参数，待手工输入',
@@ -226,6 +247,9 @@ export async function generatePaperOrdersForOrderInTx(
       cardWidthMm: spec.cardWidthMm, cardHeightMm: spec.cardHeightMm,
       sizeMm: spec.sizeMm, paperName: spec.paperName,
       paperWeightGsm: spec.paperWeightGsm, colorMode: spec.colorMode,
+      cardBackMode: spec.cardBackMode,
+      spotColorCountFront: spec.spotColors.front,
+      spotColorCountBack: spec.spotColors.back,
       finish: spec.finish, shape: spec.shape,
     }
 

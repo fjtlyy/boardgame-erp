@@ -78,6 +78,7 @@ export type PreparedOrderItems =
 
 export function prepareOrderItemsFromInput(
   components: OrderComponentInput[],
+  opts: { allowMissingCardBackMode?: boolean } = {},
 ): PreparedOrderItems {
   const itemsWithIds: ComponentItem[] = []
   const errors: Array<{ path: string[]; message: string }> = []
@@ -120,7 +121,15 @@ export function prepareOrderItemsFromInput(
     }
     const schema = getAccessorySchema(raw.type)
     const r = schema.safeParse(raw.values)
-    if (!r.success) {
+    // 存量订单卡牌可能未补选「卡牌背面」：表单保存严格必填（编辑时补选），
+    // 内部批量改张数等路径 allowMissingCardBackMode 时不因缺该项整批失败，
+    // 缺失保持缺失标待确认，绝不替用户猜 same/different。
+    const onlyMissingCardBack =
+      !r.success &&
+      opts.allowMissingCardBackMode &&
+      raw.type === 'card' &&
+      r.error.issues.every((issue) => issue.path.map(String).join('.') === 'cardBackMode')
+    if (!r.success && !onlyMissingCardBack) {
       for (const issue of r.error.issues) {
         errors.push({
           path: ['components', String(i), 'values', ...issue.path.map(String)],
@@ -129,7 +138,11 @@ export function prepareOrderItemsFromInput(
       }
       continue
     }
-    let values = { ...(r.data as Record<string, unknown>) }
+    let values = r.success
+      ? { ...(r.data as Record<string, unknown>) }
+      : Object.fromEntries(
+          Object.entries(raw.values).filter(([, v]) => v !== undefined && v !== null && v !== ''),
+        )
     const skuMissing =
       values.sku === undefined ||
       values.sku === null ||
@@ -210,12 +223,17 @@ export function prepareOrderItemsFromInput(
 
   const bomCheck = validateBom({ items: sortedItems })
   if (!bomCheck.ok) {
-    return {
-      ok: false,
-      errors: bomCheck.errors.map((e) => ({
-        path: ['components', String(e.itemIndex), ...e.path],
-        message: e.message,
-      })),
+    const relevant = opts.allowMissingCardBackMode
+      ? bomCheck.errors.filter((e) => e.path.join('.') !== 'cardBackMode')
+      : bomCheck.errors
+    if (relevant.length > 0) {
+      return {
+        ok: false,
+        errors: relevant.map((e) => ({
+          path: ['components', String(e.itemIndex), ...e.path],
+          message: e.message,
+        })),
+      }
     }
   }
 
@@ -319,9 +337,11 @@ export async function insertOrderInTx(
   client: TxClient,
   actorId: string,
   data: CreateOrderCoreInput,
-  opts?: { auditExtra?: Record<string, unknown>; skipLearning?: boolean },
+  opts?: { auditExtra?: Record<string, unknown>; skipLearning?: boolean; allowMissingCardBackMode?: boolean },
 ): Promise<InsertOrderResult> {
-  const prep = prepareOrderItemsFromInput(data.components)
+  const prep = prepareOrderItemsFromInput(data.components, {
+    allowMissingCardBackMode: opts?.allowMissingCardBackMode,
+  })
   if (!prep.ok) return { ok: false, errors: prep.errors }
   const { itemsWithIds, dictEntries, groupBuckets } = prep
 

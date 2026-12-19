@@ -713,6 +713,8 @@ export async function convertQuoteToOrder(
       },
       {
         skipLearning: placeholder,
+        // 报价规格可能未录背面模式，转草稿后编辑时补选，不猜
+        allowMissingCardBackMode: true,
         auditExtra: { fromQuoteCode: quote.code, sets: quote.sets, placeholder },
       },
     )

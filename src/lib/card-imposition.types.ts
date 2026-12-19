@@ -1,3 +1,7 @@
+import type { MakereadyFace } from './print-makeready'
+
+export type { MakereadyFace }
+
 export type ImpositionStep = {
   plateIndex: number
   cols: number
@@ -42,6 +46,10 @@ export type ImpositionScheme = {
   /** 成品 + 生产放数（兼容旧 orderSheets 口径） */
   orderSheets: number
   debugSheets: number
+  /** 上机跑纸构成：逐上机面（正面各版/背面）印数、专色数、跑纸张数 */
+  makereadyFaces: MakereadyFace[]
+  /** 专色数量待确认时为 true（暂按 0 专色估算） */
+  makereadyPending: boolean
   totalSheets: number
   cols: number
   rows: number
@@ -57,6 +65,9 @@ export type ImpositionInput = {
   bleedPerSideMm: number
   orderSets: number
   commonBack: boolean
+  /** 正面专色数；null=待确认暂按 0 */
+  spotColorCountFront?: number | null
+  spotColorCountBack?: number | null
   rotate90?: boolean
   /** auto=同时比较两种方向；normal/rotated=强制方向。旧 rotate90=true 等价 rotated。 */
   rotationMode?: 'auto' | 'normal' | 'rotated'

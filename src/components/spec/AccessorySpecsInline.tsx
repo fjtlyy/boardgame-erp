@@ -1,6 +1,7 @@
 import { Badge } from '@/components/ui/badge'
 import { getAccessoryDef } from '@/config/accessoryConfig'
 import type { ExtensionAttrNode } from '@/config/accessory-extensions-schema'
+import { cardBackModeSpecText } from '@/lib/card-back-mode'
 
 type Chip =
   | { kind: 'text'; text: string }
@@ -56,6 +57,10 @@ export function AccessorySpecsInline({
       if (v === undefined || v === null || v === '' || v === false) continue
       chips.push({ kind: 'text', text: `${k}：${String(v)}` })
     }
+  }
+
+  if (accessoryCode === 'card' && !values.cardBackMode) {
+    chips.push({ kind: 'text', text: `卡牌背面：${cardBackModeSpecText(values)}` })
   }
 
   // 2) extensions（按业务风格组合为 [材质：塑料] [颜色：红，数量：6]）

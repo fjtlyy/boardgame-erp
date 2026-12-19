@@ -18,6 +18,7 @@ import {
   orderStatusBadgeVariant,
   type OrderStatus,
 } from '@/lib/order-status-workflow'
+import { cardBackModeSpecText } from '@/lib/card-back-mode'
 import { getCurrentUser } from '@/server/auth'
 import { getOrder } from '@/server/orders'
 import {
@@ -87,6 +88,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       productId: productIdByComponent.get(it.id) ?? null,
       perSetQty: Number.isFinite(perSetQty) ? perSetQty : null,
       productSets: typeof it.productSets === 'number' ? it.productSets : null,
+      cardBackLabel: it.type === 'card' ? cardBackModeSpecText(it.values ?? {}) : null,
     }
   }
 

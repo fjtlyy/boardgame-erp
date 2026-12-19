@@ -23,6 +23,8 @@ export type ComponentRef = {
   perSetQty: number | null
   /** 商品套数（productSets 字段） */
   productSets: number | null
+  /** 卡牌背面模式标签（同一背面/不同背面/背面待确认），非卡牌为 null */
+  cardBackLabel?: string | null
 }
 
 export function OrderActions({

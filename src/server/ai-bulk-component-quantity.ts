@@ -346,6 +346,8 @@ export async function executeBulkQuantityUpdate(input: {
 
       const prep = prepareOrderItemsFromInput(
         nextItems as Parameters<typeof prepareOrderItemsFromInput>[0],
+        // 批量改张数不因存量卡牌未补选背面模式整批失败；缺失保持待确认
+        { allowMissingCardBackMode: true },
       )
       if (!prep.ok) {
         throw new Error(`订单 ${row.code} 修改后校验失败：${prep.errors[0]?.message ?? '未知'}，整批未修改`)

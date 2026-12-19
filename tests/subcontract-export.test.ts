@@ -68,6 +68,7 @@ describe('子合同精简规格与盒子判定', () => {
       paperWeight: 300,
       thicknessMm: 0.32,
       colorMode: '4c-4c',
+      cardBackMode: 'same',
       finish: '哑膜',
       roundedCorner: true,
       cornerRadiusMm: 3.5,
@@ -76,7 +77,7 @@ describe('子合同精简规格与盒子判定', () => {
       remark: '防粘连',
     })
     expect(spec).toBe(
-      '尺寸：63 x 88；纸张克重：300g黑芯纸；印刷要求：4c+4c (双面彩印)；表面处理：哑膜',
+      '尺寸：63 x 88；纸张克重：300g黑芯纸；印刷要求：4c+4c (双面彩印) / 卡牌背面：同一背面；表面处理：哑膜',
     )
   })
 

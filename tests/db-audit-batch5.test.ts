@@ -114,7 +114,7 @@ describe('报价转单走正常建单', () => {
     expect(quoteServer).toContain('skipLearning: placeholder')
     expect(quoteServer).toContain("quote.status === 'expired'")
     expect(quoteServer).not.toContain('INSERT INTO erp.orders')
-    expect(ordersServer).toContain('insertOrderInTx(client, user.id, parsed.data)')
+    expect(ordersServer).toContain('insertOrderInTx(client, user.id, parsed.data, internalOpts)')
   })
 })
 

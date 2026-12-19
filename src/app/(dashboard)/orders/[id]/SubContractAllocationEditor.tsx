@@ -170,6 +170,7 @@ export function SubContractAllocationEditor({
                           </strong>
                         )}
                         <strong className="text-foreground">{per.toLocaleString('zh-CN')} 张/套</strong>
+                        {ref?.cardBackLabel ? ` · ${ref.cardBackLabel}` : ''}
                       </div>
                     )
                   })}

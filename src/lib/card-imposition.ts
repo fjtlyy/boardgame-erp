@@ -18,6 +18,11 @@ import {
   WASTE_STEP_ORDER_SETS,
 } from '@/config/card-cost-machine'
 
+import {
+  calcMakereadySheets,
+  makereadyFacesTotal,
+  type MakereadyFace,
+} from './print-makeready'
 import type {
   CommonBackMode,
   ImpositionInput,
@@ -50,7 +55,7 @@ export function calcPrintRuns(
   mode: CommonBackMode = commonBack ? 'full' : 'none',
 ): number {
   if (numPlates <= 0) return 0
-  if (!commonBack || mode === 'none') return numPlates * 2
+  if (mode === 'none') return numPlates * 2
   if (mode === 'full' || mode === 'firstPlateOnly') {
     return numPlates === 1 ? 2 : numPlates + 1
   }
@@ -188,12 +193,8 @@ function blankCardsOnPlate(
   cardsOnPlate: number,
   setsPerImpression: number,
 ): number {
-  return Math.max(0, capacity - cardsOnPlate * setsPerImpression)
-}
-
-function calcSheetsPerSet(steps: ImpositionStep[]): number {
-  const total = steps.reduce((s, st) => s + 1 / Math.max(1, st.setsPerImpression), 0)
-  return Math.round(total * 1000) / 1000
+  if (setsPerImpression > 1) return 0
+  return Math.max(0, capacity - cardsOnPlate)
 }
 
 function paperUtilizationByOrder(
@@ -213,7 +214,7 @@ function paperUtilizationByOrder(
 function finalizeScheme(
   partial: Omit<
     ImpositionScheme,
-    | 'printRuns' | 'orderSheets' | 'debugSheets' | 'totalSheets'
+    | 'printRuns' | 'orderSheets' | 'debugSheets' | 'makereadyFaces' | 'makereadyPending' | 'totalSheets'
     | 'reelWidthMm' | 'cutLengthMm' | 'grainDirection' | 'rotate90'
     | 'tunedPreferred' | 'goodSheets' | 'productionWasteSheets'
     | 'blankCardsPerImpression'
@@ -253,6 +254,9 @@ function finalizeScheme(
     orderSheets,
     printRuns,
     debugSheets,
+    // enumerate 出口按跑纸规则重算覆盖（见 applyMakereadyRule）
+    makereadyFaces: [],
+    makereadyPending: false,
     totalSheets: orderSheets + debugSheets,
   }
 }
@@ -403,7 +407,7 @@ function generateRule1Schemes(ctx: {
         paperWidthMm: p.paperWidthMm,
         paperLengthMm: p.paperLengthMm,
         numPlates: 1,
-        sheetsPerSet: calcSheetsPerSet(steps),
+        sheetsPerSet: 1,
         blankCardsPerSet: steps[0].blankCards / n,
         paperUtilization: paperUtilizationByOrder(
           ctx.cardW,
@@ -482,7 +486,7 @@ function generateRule22Schemes(ctx: {
           paperWidthMm: p.paperWidthMm,
           paperLengthMm: p.paperLengthMm,
           numPlates: 2,
-          sheetsPerSet: calcSheetsPerSet(steps),
+          sheetsPerSet: 2,
           blankCardsPerSet: steps.reduce((s, st) => s + st.blankCards, 0),
           paperUtilization: paperUtilizationByOrder(
             ctx.cardW,
@@ -493,7 +497,7 @@ function generateRule22Schemes(ctx: {
             ctx.orderSets,
             steps,
           ),
-          commonBackMode: ctx.commonBack ? 'full' : 'none',
+          commonBackMode: 'full',
           cols: p.cols,
           rows: p.rows,
           capacity: p.capacity,
@@ -538,7 +542,7 @@ function generateRule22Schemes(ctx: {
           paperWidthMm: p.paperWidthMm,
           paperLengthMm: p.paperLengthMm,
           numPlates: 2,
-          sheetsPerSet: calcSheetsPerSet(steps),
+          sheetsPerSet: 2,
           blankCardsPerSet: steps.reduce((s, st) => s + st.blankCards, 0),
           paperUtilization: paperUtilizationByOrder(
             ctx.cardW,
@@ -549,7 +553,7 @@ function generateRule22Schemes(ctx: {
             ctx.orderSets,
             steps,
           ),
-          commonBackMode: ctx.commonBack ? 'full' : 'none',
+          commonBackMode: 'full',
           cols: p.cols,
           rows: p.rows,
           capacity: p.capacity,
@@ -587,7 +591,7 @@ function generateRule22Schemes(ctx: {
           paperWidthMm: p.paperWidthMm,
           paperLengthMm: p.paperLengthMm,
           numPlates,
-          sheetsPerSet: calcSheetsPerSet(steps),
+          sheetsPerSet: numPlates,
           blankCardsPerSet: steps.reduce((s, st) => s + st.blankCards, 0),
           paperUtilization: paperUtilizationByOrder(
             ctx.cardW,
@@ -598,7 +602,7 @@ function generateRule22Schemes(ctx: {
             ctx.orderSets,
             steps,
           ),
-          commonBackMode: ctx.commonBack ? 'full' : 'none',
+          commonBackMode: 'full',
           cols: 9,
           rows: 9,
           capacity: cap,
@@ -701,6 +705,53 @@ function dedupeSchemes(schemes: ImpositionScheme[]): ImpositionScheme[] {
 }
 
 /**
+ * 上机跑纸规则（lib/print-makeready）：逐上机面计。
+ * 正面每版一面；同一背面只一个背面版、按背面总印数计一次；
+ * 不同背面逐版各计。专色待确认（null）暂按 0 并标记 pending。
+ */
+export function applyMakereadyRule(
+  scheme: ImpositionScheme,
+  input: Pick<ImpositionInput, 'commonBack' | 'spotColorCountFront' | 'spotColorCountBack'>,
+): ImpositionScheme {
+  const frontSpot = input.spotColorCountFront ?? 0
+  const backSpot = input.spotColorCountBack ?? 0
+  const faces: MakereadyFace[] = scheme.steps.map((st) => ({
+    label: `版${st.plateIndex}正面`,
+    impressions: st.impressions,
+    spotColorCount: frontSpot,
+    sheets: calcMakereadySheets(st.impressions, frontSpot),
+  }))
+  const sharedBack = input.commonBack && scheme.commonBackMode !== 'none'
+  if (sharedBack) {
+    const impressions = scheme.steps.reduce((sum, st) => sum + st.impressions, 0)
+    faces.push({
+      label: '背面',
+      impressions,
+      spotColorCount: backSpot,
+      sheets: calcMakereadySheets(impressions, backSpot),
+    })
+  } else {
+    for (const st of scheme.steps) {
+      faces.push({
+        label: `版${st.plateIndex}背面`,
+        impressions: st.impressions,
+        spotColorCount: backSpot,
+        sheets: calcMakereadySheets(st.impressions, backSpot),
+      })
+    }
+  }
+  const debugSheets = makereadyFacesTotal(faces)
+  return {
+    ...scheme,
+    makereadyFaces: faces,
+    makereadyPending:
+      input.spotColorCountFront === null || input.spotColorCountBack === null,
+    debugSheets,
+    totalSheets: scheme.orderSheets + debugSheets,
+  }
+}
+
+/**
  * 支配剪枝：印次结构（版数/成品/放数/调机/上机面）相同时，纸费与
  * 表面处理只随纸面积增长，保留最小面积方案不会丢最低成本；
  * 另保留同组最小面积的调优纸规作供应偏好候选。不同印次结构
@@ -750,6 +801,14 @@ export function validateImpositionInput(input: ImpositionInput): void {
   positiveInt(input.orderSets, '订单套数')
   if (!Number.isFinite(input.bleedPerSideMm) || input.bleedPerSideMm < 0 || input.bleedPerSideMm > 10) {
     throw new Error('单边出血必须在 0–10mm 之间')
+  }
+  for (const [v, label] of [
+    [input.spotColorCountFront, '正面专色数'],
+    [input.spotColorCountBack, '背面专色数'],
+  ] as const) {
+    if (v !== undefined && v !== null && (!Number.isInteger(v) || v < 0 || v > 20)) {
+      throw new Error(`${label}必须为 0–20 的整数`)
+    }
   }
   if (input.manualLayout) {
     positiveInt(input.manualCols ?? 0, '手动拼版列数')
@@ -805,7 +864,8 @@ export function enumerateImpositionSchemes(input: ImpositionInput): ImpositionSc
     )
   }
 
-  return sortSchemes(pruneDominatedSchemes(dedupeSchemes(all)))
+  const withMakeready = dedupeSchemes(all).map((s) => applyMakereadyRule(s, input))
+  return sortSchemes(pruneDominatedSchemes(withMakeready))
 }
 
 function schemeToPlan(

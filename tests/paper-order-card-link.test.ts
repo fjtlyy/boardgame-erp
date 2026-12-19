@@ -80,15 +80,64 @@ describe('历史优先带入', () => {
     expect(c.basis).toContain('20260101-1')
   })
 
-  it('其他客户与规格冲突的历史不硬套', () => {
-    expect(matchHistoryPaperOrders(spec(), 'cust-1', [
-      history({ customerId: 'cust-2' }),
-    ])).toHaveLength(0)
-    expect(matchHistoryPaperOrders(spec(), 'cust-1', [
+  it('数量尺寸一致跨客户可共用，克重不同降级警告并按当前克重重算', () => {
+    const cross = matchHistoryPaperOrders(spec(), 'cust-1', [
+      history({ customerId: 'cust-2', productId: 'prod-9', plateName: 'GAME-B-主牌组' }),
+    ])
+    expect(cross).toHaveLength(1)
+    expect(cross[0].matchTier).toBe(2)
+    const c = historyCandidate(spec(), cross[0])
+    expect(c.label).toContain('共用历史工单')
+    expect(c.warnings.join('')).toContain('跨产品共用，供应商与价格待确认')
+    expect(c.basis).toContain('卡牌数量一致（54 张/套）')
+    expect(c.basis).toContain('尺寸一致（63×88mm）')
+    expect(c.params.pricePendingConfirmation).toBe(true)
+
+    const gsm = matchHistoryPaperOrders(spec(), 'cust-1', [
       history({ paperWeightGsm: 350 }),
-    ])).toHaveLength(0)
-    expect(matchHistoryPaperOrders(spec(), 'cust-1', [
+    ])
+    expect(gsm[0].matchTier).toBe(1)
+    const gc = historyCandidate(spec(), gsm[0])
+    expect(gc.paperWeightGsm).toBe(300)
+    expect(gc.warnings.join('')).toContain('克重不同')
+  })
+
+  it('数量同尺寸不同、尺寸同数量不同都不共用；同产品仅参考', () => {
+    const sizeDiff = matchHistoryPaperOrders(spec(), 'cust-1', [
       history({ cardSnapshot: { sets: 1000, cardsPerSet: 54, cardWidthMm: 70, cardHeightMm: 100 } }),
+    ])
+    expect(sizeDiff).toHaveLength(1)
+    expect(sizeDiff[0].matchTier).toBe(3)
+    const rc = historyCandidate(spec(), sizeDiff[0])
+    expect(rc.referenceOnly).toBe(true)
+    expect(rc.warnings.join('')).toContain('仅作参考不直接套用')
+
+    const qtyDiffCross = matchHistoryPaperOrders(spec(), 'cust-1', [
+      history({ customerId: 'cust-2', productId: 'prod-9',
+        cardSnapshot: { sets: 1000, cardsPerSet: 60, cardWidthMm: 63, cardHeightMm: 88 } }),
+    ])
+    expect(qtyDiffCross).toHaveLength(0)
+    const sizeDiffCross = matchHistoryPaperOrders(spec(), 'cust-1', [
+      history({ customerId: 'cust-2', productId: 'prod-9',
+        cardSnapshot: { sets: 1000, cardsPerSet: 54, cardWidthMm: 70, cardHeightMm: 100 } }),
+    ])
+    expect(sizeDiffCross).toHaveLength(0)
+  })
+
+  it('排序同客户同产品优先于跨产品共用，参考垫底；快照缺失用关联部件补齐', () => {
+    const matched = matchHistoryPaperOrders(spec(), 'cust-1', [
+      history({ id: 'ref', code: 'R1',
+        cardSnapshot: { cardsPerSet: 60, cardWidthMm: 63, cardHeightMm: 88 } }),
+      history({ id: 'cross', code: 'X1', customerId: 'cust-2', productId: 'prod-9',
+        orderDate: '2026-02-01', createdAt: '2026-02-01T00:00:00Z' }),
+      history({ id: 'same', code: 'S1', cardSnapshot: null,
+        cardsPerSet: 54, componentValues: { sizeMm: '63x88' } }),
+    ])
+    expect(matched.map((h) => h.id)).toEqual(['same', 'cross', 'ref'])
+    expect(matched.map((h) => h.matchTier)).toEqual([1, 2, 3])
+    // 补不齐不猜：无快照无关联部件的跨客户工单不进共用
+    expect(matchHistoryPaperOrders(spec(), 'cust-1', [
+      history({ customerId: 'cust-2', productId: 'prod-9', cardSnapshot: null, cutSize: '680×737' }),
     ])).toHaveLength(0)
   })
 })

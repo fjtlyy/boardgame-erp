@@ -1,6 +1,7 @@
 import { getAccessoryDef } from '@/config/accessoryConfig'
 import type { ExtensionAttrNode } from '@/config/accessory-extensions-schema'
 import { resolveComponentKind } from '@/lib/component-kind'
+import { cardBackModeSpecText } from '@/lib/card-back-mode'
 
 /** 合同/导出用：配件规格纯文本（与 AccessorySpecsInline 口径一致，不含 SKU/alias） */
 export function accessorySpecPlainText(accessoryCode: string, values: Record<string, unknown>): string {
@@ -37,6 +38,9 @@ export function accessorySpecPlainText(accessoryCode: string, values: Record<str
       if (v === undefined || v === null || v === '' || v === false) continue
       parts.push(`${k}：${String(v)}`)
     }
+  }
+  if (accessoryCode === 'card' && !values.cardBackMode) {
+    parts.push(`卡牌背面：${cardBackModeSpecText(values)}`)
   }
   const ex = values.extensions
   if (Array.isArray(ex)) {
@@ -242,6 +246,12 @@ export function subcontractAccessorySpecPlainText(
   // 3. 印刷要求
   const printParts: string[] = []
   pushUniqueText(printParts, formatSelectFieldValue(accessoryCode, 'colorMode', values.colorMode))
+  const isCard =
+    accessoryCode === 'card' ||
+    resolveComponentKind({ type: accessoryCode, values }).kindCode === 'card'
+  if (isCard) {
+    pushUniqueText(printParts, `卡牌背面：${cardBackModeSpecText(values)}`)
+  }
   pushUniqueText(printParts, formatSelectFieldValue(accessoryCode, 'tinPrintMethod', values.tinPrintMethod))
   for (const kv of extLeaves) {
     if (/印刷|印色|颜色|专色|彩印|四色|单黑|双面|单面|print|color/i.test(kv.k)) {

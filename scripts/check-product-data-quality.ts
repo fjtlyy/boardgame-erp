@@ -309,6 +309,29 @@ async function main() {
   } catch {
     console.log('\n订纸工单关联：无法核对（迁移 0055 可能未部署）')
   }
+
+  // 9. 卡牌背面模式（0058）：存量未补选只报告，编辑订单时补选
+  try {
+    const r = await query<{ pending: string; same_n: string; different_n: string }>(
+      `SELECT
+         COUNT(*) FILTER (WHERE COALESCE(it -> 'values' ->> 'cardBackMode', '') NOT IN ('same', 'different')
+           AND lower(COALESCE(it -> 'values' ->> 'colorMode', '')) <> '4c-1c')::text AS pending,
+         COUNT(*) FILTER (WHERE it -> 'values' ->> 'cardBackMode' = 'same'
+           OR lower(COALESCE(it -> 'values' ->> 'colorMode', '')) = '4c-1c')::text AS same_n,
+         COUNT(*) FILTER (WHERE it -> 'values' ->> 'cardBackMode' = 'different')::text AS different_n
+       FROM erp.orders o,
+            jsonb_array_elements(COALESCE(o.components -> 'items', '[]'::jsonb)) AS it
+       WHERE it ->> 'type' = 'card'
+         AND o.status::text NOT IN ('cancelled', 'archived', 'closed')`,
+    )
+    const row = r.rows[0]
+    console.log(
+      `\n卡牌背面模式（0058）：未取消订单卡牌部件 同一背面 ${row.same_n}，` +
+        `不同背面 ${row.different_n}，待补选 ${row.pending}（编辑订单时在卡牌配件补选）`,
+    )
+  } catch {
+    console.log('\n卡牌背面模式：无法核对')
+  }
 }
 
 main()
