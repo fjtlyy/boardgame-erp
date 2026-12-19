@@ -21,6 +21,7 @@ import {
 import { EXPORT_SUPPLY_CONTRACT_BRAND } from '@/lib/export-supply-contract-boilerplate'
 import {
   buildSubContractDocxBuffer,
+  buildSubContractXlsxBuffer,
   getSubContractPrintModel,
   type SubContractPrintModel,
 } from '@/server/subcontract-export'
@@ -520,4 +521,151 @@ describe('子合同页眉页脚与 DOCX 导出', () => {
     expect(extents).toContainEqual([90 * 9525, 90 * 9525])
   })
 
+})
+
+describe('子合同 Excel 合同导出', () => {
+  const baseLine: SubContractPrintModel['lines'][number] = {
+    componentId: 'g1-box',
+    alias: '抽屉盒',
+    type: 'box',
+    sku: null,
+    perSetQty: 1,
+    allocatedPieces: 1000,
+    allocatedSets: 1000,
+    productLabel: '游戏甲',
+    specText: '抽屉盒：外尺寸：98×73×58\n主牌组：尺寸：63x88',
+    imageUrl: null,
+    image: {
+      data: makePng(400, 200, [200, 40, 40]),
+      type: 'png',
+      widthPx: 400,
+      heightPx: 200,
+      alt: '游戏甲 抽屉盒',
+      sourceLabel: 'a.png',
+    },
+    imageNote: null,
+    imageCandidates: [],
+    unitPriceIncTax: 6.2,
+    lineTotalIncTax: 6200,
+  }
+  const model: SubContractPrintModel = {
+    id: 'sc-xlsx',
+    orderId: 'ord-1',
+    code: 'SUB-2026-010',
+    status: 'pending',
+    currency: 'CNY',
+    amount: 6200 + 4900,
+    expectedDelivery: '2026-12-30',
+    notes: null,
+    signedAt: '2026-12-19',
+    supplierName: '示例印务有限公司',
+    supplierCode: 'SUP-01',
+    orderCode: 'ORD-2026-001',
+    orderTitle: '示例桌游',
+    customerName: '海外客户A',
+    customerCode: 'CUST-01',
+    demandSide: {
+      name: EXPORT_SUPPLY_CONTRACT_BRAND.nameCn,
+      code: '',
+      address: '',
+      contactPerson: '毛女士',
+      phone: '',
+      fax: '',
+    },
+    supplySide: {
+      name: '示例印务有限公司',
+      code: 'SUP-01',
+      address: '示例市示例区',
+      contactPerson: '李经理',
+      phone: '13900000000',
+      fax: '',
+    },
+    lines: [
+      baseLine,
+      {
+        ...baseLine,
+        componentId: 'g2-box',
+        productLabel: '游戏乙',
+        allocatedSets: 1000,
+        allocatedPieces: 1000,
+        image: {
+          data: makePng(200, 400, [40, 160, 60]),
+          type: 'png',
+          widthPx: 200,
+          heightPx: 400,
+          alt: '游戏乙 抽屉盒',
+          sourceLabel: 'b.png',
+        },
+        unitPriceIncTax: 4.9,
+        lineTotalIncTax: 4900,
+      },
+      {
+        ...baseLine,
+        componentId: 'g3-box',
+        productLabel: '游戏丙',
+        allocatedSets: 500,
+        allocatedPieces: 500,
+        image: null,
+        imageNote: 'WebP图片暂不支持嵌入，请转PNG/JPG',
+        unitPriceIncTax: null,
+        lineTotalIncTax: null,
+      },
+    ],
+  }
+
+  it('数值/公式/合计/日期单元格与 Word 内容一致', () => {
+    const buf = buildSubContractXlsxBuffer(model)
+    expect(buf.subarray(0, 2).toString('ascii')).toBe('PK')
+    const entries = readZipEntries(buf)
+    const sheet = entries.get('xl/worksheets/sheet1.xml')?.toString('utf8') ?? ''
+    // 合同头与明细表头
+    expect(sheet).toContain('出口产品供需合同')
+    expect(sheet).toContain('合同编号：SUB-2026-010')
+    expect(sheet).toContain('产品名称、规格')
+    expect(sheet).toContain('单价（含税）')
+    // 数量/单价数值型，总金额公式带缓存值，合计 SUM 公式
+    expect(sheet).toContain('<v>1000</v>')
+    expect(sheet).toContain('<v>6.2</v>')
+    expect(sheet).toMatch(/<f>ROUND\(D\d+\*F\d+,2\)<\/f><v>6200<\/v>/)
+    expect(sheet).toMatch(/<f>SUM\(G\d+:G\d+\)<\/f><v>11100<\/v>/)
+    // 签订时间与预计交付为日期序列号（2026-12-19 / 2026-12-30）
+    const serial = (y: number, m: number, d: number) =>
+      Math.round(Date.UTC(y, m - 1, d) / 86400000) + 25569
+    expect(sheet).toContain(`<v>${serial(2026, 12, 19)}</v>`)
+    expect(sheet).toContain(`<v>${serial(2026, 12, 30)}</v>`)
+    // 条款/关联订单/签章
+    expect(sheet).toContain('二、产品质量标准')
+    expect(sheet).toContain('关联主订单：ORD-2026-001')
+    expect(sheet).toContain('签字盖章')
+    // WebP 占位说明，不静默丢图
+    expect(sheet).toContain('WebP图片暂不支持嵌入')
+    // 打印：横向适应页宽 + 重复表头
+    expect(sheet).toContain('orientation="landscape"')
+    expect(sheet).toContain('fitToWidth="1"')
+    const workbook = entries.get('xl/workbook.xml')?.toString('utf8') ?? ''
+    expect(workbook).toContain('Print_Titles')
+    const styles = entries.get('xl/styles.xml')?.toString('utf8') ?? ''
+    expect(styles).toContain('yyyy-mm-dd')
+  })
+
+  it('产品图片真实嵌入统一 24mm 框并锚定图片列', () => {
+    const buf = buildSubContractXlsxBuffer(model)
+    const entries = readZipEntries(buf)
+    const media = [...entries.keys()].filter((k) => k.startsWith('xl/media/'))
+    expect(media).toHaveLength(2)
+    const drawing = entries.get('xl/drawings/drawing1.xml')?.toString('utf8') ?? ''
+    // 两张图锚定 B 列（col=1），长边统一 90px*9525 EMU，短边等比 45px
+    expect(drawing.match(/<xdr:col>1<\/xdr:col>/g)).toHaveLength(4)
+    expect(drawing).toContain(`cx="${90 * 9525}" cy="${45 * 9525}"`)
+    expect(drawing).toContain(`cx="${45 * 9525}" cy="${90 * 9525}"`)
+    expect(drawing).toContain('游戏甲 抽屉盒')
+    expect(drawing).toContain('游戏乙 抽屉盒')
+  })
+
+  it('系统合同金额与明细合计不一致时明确提示', () => {
+    const buf = buildSubContractXlsxBuffer({ ...model, amount: 99999 })
+    const sheet =
+      readZipEntries(buf).get('xl/worksheets/sheet1.xml')?.toString('utf8') ?? ''
+    expect(sheet).toContain('与明细合计不一致')
+  })
 })

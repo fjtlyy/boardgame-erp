@@ -45,6 +45,12 @@ import {
   type DocxImageType,
 } from '@/lib/docx-image'
 import { query } from '@/lib/db'
+import {
+  buildXlsxBuffer,
+  XLSX_STYLE,
+  type XlsxImage,
+  type XlsxRow,
+} from '@/lib/xlsx-writer'
 import { requireUser } from '@/server/auth'
 
 export type SubContractPrintImage = {
@@ -1252,4 +1258,244 @@ export async function buildSubContractDocxBuffer(model: SubContractPrintModel): 
   })
 
   return Buffer.from(await Packer.toBuffer(doc))
+}
+
+/** Excel 日期序列号（1900 日期系统）；无法解析返回 null，调用方回退文本 */
+function excelDateSerial(text: string | null): number | null {
+  if (!text) return null
+  const m = text.match(/(\d{4})[-年](\d{1,2})[-月](\d{1,2})/)
+  if (!m) return null
+  const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+  if (Number.isNaN(ms)) return null
+  return Math.round(ms / 86400000) + 25569
+}
+
+/** 文本显示宽度（CJK 按 2），估算合并行/规格行高度 */
+function displayWidth(text: string): number {
+  let w = 0
+  for (const ch of text) w += ch.charCodeAt(0) > 0xff ? 2 : 1
+  return w
+}
+
+function wrappedHeight(text: string, widthUnits: number, minHeight = 16): number {
+  const lines = text
+    .split('\n')
+    .reduce((s, line) => s + Math.max(1, Math.ceil(displayWidth(line) / widthUnits)), 0)
+  return Math.max(minHeight, lines * 15 + 6)
+}
+
+/**
+ * 子合同 Excel 合同：内容与 Word 版一致（合同头/产品明细/条款/签章），
+ * 数量、单价、总金额、合计为数值与公式，日期为日期单元格；
+ * 产品图片复用 Word 选图结果，统一 24×24mm 展示框等比锚定图片列，
+ * 无图/格式不支持显示与 Word 相同的占位说明。
+ */
+export function buildSubContractXlsxBuffer(model: SubContractPrintModel): Buffer {
+  const S = XLSX_STYLE
+  // 列宽与 Word 百分比对应：规格/图片/产品/数量/单位/单价/总金额
+  const colWidths = [44, 15, 17, 12, 8, 16, 19]
+  const totalWidthUnits = colWidths.reduce((a, b) => a + b, 0)
+  const rows: XlsxRow[] = []
+  const merges: string[] = []
+  const images: XlsxImage[] = []
+  const push = (row: XlsxRow, merge?: string) => {
+    rows.push(row)
+    if (merge) merges.push(merge.replaceAll('{r}', String(rows.length)))
+    return rows.length // 1 基行号
+  }
+
+  push({ height: 30, cells: { 0: { value: EXPORT_SUPPLY_CONTRACT_TITLE, style: S.title } } }, 'A{r}:G{r}')
+  push(
+    {
+      height: 18,
+      cells: {
+        0: { value: `需方：${model.demandSide.name}`, style: S.bold },
+        4: { value: `合同编号：${model.code}`, style: S.boldRight },
+      },
+    },
+    'A{r}:D{r}',
+  )
+  merges.push(`E${rows.length}:G${rows.length}`)
+  const signedSerial = excelDateSerial(model.signedAt)
+  push(
+    {
+      height: 18,
+      cells: {
+        0: { value: `供方：${model.supplySide.name}`, style: S.bold },
+        4: { value: '签订时间：', style: S.boldRight },
+        5:
+          signedSerial !== null
+            ? { value: signedSerial, style: S.date }
+            : { value: model.signedAt },
+      },
+    },
+    'A{r}:D{r}',
+  )
+  merges.push(`F${rows.length}:G${rows.length}`)
+  push(
+    { height: wrappedHeight(EXPORT_SUPPLY_CONTRACT_INTRO, totalWidthUnits), cells: { 0: { value: EXPORT_SUPPLY_CONTRACT_INTRO, style: S.wrapTop } } },
+    'A{r}:G{r}',
+  )
+  push({ height: 20, cells: { 0: { value: '一、产品明细', style: S.bold } } }, 'A{r}:G{r}')
+  const headerRow = push({
+    height: 24,
+    cells: Object.fromEntries(
+      ['产品名称、规格', '图片', '产品名称', '数量', '单位', '单价（含税）', '总金额'].map(
+        (t, i) => [i, { value: t, style: S.header }],
+      ),
+    ),
+  })
+
+  // 图片框 24mm：EMU 864000；图片列宽 15 单位约 110px、行高下限 74pt 约 99px，框内居中
+  const boxEmu = 24 * 36000
+  const colWidthEmu = 110 * 9525
+  const firstDataRow = rows.length + 1
+  for (const ln of model.lines) {
+    const specHeight = wrappedHeight(ln.specText, colWidths[0] - 2, 74)
+    const rowHeight = Math.max(74, specHeight)
+    const r = rows.length + 1
+    const lineTotal =
+      ln.lineTotalIncTax ??
+      (ln.unitPriceIncTax !== null
+        ? Math.round(ln.allocatedSets * ln.unitPriceIncTax * 100) / 100
+        : null)
+    push({
+      height: rowHeight,
+      cells: {
+        0: { value: ln.specText, style: S.borderWrapTop },
+        1: ln.image ? { style: S.borderCenter } : { value: ln.imageNote ?? '无图片', style: S.borderCenter },
+        2: { value: ln.productLabel, style: S.borderCenter },
+        3: { value: ln.allocatedSets, style: S.qty },
+        4: { value: '套', style: S.borderCenter },
+        5:
+          ln.unitPriceIncTax !== null
+            ? { value: ln.unitPriceIncTax, style: S.money }
+            : { style: S.money },
+        6:
+          ln.unitPriceIncTax !== null
+            ? { formula: `ROUND(D${r}*F${r},2)`, value: lineTotal ?? 0, style: S.money }
+            : lineTotal !== null
+              ? { value: lineTotal, style: S.money }
+              : { style: S.money },
+      },
+    })
+    if (ln.image) {
+      const size = fitImageInBox(ln.image.widthPx, ln.image.heightPx)
+      const widthEmu = size.width * 9525
+      const heightEmu = size.height * 9525
+      const rowHeightEmu = Math.round((rowHeight / 72) * 914400)
+      images.push({
+        data: ln.image.data,
+        type: ln.image.type,
+        col: 1,
+        row: r - 1,
+        offsetXEmu: Math.max(0, Math.round((colWidthEmu - widthEmu) / 2)),
+        offsetYEmu: Math.max(0, Math.round((rowHeightEmu - heightEmu) / 2)),
+        widthEmu: Math.min(widthEmu, boxEmu),
+        heightEmu: Math.min(heightEmu, boxEmu),
+        alt: ln.image.alt,
+      })
+    }
+  }
+  const lastDataRow = rows.length
+  const linesSum =
+    Math.round(model.lines.reduce((s, ln) => s + (ln.lineTotalIncTax ?? 0), 0) * 100) / 100
+  push(
+    {
+      height: 22,
+      cells: {
+        0: { value: '合计', style: S.totalLabel },
+        6:
+          model.lines.length > 0
+            ? { formula: `SUM(G${firstDataRow}:G${lastDataRow})`, value: linesSum, style: S.totalMoney }
+            : { value: model.amount, style: S.totalMoney },
+      },
+    },
+    'A{r}:F{r}',
+  )
+  if (model.amount !== null && Math.abs(model.amount - linesSum) > 0.005) {
+    push(
+      {
+        height: 18,
+        cells: {
+          0: {
+            value: `注：系统记录合同金额 ${formatContractMoney(model.currency, model.amount)} 与明细合计不一致，请核对。`,
+            style: S.mutedSmall,
+          },
+        },
+      },
+      'A{r}:G{r}',
+    )
+  }
+  push({ height: 8, cells: {} })
+  for (const clause of EXPORT_SUPPLY_CONTRACT_CLAUSES) {
+    push(
+      { height: wrappedHeight(clause, totalWidthUnits), cells: { 0: { value: clause, style: S.wrapTop } } },
+      'A{r}:G{r}',
+    )
+  }
+  if (model.notes?.trim()) {
+    const note = `补充备注：${model.notes}`
+    push({ height: wrappedHeight(note, totalWidthUnits), cells: { 0: { value: note, style: S.wrapTop } } }, 'A{r}:G{r}')
+  }
+  push(
+    {
+      height: 18,
+      cells: {
+        0: { value: `关联主订单：${model.orderCode} ${model.orderTitle} · 状态 ${model.status}`, style: S.wrapTop },
+      },
+    },
+    'A{r}:G{r}',
+  )
+  if (model.expectedDelivery) {
+    const serial = excelDateSerial(model.expectedDelivery)
+    push(
+      {
+        height: 18,
+        cells: {
+          0: { value: '预计交付：', style: S.bold },
+          1: serial !== null ? { value: serial, style: S.date } : { value: model.expectedDelivery },
+        },
+      },
+      'B{r}:C{r}',
+    )
+  }
+  push({ height: 8, cells: {} })
+  push({ height: 20, cells: { 0: { value: '（以下为签章栏）', style: S.center } } }, 'A{r}:G{r}')
+
+  const partyLines = (label: string, p: SubContractPartyBlock) => [
+    `${label}：${p.name}（${p.code}）`,
+    `地址：${p.address || '________________'}`,
+    `联系人：${p.contactPerson || '________________'}`,
+    `电话：${p.phone || '________________'}`,
+    `传真：${p.fax || '________________'}`,
+    '签字盖章：________________',
+    `日期：${model.signedAt}`,
+  ]
+  const demandLines = partyLines('需方', model.demandSide)
+  const supplyLines = partyLines('供方', model.supplySide)
+  for (let i = 0; i < demandLines.length; i++) {
+    push(
+      {
+        height: 18,
+        cells: {
+          0: { value: demandLines[i], style: i === 0 ? S.bold : S.wrapTop },
+          3: { value: supplyLines[i], style: i === 0 ? S.bold : S.wrapTop },
+        },
+      },
+      'A{r}:C{r}',
+    )
+    merges.push(`D${rows.length}:G${rows.length}`)
+  }
+
+  return buildXlsxBuffer({
+    sheetName: '出口产品供需合同',
+    colWidths,
+    rows,
+    merges,
+    images,
+    moneyFormat:
+      model.currency === 'CNY' ? '"￥"#,##0.00' : `"${model.currency.replaceAll('"', '')} "#,##0.00`,
+    printTitleRows: `$${headerRow}:$${headerRow}`,
+  })
 }

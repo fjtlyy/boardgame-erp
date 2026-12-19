@@ -1,12 +1,16 @@
 import { logServerError } from '@/lib/server-errors'
 import { getCurrentUser } from '@/server/auth'
-import { buildSubContractDocxBuffer, getSubContractPrintModel } from '@/server/subcontract-export'
+import {
+  buildSubContractDocxBuffer,
+  buildSubContractXlsxBuffer,
+  getSubContractPrintModel,
+} from '@/server/subcontract-export'
 
 export const dynamic = 'force-dynamic'
 
-function asciiFilename(code: string): string {
+function asciiFilename(code: string, ext: 'docx' | 'xlsx'): string {
   const safe = code.replace(/[^\w.-]+/g, '_').replace(/_+/g, '_')
-  return `${safe || 'subcontract'}.docx`
+  return `${safe || 'subcontract'}.${ext}`
 }
 
 export async function GET(
@@ -21,11 +25,14 @@ export async function GET(
   const { id } = await context.params
   const url = new URL(request.url)
   const format = url.searchParams.get('format')
-  if (format !== 'docx') {
-    return new Response('请使用 ?format=docx 下载 Word 文档。PDF 请使用订单详情中的「打印为 PDF」页面。', {
-      status: 400,
-      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-    })
+  if (format !== 'docx' && format !== 'xlsx') {
+    return new Response(
+      '请使用 ?format=docx 下载 Word 文档，或 ?format=xlsx 下载 Excel 文档。PDF 请使用订单详情中的「打印为 PDF」页面。',
+      {
+        status: 400,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      },
+    )
   }
 
   try {
@@ -34,11 +41,22 @@ export async function GET(
       return new Response('未找到子合同', { status: 404 })
     }
 
+    if (format === 'xlsx') {
+      const buf = buildSubContractXlsxBuffer(model)
+      return new Response(new Uint8Array(buf), {
+        headers: {
+          'Content-Type':
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'Content-Disposition': `attachment; filename="${asciiFilename(model.code, 'xlsx')}"`,
+        },
+      })
+    }
+
     const buf = await buildSubContractDocxBuffer(model)
     return new Response(new Uint8Array(buf), {
       headers: {
         'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-        'Content-Disposition': `attachment; filename="${asciiFilename(model.code)}"`,
+        'Content-Disposition': `attachment; filename="${asciiFilename(model.code, 'docx')}"`,
       },
     })
   } catch (e) {

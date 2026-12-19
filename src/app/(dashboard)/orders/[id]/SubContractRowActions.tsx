@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import { FileText, Pencil, Printer } from 'lucide-react'
+import { FileSpreadsheet, FileText, Pencil, Printer } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import type { ComponentAllocation, SubContractRow } from '@/server/orders'
@@ -32,6 +32,12 @@ export function SubContractRowActions({
         <a href={`/api/sub-contracts/${sub.id}/export?format=docx`}>
           <FileText className="size-3.5" />
           Word
+        </a>
+      </Button>
+      <Button variant="outline" size="sm" className="h-8" asChild>
+        <a href={`/api/sub-contracts/${sub.id}/export?format=xlsx`}>
+          <FileSpreadsheet className="size-3.5" />
+          Excel
         </a>
       </Button>
       <Button variant="outline" size="sm" className="h-8" asChild>

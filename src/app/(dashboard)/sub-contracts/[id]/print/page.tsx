@@ -35,7 +35,15 @@ export default async function SubContractPrintPage({ params }: { params: Promise
           返回订单
         </Link>
         <span>·</span>
-        <span>打印时选择「另存为 PDF」即可导出；Word 版见「导出 DOCX」。</span>
+        <span>打印时选择「另存为 PDF」即可导出。</span>
+        <span>·</span>
+        <a href={`/api/sub-contracts/${model.id}/export?format=docx`} className="hover:underline">
+          导出 Word
+        </a>
+        <span>·</span>
+        <a href={`/api/sub-contracts/${model.id}/export?format=xlsx`} className="hover:underline">
+          导出 Excel
+        </a>
       </div>
 
       <table className="contract-print-sheet w-full border-collapse">
