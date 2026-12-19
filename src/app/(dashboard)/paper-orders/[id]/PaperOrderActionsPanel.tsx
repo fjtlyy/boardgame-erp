@@ -11,6 +11,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import {
   PAPER_ORDER_SOURCE_LABELS,
   PAPER_ORDER_STATUS_LABELS,
+  paperCandidatePriorityLabel,
   type PaperOrderStatus,
 } from '@/lib/paper-order-card-link'
 import {
@@ -97,7 +98,13 @@ export function PaperOrderActionsPanel({ order }: { order: PaperOrder }) {
               <div key={c.id} className="border rounded-md p-3 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-medium">{c.label}</span>
+                  <Badge variant="outline">{paperCandidatePriorityLabel(c)}</Badge>
                   <Badge variant="secondary">{PAPER_ORDER_SOURCE_LABELS[c.source]}</Badge>
+                  {(c.matchDifferences?.length ?? 0) > 0 && (
+                    <Badge variant="destructive">
+                      差异：{c.matchDifferences!.join('；')}
+                    </Badge>
+                  )}
                   {order.selectedCandidateId === c.id && <Badge>已选</Badge>}
                   {order.status === 'draft' && order.selectedCandidateId !== c.id && (
                     <Button

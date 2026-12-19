@@ -4,14 +4,13 @@ import type { PoolClient } from 'pg'
 
 import { nextPaperOrderSeq } from '@/lib/db-audit-batch1'
 import {
+  buildPaperCandidates,
   cardSpecFingerprint,
   cardSpecFromComponent,
-  costCalcCandidates,
-  historyCandidate,
-  matchHistoryPaperOrders,
   type CardComponentSpec,
   type HistoryPaperOrderLike,
   type PaperCandidate,
+  type ProductAliasLike,
 } from '@/lib/paper-order-card-link'
 import { logServerError } from '@/lib/server-errors'
 
@@ -22,7 +21,8 @@ import { recordEntityAudit } from './entity-audit'
 /**
  * 订单卡牌 → 订纸工单自动生成编排（迁移 0055）。
  * 订单创建/编辑保存同事务调用：每卡牌部件一张草稿，幂等防重；
- * 历史优先带入，无历史用成本计算候选；确认才生效，绝不静默下单。
+ * 候选优先级：同一游戏名历史 > 相同尺寸及数量共用历史 > 成本计算
+ * 推荐，默认选中最高层级第一条；确认才生效，绝不静默下单。
  * 0055 未迁移时干净跳过，不阻断建单（部署仍应迁移先于代码）。
  */
 
@@ -130,12 +130,15 @@ async function loadHistory(
             po.card_snapshot, po.candidate_options, po.selected_candidate_id,
             po.generation_basis, po.estimated_cost_cents, po.cards_per_set,
             po.order_date::text AS order_date, po.created_at,
-            o.code AS order_code, l.product_name,
+            o.code AS order_code,
+            COALESCE(l.product_name, p.name) AS product_name,
+            p.merged_into_id AS product_merged_into_id,
             oc.per_set_quantity::text AS comp_per_set_quantity,
             oc.values AS comp_values
      FROM erp.paper_orders po
      LEFT JOIN erp.orders o ON o.id = po.order_id
      LEFT JOIN erp.order_lines l ON l.id = po.order_line_id
+     LEFT JOIN erp.products p ON p.id = po.product_id
      LEFT JOIN erp.order_components oc
        ON oc.order_id = po.order_id AND oc.component_id = po.component_id
      WHERE po.status <> 'cancelled'
@@ -174,11 +177,43 @@ async function loadHistory(
     createdAt: String(row.created_at),
     orderCode: (row.order_code as string) ?? null,
     productName: (row.product_name as string) ?? null,
+    productMergedIntoId: (row.product_merged_into_id as string) ?? null,
     cardsPerSet:
       (row.cards_per_set as number) ??
       (row.comp_per_set_quantity ? Number(row.comp_per_set_quantity) : null),
     componentValues: (row.comp_values as Record<string, unknown>) ?? null,
   }))
+}
+
+/**
+ * 商品别名（同一游戏认定用）：只取全局别名与当前客户别名，不借用
+ * 其他客户的别名口径。表不可用时降级为空，不阻断建单。
+ */
+async function loadProductAliases(
+  client: PoolClient,
+  customerId: string,
+): Promise<ProductAliasLike[]> {
+  try {
+    const r = await client.query<{
+      alias: string
+      target: string
+      customer_id: string | null
+    }>(
+      `SELECT alias::text AS alias, target, customer_id
+       FROM erp.aliases
+       WHERE kind = 'product'
+         AND (customer_id IS NULL OR customer_id = $1)`,
+      [customerId],
+    )
+    return r.rows.map((row) => ({
+      alias: row.alias,
+      target: row.target,
+      customerId: row.customer_id,
+    }))
+  } catch (e) {
+    logServerError('loadProductAliases（别名不可用，降级游戏名/product_id 匹配）', e)
+    return []
+  }
 }
 
 export async function generatePaperOrdersForOrderInTx(
@@ -206,6 +241,7 @@ export async function generatePaperOrdersForOrderInTx(
     cards.rows[0].customer_id,
     input.orderId,
   )
+  const aliases = await loadProductAliases(client, cards.rows[0].customer_id)
   const today = new Date().toISOString().slice(0, 10)
   const datePrefix = today.replace(/-/g, '')
 
@@ -221,22 +257,23 @@ export async function generatePaperOrdersForOrderInTx(
       values: row.values ?? {},
     })
     const fingerprint = cardSpecFingerprint(spec)
-    const matched = matchHistoryPaperOrders(spec, row.customer_id, history)
-    const sharedHistory = matched.filter((h) => h.matchTier !== 3).slice(0, 3)
-    const referenceHistory = matched.filter((h) => h.matchTier === 3).slice(0, 2)
-    const historyCandidates = sharedHistory.map((h) => historyCandidate(spec, h))
-    const referenceCandidates = referenceHistory.map((h) => historyCandidate(spec, h))
-    const cost = costCalcCandidates(spec, { limit: 5 })
-    // 共用历史优先，成本候选其次，同产品参考候选垫底且不作默认选中
-    const candidates = [...historyCandidates, ...cost.candidates, ...referenceCandidates].slice(0, 8)
-    const selected = candidates.find((c) => !c.referenceOnly) ?? null
+    // 优先级：①同一游戏名历史 ②相同尺寸及数量共用 ③成本计算推荐；
+    // 默认选中最高层级第一条，差异在候选警告中醒目标注不静默。
+    const built = buildPaperCandidates(spec, row.customer_id, history, aliases)
+    const candidates = built.candidates
+    const selected = built.selected
     const cols = candidateColumns(selected, spec)
     const basis = {
       generatedAt: new Date().toISOString(),
-      historyCount: historyCandidates.length,
-      referenceHistoryCount: referenceCandidates.length,
-      costCandidateCount: cost.candidates.length,
-      missing: cost.missing,
+      matchPriorityRule: '同一游戏名 > 相同尺寸及数量 > 成本计算推荐',
+      sameGameHistoryCount: built.sameGameCount,
+      sharedSizeQuantityHistoryCount: built.sharedSizeQuantityCount,
+      historyCount: built.sameGameCount + built.sharedSizeQuantityCount,
+      costCandidateCount: built.costCandidateCount,
+      missing: built.missing,
+      selectedPriority: selected?.matchPriority ?? null,
+      selectedPriorityLabel: selected?.matchPriorityLabel ?? null,
+      selectedDifferences: selected?.matchDifferences ?? [],
       selectedBasis: selected?.basis ?? '无历史且成本计算缺参数，待手工输入',
       warnings: selected?.warnings ?? [],
     }

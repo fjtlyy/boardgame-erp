@@ -51,7 +51,7 @@ export function OrderPaperOrdersPanel({
         <div>
           <CardTitle className="text-base">卡牌订纸工单</CardTitle>
           <CardDescription>
-            每个卡牌部件自动生成一张草稿（历史优先，无历史按成本计算候选），确认后才生效。
+            每个卡牌部件自动生成一张草稿（匹配优先同一游戏名历史，其次相同尺寸及数量共用，最后成本计算推荐），确认后才生效。
           </CardDescription>
         </div>
         {cardCount > 0 && (

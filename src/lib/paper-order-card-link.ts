@@ -11,6 +11,7 @@ import {
   type MakereadyFace,
   type SpotColorCounts,
 } from './print-makeready'
+import { normalizeProductName } from './product-identity'
 
 /**
  * 订单卡牌 → 订纸工单自动生成（纯逻辑）。
@@ -163,17 +164,42 @@ export function cardSpecFingerprint(spec: CardComponentSpec): string {
   ].join('|')
 }
 
+/**
+ * 候选匹配优先级（用户 2026-12-19 原则）：
+ * 1 同一游戏名卡牌的历史订纸工单；2 不同游戏但尺寸+每套数量都一致的
+ * 历史共用；3 成本计算公式推荐尺寸/候选。默认选中最高层级第一条。
+ */
+export type PaperMatchPriority = 1 | 2 | 3
+
+export const PAPER_MATCH_PRIORITY_LABELS: Record<PaperMatchPriority, string> = {
+  1: '第一优先·同一游戏名',
+  2: '第二优先·相同尺寸及数量',
+  3: '第三优先·成本计算推荐',
+}
+
+/** 商品别名（erp.aliases kind='product'）：alias 与 target 指同一游戏。 */
+export type ProductAliasLike = {
+  alias: string
+  target: string
+  customerId?: string | null
+}
+
 export type PaperCandidate = {
   id: string
   label: string
   source: 'history' | 'cost_calc'
   historyPaperOrderId?: string
   historyCode?: string
-  /** 历史匹配层级：1 同客户同产品共用 / 2 数量尺寸一致跨产品共用 / 3 同产品仅参考 */
-  historyMatchTier?: 1 | 2 | 3
-  /** 数量+尺寸同时一致才可共用；参考候选不直接套用、不作默认选中 */
+  /** 匹配优先级层级：1 同一游戏名 / 2 相同尺寸及数量 / 3 成本计算推荐 */
+  matchPriority?: PaperMatchPriority
+  matchPriorityLabel?: string
+  /** 历史候选层级（与 matchPriority 同值，仅历史候选有） */
+  historyMatchTier?: 1 | 2
+  /** 兼容旧存量候选字段；新规则下历史候选均可选用，恒为 false */
   referenceOnly?: boolean
   matchBasis?: string[]
+  /** 与当前卡牌的差异（数量/尺寸/克重/背面/专色等），醒目标注不静默 */
+  matchDifferences?: string[]
   plateName: string | null
   frontPlates: number | null
   backPlates: number | null
@@ -256,11 +282,19 @@ export type HistoryPaperOrderLike = {
   cardHeightMm?: number | null
   cardBackMode?: CardBackMode | null
   componentValues?: Record<string, unknown> | null
+  /** 历史产品被合并到的产品 id（erp.products.merged_into_id） */
+  productMergedIntoId?: string | null
   /** matchHistoryPaperOrders 标注 */
-  matchTier?: 1 | 2 | 3
+  matchTier?: 1 | 2
   matchBasis?: string[]
+  matchDifferences?: string[]
   sameCustomer?: boolean
+  /** 同一游戏（product_id/归一游戏名/别名/版名任一命中） */
   sameProduct?: boolean
+  /** 同一游戏的认定依据：product_id / 游戏名归一 / 别名 / 版名含游戏名 */
+  gameMatchBasis?: string | null
+  quantityMatch?: boolean
+  sizeMatch?: boolean
 }
 
 function num(v: unknown): number | null {
@@ -357,13 +391,21 @@ function paperQuantityFields(input: {
 }
 
 /**
- * 历史匹配分层（用户规则）：卡牌数量一致 + 尺寸一致即可共用订纸数据，
- * 不必同客户同产品。缺一不算共用。
- * ① 同客户同产品且数量尺寸一致；② 任意历史数量尺寸一致（跨产品/跨客户
- * 共用，价格待确认）；③ 同客户同产品但数量或尺寸不同，仅参考不直接套。
+ * 历史匹配分层（用户 2026-12-19 原则）：订纸工单数据匹配优先同一
+ * 游戏名的卡片，其次相同尺寸及数量的卡片，最后成本计算公式推荐。
+ * ① 同一游戏名历史（同客户最前、跨客户其次并标注；数量尺寸也一致
+ *    的排在同层最前；数量/尺寸有变化仍属第一优先，差异标注并按
+ *    当前数量尺寸重算，不直接套旧数量）；
+ * ② 不同游戏但卡牌尺寸+每套数量都一致的历史共用（标来源、供应商
+ *    价格待确认），缺一不算共用；
+ * ③ 成本计算候选（costCalcCandidates），不在本函数内。
+ * 同一游戏认定顺序：product_id（含合并指向）→ 游戏名归一相等 →
+ * 别名（erp.aliases）→ 版名以游戏名开头（存量工单无产品关联时）。
  * 历史缺数量/尺寸时用关联订单部件补齐（服务端填 cardsPerSet/尺寸/
- * componentValues），补不齐不猜、不进共用层。
+ * componentValues），补不齐不猜：同游戏仍进第一优先并标注未知，
+ * 不同游戏不进第二优先。
  */
+
 export function historyCardFacts(h: HistoryPaperOrderLike): {
   cardsPerSet: number | null
   cardWidthMm: number | null
@@ -391,46 +433,173 @@ export function historyCardFacts(h: HistoryPaperOrderLike): {
   }
 }
 
+function canonicalGameName(
+  name: string,
+  aliasToTarget: Map<string, string>,
+): string {
+  let cur = normalizeProductName(name)
+  const seen = new Set<string>()
+  while (aliasToTarget.has(cur) && !seen.has(cur)) {
+    seen.add(cur)
+    cur = aliasToTarget.get(cur)!
+  }
+  return cur
+}
+
+function sameGameBasis(
+  spec: CardComponentSpec,
+  h: HistoryPaperOrderLike,
+  aliasToTarget: Map<string, string>,
+): string | null {
+  if (
+    spec.productId &&
+    (h.productId === spec.productId || h.productMergedIntoId === spec.productId)
+  ) {
+    return 'product_id 一致'
+  }
+  const specName = spec.productName?.trim()
+  if (!specName) return null
+  const snapName =
+    typeof h.cardSnapshot?.productName === 'string'
+      ? (h.cardSnapshot.productName as string)
+      : null
+  const historyName = h.productName?.trim() || snapName?.trim() || null
+  if (historyName) {
+    if (normalizeProductName(historyName) === normalizeProductName(specName)) {
+      return '游戏名归一一致'
+    }
+    if (
+      canonicalGameName(historyName, aliasToTarget) ===
+      canonicalGameName(specName, aliasToTarget)
+    ) {
+      return `别名一致（历史「${historyName}」与当前「${specName}」为同一游戏）`
+    }
+    return null
+  }
+  // 存量工单无产品名：版名以游戏名开头（后接分隔符或即游戏名本身）才认
+  const plate = h.plateName?.trim()
+  if (plate) {
+    const plateNorm = normalizeProductName(plate)
+    const specNorm = normalizeProductName(specName)
+    const specCanon = canonicalGameName(specName, aliasToTarget)
+    for (const prefix of new Set([specNorm, specCanon])) {
+      if (
+        plateNorm === prefix ||
+        (plateNorm.startsWith(prefix) &&
+          /[\s\-_·・/\\]/.test(plateNorm.charAt(prefix.length)))
+      ) {
+        return `版名含游戏名（${plate}）`
+      }
+    }
+  }
+  return null
+}
+
 export function matchHistoryPaperOrders(
   spec: CardComponentSpec,
   customerId: string,
   history: HistoryPaperOrderLike[],
+  aliases: ProductAliasLike[] = [],
 ): HistoryPaperOrderLike[] {
-  const scored: Array<{ h: HistoryPaperOrderLike; tier: 1 | 2 | 3; sameCustomer: boolean; sameProduct: boolean }> = []
+  const aliasToTarget = new Map<string, string>()
+  for (const a of aliases) {
+    if (!a.alias?.trim() || !a.target?.trim()) continue
+    aliasToTarget.set(
+      normalizeProductName(a.alias),
+      normalizeProductName(a.target),
+    )
+  }
+  type Scored = {
+    h: HistoryPaperOrderLike
+    tier: 1 | 2
+    sameCustomer: boolean
+    exact: boolean
+    quantityMatch: boolean
+    sizeMatch: boolean
+    identityRank: number
+  }
+  const scored: Scored[] = []
   for (const h of history) {
     const facts = historyCardFacts(h)
-    const quantityMatch =
-      facts.cardsPerSet !== null && spec.cardsPerSet > 0 &&
-      facts.cardsPerSet === spec.cardsPerSet
-    const sizeMatch =
+    const quantityKnown = facts.cardsPerSet !== null && spec.cardsPerSet > 0
+    const sizeKnown =
       facts.cardWidthMm !== null && facts.cardHeightMm !== null &&
-      spec.cardWidthMm !== null && spec.cardHeightMm !== null &&
+      spec.cardWidthMm !== null && spec.cardHeightMm !== null
+    const quantityMatch = quantityKnown && facts.cardsPerSet === spec.cardsPerSet
+    const sizeMatch =
+      sizeKnown &&
       facts.cardWidthMm === spec.cardWidthMm &&
       facts.cardHeightMm === spec.cardHeightMm
-    const shared = quantityMatch && sizeMatch
+    const gameBasis = sameGameBasis(spec, h, aliasToTarget)
+    const sameGame = gameBasis !== null
     const sameCustomer = h.customerId === customerId
-    const sameProduct = Boolean(spec.productId && h.productId === spec.productId)
-    let tier: 1 | 2 | 3
-    if (shared && sameCustomer && sameProduct) tier = 1
-    else if (shared) tier = 2
-    else if (sameCustomer && sameProduct) tier = 3
+    let tier: 1 | 2
+    if (sameGame) tier = 1
+    else if (quantityMatch && sizeMatch) tier = 2
     else continue
+    const differences: string[] = []
+    if (!quantityMatch) {
+      differences.push(
+        quantityKnown
+          ? `卡牌数量不同（历史 ${facts.cardsPerSet} 张/套，当前 ${spec.cardsPerSet} 张/套）`
+          : '历史卡牌数量未知，无法核对数量差异',
+      )
+    }
+    if (!sizeMatch) {
+      differences.push(
+        sizeKnown
+          ? `卡牌尺寸不同（历史 ${facts.cardWidthMm}×${facts.cardHeightMm}mm，当前 ${spec.cardWidthMm}×${spec.cardHeightMm}mm）`
+          : '历史卡牌尺寸未知，无法核对尺寸差异',
+      )
+    }
     const matchBasis = [
-      ...(quantityMatch ? [`卡牌数量一致（${spec.cardsPerSet} 张/套）`] : [`卡牌数量不同（历史 ${facts.cardsPerSet ?? '未知'} 张/套，当前 ${spec.cardsPerSet} 张/套）`]),
-      ...(sizeMatch ? [`尺寸一致（${spec.cardWidthMm}×${spec.cardHeightMm}mm）`] : [`尺寸不同（历史 ${facts.cardWidthMm ?? '?'}×${facts.cardHeightMm ?? '?'}mm，当前 ${spec.cardWidthMm ?? '?'}×${spec.cardHeightMm ?? '?'}mm）`]),
+      tier === 1
+        ? `${PAPER_MATCH_PRIORITY_LABELS[1]}（${sameCustomer ? '同客户' : '跨客户'}，${gameBasis}）`
+        : `${PAPER_MATCH_PRIORITY_LABELS[2]}（不同游戏，尺寸与每套数量都一致）`,
+      ...(quantityMatch
+        ? [`卡牌数量一致（${spec.cardsPerSet} 张/套）`]
+        : [differences.find((d) => d.includes('数量'))!]),
+      ...(sizeMatch
+        ? [`尺寸一致（${spec.cardWidthMm}×${spec.cardHeightMm}mm）`]
+        : [differences.find((d) => d.includes('尺寸'))!]),
       `来源工单 ${h.code}${h.orderCode ? `（订单 ${h.orderCode}）` : ''}${h.productName ?? h.plateName ? `·${h.productName ?? h.plateName}` : ''}`,
-      tier === 1 ? '同客户同产品' : tier === 2 ? (sameCustomer ? '同客户跨产品共用' : '跨客户跨产品共用') : '同客户同产品仅参考',
     ]
     scored.push({
-      h: { ...h, matchTier: tier, matchBasis, sameCustomer, sameProduct },
-      tier, sameCustomer, sameProduct,
+      h: {
+        ...h,
+        matchTier: tier,
+        matchBasis,
+        matchDifferences: differences,
+        sameCustomer,
+        sameProduct: sameGame,
+        gameMatchBasis: gameBasis,
+        quantityMatch,
+        sizeMatch,
+      },
+      tier,
+      sameCustomer,
+      exact: quantityMatch && sizeMatch,
+      quantityMatch,
+      sizeMatch,
+      identityRank: gameBasis?.startsWith('product_id')
+        ? 0
+        : gameBasis?.startsWith('游戏名')
+          ? 1
+          : gameBasis?.startsWith('别名')
+            ? 2
+            : 3,
     })
   }
   return scored
     .sort((a, b) =>
       a.tier - b.tier ||
+      // 同一游戏名层内：同客户最前，跨客户其次
       Number(b.sameCustomer) - Number(a.sameCustomer) ||
-      Number(b.sameProduct) - Number(a.sameProduct) ||
+      // 数量尺寸也一致的同游戏排最前，其次单项一致
+      Number(b.exact) - Number(a.exact) ||
+      Number(b.quantityMatch) - Number(a.quantityMatch) ||
+      Number(b.sizeMatch) - Number(a.sizeMatch) ||
+      a.identityRank - b.identityRank ||
       String(b.h.orderDate ?? b.h.createdAt).localeCompare(
         String(a.h.orderDate ?? a.h.createdAt),
       ),
@@ -439,9 +608,12 @@ export function matchHistoryPaperOrders(
 }
 
 /**
- * 历史候选：只带入纸规/拼版/版数/供应商等参数，用当前套数重跑
- * 放数与成本（固定上机费、调机纸不按比例缩放）。历史数量文本只作
- * 单位解析核对；参数不足时数量/金额留空并警告，不整单比例缩放。
+ * 历史候选：只带入纸规/供应商等参数，拼版版数/上机纸/跑纸/成本一律
+ * 按当前套数、每套张数与卡牌尺寸重算（固定上机费、调机纸不按比例
+ * 缩放），不直接套旧数量。同一游戏名但数量/尺寸有变化时：在历史纸规
+ * 上按当前尺寸重排拼版行列与容量，版数按当前张数重算（只增不擅自
+ * 减版，减版待人工核对）；差异逐项警告。历史数量文本只作单位解析
+ * 核对；参数不足时数量/金额留空并警告，不整单比例缩放。
  */
 export function historyCandidate(
   spec: CardComponentSpec,
@@ -454,10 +626,82 @@ export function historyCandidate(
   const sheet = parseSheetSize(h.sheetSize)
   const reelWidthMm = selectedHistoryCandidate?.reelWidthMm ?? sheet?.reelWidthMm ?? null
   const cutLengthMm = selectedHistoryCandidate?.cutLengthMm ?? sheet?.cutLengthMm ?? null
-  const capacity = h.imposition ?? selectedHistoryCandidate?.imposition ?? null
+  const historyCapacity = h.imposition ?? selectedHistoryCandidate?.imposition ?? null
+  let capacity = historyCapacity
   const paperWeightGsm = spec.paperWeightGsm ?? h.paperWeightGsm
-  const frontPlates = h.frontPlates ?? selectedHistoryCandidate?.frontPlates ?? null
+  const historyFrontPlates = h.frontPlates ?? selectedHistoryCandidate?.frontPlates ?? null
   const historyBackPlates = h.backPlates ?? selectedHistoryCandidate?.backPlates ?? null
+  const tier = h.matchTier ?? 1
+  const facts = historyCardFacts(h)
+  const quantityDiff =
+    facts.cardsPerSet !== null && spec.cardsPerSet > 0 &&
+    facts.cardsPerSet !== spec.cardsPerSet
+  const sizeDiff =
+    facts.cardWidthMm !== null && facts.cardHeightMm !== null &&
+    spec.cardWidthMm !== null && spec.cardHeightMm !== null &&
+    (facts.cardWidthMm !== spec.cardWidthMm ||
+      facts.cardHeightMm !== spec.cardHeightMm)
+  let gridCols = selectedHistoryCandidate?.impositionCols ?? null
+  let gridRows = selectedHistoryCandidate?.impositionRows ?? null
+  let rotate90 = selectedHistoryCandidate?.rotate90 ?? null
+  if (sizeDiff) {
+    // 尺寸变了：历史拼版容量不能套用，在历史纸规上按当前尺寸重排
+    if (reelWidthMm && cutLengthMm && spec.cardWidthMm && spec.cardHeightMm) {
+      const bleed = CARD_COST_DEFAULTS.bleedPerSideMm
+      const grid = (cardW: number, cardH: number) => ({
+        cols: Math.floor((cutLengthMm - 9) / (cardH + 2 * bleed)),
+        rows: Math.floor((reelWidthMm - 10) / (cardW + 2 * bleed)),
+      })
+      const normal = grid(spec.cardWidthMm, spec.cardHeightMm)
+      const rotated = grid(spec.cardHeightMm, spec.cardWidthMm)
+      const pick =
+        rotated.cols * rotated.rows > normal.cols * normal.rows
+          ? { ...rotated, rotated: true }
+          : { ...normal, rotated: false }
+      if (pick.cols > 0 && pick.rows > 0) {
+        capacity = pick.cols * pick.rows
+        gridCols = pick.cols
+        gridRows = pick.rows
+        rotate90 = pick.rotated
+        warnings.push(
+          `卡牌尺寸不同（历史 ${facts.cardWidthMm}×${facts.cardHeightMm}mm，当前 ${spec.cardWidthMm}×${spec.cardHeightMm}mm），已在历史纸规 ${reelWidthMm}×${cutLengthMm}mm 上按当前尺寸重算拼版 ${pick.cols}×${pick.rows}=${capacity} 张/印${pick.rotated ? '（旋转90°）' : ''}${historyCapacity ? `（历史 ${historyCapacity} 张/印）` : ''}，纸规是否仍最优请核对成本计算推荐`,
+        )
+      } else {
+        capacity = null
+        gridCols = null
+        gridRows = null
+        warnings.push(
+          `卡牌尺寸不同（历史 ${facts.cardWidthMm}×${facts.cardHeightMm}mm，当前 ${spec.cardWidthMm}×${spec.cardHeightMm}mm），历史纸规 ${reelWidthMm}×${cutLengthMm}mm 放不下当前尺寸，拼版数量未套用，请改选成本计算推荐或手工输入`,
+        )
+      }
+    } else {
+      warnings.push(
+        `卡牌尺寸不同（历史 ${facts.cardWidthMm}×${facts.cardHeightMm}mm，当前 ${spec.cardWidthMm ?? '?'}×${spec.cardHeightMm ?? '?'}mm），历史缺纸规无法重算拼版，请核对后再选用`,
+      )
+    }
+  }
+  // 版数按当前张数重算：当前张数超出历史版数容量时增版；张数减少时
+  // 暂沿用历史版数（可能含分版原因）并警告待核对，不擅自减版。
+  const neededPlates =
+    capacity && capacity > 0 && spec.cardsPerSet > 0
+      ? Math.ceil(spec.cardsPerSet / capacity)
+      : null
+  const frontPlates =
+    historyFrontPlates && historyFrontPlates > 0
+      ? Math.max(historyFrontPlates, neededPlates ?? 0)
+      : neededPlates
+  if (
+    historyFrontPlates && frontPlates && frontPlates > historyFrontPlates
+  ) {
+    warnings.push(
+      `当前 ${spec.cardsPerSet} 张/套超出历史 ${historyFrontPlates} 版容量，版数已重算为 ${frontPlates} 版，上机纸与跑纸按新版数重算`,
+    )
+  }
+  if (quantityDiff) {
+    warnings.push(
+      `卡牌数量不同（历史 ${facts.cardsPerSet} 张/套，当前 ${spec.cardsPerSet} 张/套），已按当前数量重算拼版版数/上机纸/跑纸，不套用历史数量${neededPlates !== null && historyFrontPlates && neededPlates < historyFrontPlates ? `；按容量 ${neededPlates} 版即可，暂沿用历史 ${historyFrontPlates} 版，请核对是否可减版` : ''}`,
+    )
+  }
   // 当前订单背面模式为准：同一背面只出一个背面版，不同背面逐版对应
   const backPlates =
     spec.cardBackMode === 'same'
@@ -479,8 +723,8 @@ export function historyCandidate(
   let debugSheets: number | null = null
   let estimatedCostCents: number | null = null
   let paperCostCents: number | null = null
-  let cols = selectedHistoryCandidate?.impositionCols ?? null
-  let rows = selectedHistoryCandidate?.impositionRows ?? null
+  let cols = gridCols
+  let rows = gridRows
   let makereadyFaces: MakereadyFace[] = []
   let actualCardsPerImpression: number | null = null
   let blankCardsPerImpression: number | null = null
@@ -583,10 +827,11 @@ export function historyCandidate(
     warnings.push('历史工单缺拼版容量或当前套数/张数不完整，数量未比例缩放，待手工输入')
   }
   if (spec.spotColors.pending) warnings.push(`专色数量待确认（${spec.spotColors.basis}），跑纸暂按 0 个专色估算`)
-  const tier = h.matchTier ?? 1
-  const facts = historyCardFacts(h)
-  if (tier === 2) warnings.push('跨产品共用，供应商与价格待确认（带入的是来源工单供应商，不冒充当前报价）')
-  if (tier === 3) warnings.push('同产品但卡牌数量或尺寸不同，仅作参考不直接套用，请核对拼版后再选用')
+  if (tier === 2) warnings.push('不同游戏共用（相同尺寸及数量），供应商与价格待确认（带入的是来源工单供应商，不冒充当前报价）')
+  if (tier === 1 && h.sameCustomer === false) warnings.push('跨客户同一游戏名，供应商与价格待确认（带入的是来源工单供应商，不冒充当前报价）')
+  for (const d of h.matchDifferences ?? []) {
+    if (d.includes('未知')) warnings.push(`${d}，请核对后再确认工单`)
+  }
   if (h.paperWeightGsm && spec.paperWeightGsm && h.paperWeightGsm !== spec.paperWeightGsm) {
     warnings.push(`克重不同（历史 ${h.paperWeightGsm}g，当前 ${spec.paperWeightGsm}g），纸规可参考，金额已按当前克重重算`)
   }
@@ -610,15 +855,30 @@ export function historyCandidate(
     goodSheets, productionWasteSheets, debugSheets,
     reelWidthMm, cutLengthMm, paperWeightGsm,
   })
+  const differences = [
+    ...(h.matchDifferences ?? []),
+    ...(h.paperWeightGsm && spec.paperWeightGsm && h.paperWeightGsm !== spec.paperWeightGsm
+      ? [`克重不同（历史 ${h.paperWeightGsm}g，当前 ${spec.paperWeightGsm}g）`]
+      : []),
+    ...(facts.cardBackMode && spec.cardBackMode && facts.cardBackMode !== spec.cardBackMode
+      ? [`背面模式不同（历史${CARD_BACK_MODE_LABELS[facts.cardBackMode]}，当前${CARD_BACK_MODE_LABELS[spec.cardBackMode]}）`]
+      : []),
+  ]
   return {
     id: `history:${h.id}`,
-    label: tier === 2 ? `共用历史工单 ${h.code}` : tier === 3 ? `参考历史工单 ${h.code}（不直接套用）` : `历史工单 ${h.code}`,
+    label:
+      tier === 1
+        ? `同一游戏名历史工单 ${h.code}${h.sameCustomer === false ? '（跨客户）' : ''}${differences.length ? '（有差异，已按当前规格重算）' : ''}`
+        : `相同尺寸数量共用历史工单 ${h.code}`,
     source: 'history',
     historyPaperOrderId: h.id,
     historyCode: h.code,
+    matchPriority: tier,
+    matchPriorityLabel: PAPER_MATCH_PRIORITY_LABELS[tier],
     historyMatchTier: tier,
-    referenceOnly: tier === 3,
+    referenceOnly: false,
     matchBasis: h.matchBasis ?? [],
+    matchDifferences: differences,
     plateName: h.plateName,
     frontPlates,
     backPlates,
@@ -640,7 +900,7 @@ export function historyCandidate(
     reelWidthMm,
     cutLengthMm,
     grainDirection: selectedHistoryCandidate?.grainDirection ?? (reelWidthMm ? 'along_cut_length' : null),
-    rotate90: selectedHistoryCandidate?.rotate90 ?? null,
+    rotate90,
     goodSheets,
     productionWasteSheets,
     debugSheets,
@@ -650,23 +910,38 @@ export function historyCandidate(
     supplierId: h.supplierId ?? spec.supplierId,
     estimatedCostCents,
     paperCostCents,
-    basis: `${tier === 1 ? '同客户同产品' : tier === 2 ? '跨产品共用' : '同产品参考'}历史订纸工单 ${h.code} 带入纸规/拼版/背面口径/跑纸参数，按当前 ${spec.sets} 套重跑放数与成本；匹配依据：${(h.matchBasis ?? []).join('、')}；跑纸 ${debugSheets ?? '待确认'} 张（${makereadyFaces.map((f) => `${f.label} ${f.impressions}印${f.spotColorCount ? `+${f.spotColorCount}专色` : ''}=${f.sheets}`).join('、')}）`,
+    basis: `${PAPER_MATCH_PRIORITY_LABELS[tier]}：历史订纸工单 ${h.code} 带入纸规/供应商，拼版版数/背面口径/跑纸按当前 ${spec.sets} 套 × ${spec.cardsPerSet} 张/套重算${differences.length ? `；差异：${differences.join('、')}` : ''}；匹配依据：${(h.matchBasis ?? []).join('、')}；跑纸 ${debugSheets ?? '待确认'} 张（${makereadyFaces.map((f) => `${f.label} ${f.impressions}印${f.spotColorCount ? `+${f.spotColorCount}专色` : ''}=${f.sheets}`).join('、')}）`,
     warnings: [...new Set(warnings)],
     params: {
       historyPaperOrderId: h.id,
-      match: { tier, shared: tier !== 3, basis: h.matchBasis ?? [], sourceOrderCode: h.orderCode ?? null, sourceProductName: h.productName ?? h.plateName },
-      pricePendingConfirmation: tier === 2,
-      carried: { reelWidthMm, cutLengthMm, capacity, frontPlates, backPlates, supplierId: h.supplierId },
-      recalculatedFor: { sets: spec.sets, cardsPerSet: spec.cardsPerSet },
+      match: {
+        priority: tier,
+        priorityLabel: PAPER_MATCH_PRIORITY_LABELS[tier],
+        tier,
+        sameGame: tier === 1,
+        sameCustomer: h.sameCustomer ?? null,
+        gameMatchBasis: h.gameMatchBasis ?? null,
+        quantityMatch: h.quantityMatch ?? null,
+        sizeMatch: h.sizeMatch ?? null,
+        differences,
+        basis: h.matchBasis ?? [],
+        sourceOrderCode: h.orderCode ?? null,
+        sourceProductName: h.productName ?? h.plateName,
+      },
+      pricePendingConfirmation: tier === 2 || h.sameCustomer === false,
+      carried: { reelWidthMm, cutLengthMm, supplierId: h.supplierId },
+      recalculated: { capacity, historyCapacity, frontPlates, historyFrontPlates, backPlates },
+      recalculatedFor: { sets: spec.sets, cardsPerSet: spec.cardsPerSet, cardWidthMm: spec.cardWidthMm, cardHeightMm: spec.cardHeightMm },
       defaultsUsed: { ...CARD_COST_DEFAULTS },
     },
   }
 }
 
 /**
- * 成本计算候选：复用 calcCardCost 的全部拼版 schemes，逐方案算总成本，
- * 按总成本升序（同价按总用纸升序）取前 N 条。参数为计算器现行默认值，
- * 快照标注待确认；卡牌尺寸/张数/套数缺失时返回空 + 缺项说明。
+ * 成本计算候选（第三优先·成本计算推荐）：复用 calcCardCost 的全部
+ * 拼版 schemes，逐方案算总成本，按总成本升序（同价按总用纸升序）
+ * 取前 N 条。参数为计算器现行默认值，快照标注待确认；卡牌尺寸/
+ * 张数/套数缺失时返回空 + 缺项说明。无历史时即为默认选中来源。
  */
 export function costCalcCandidates(
   spec: CardComponentSpec,
@@ -735,6 +1010,10 @@ export function costCalcCandidates(
       id: `cost:${s.id}`,
       label: s.label,
       source: 'cost_calc',
+      matchPriority: 3,
+      matchPriorityLabel: PAPER_MATCH_PRIORITY_LABELS[3],
+      matchBasis: [`${PAPER_MATCH_PRIORITY_LABELS[3]}（按总成本排序）`],
+      matchDifferences: [],
       plateName: spec.productName
         ? `${spec.productName}${spec.alias ? `-${spec.alias}` : ''}`
         : spec.alias,
@@ -765,7 +1044,7 @@ export function costCalcCandidates(
       supplierId: spec.supplierId,
       estimatedCostCents: Math.round(r.totalCost * 100),
       paperCostCents: Math.round(r.paperCost * 100),
-      basis: `成本计算拼版方案「${s.label}」（${spec.cardBackMode ? CARD_BACK_MODE_LABELS[spec.cardBackMode] : '背面待确认'}，正面 ${r.frontPlates} 版/背面 ${r.backPlates} 版/背面印数 ${r.backImpressions}，纸规与正面一致，跑纸 ${r.debugSheets} 张（${r.makereadyFaces.map((f) => `${f.label} ${f.impressions}印${f.spotColorCount ? `+${f.spotColorCount}专色` : ''}=${f.sheets}`).join('、')}）：门幅 ${s.reelWidthMm}×裁切长 ${s.cutLengthMm}mm、${s.cols}×${s.rows}、实卡 ${actualCardsPerImpression}/印、白牌 ${s.blankCardsPerImpression}/印、${s.numPlates} 版、利用率 ${(s.paperUtilization * 100).toFixed(1)}%${s.tunedPreferred ? '、调优纸规' : ''}`,
+      basis: `${PAPER_MATCH_PRIORITY_LABELS[3]}：成本计算拼版方案「${s.label}」（${spec.cardBackMode ? CARD_BACK_MODE_LABELS[spec.cardBackMode] : '背面待确认'}，正面 ${r.frontPlates} 版/背面 ${r.backPlates} 版/背面印数 ${r.backImpressions}，纸规与正面一致，跑纸 ${r.debugSheets} 张（${r.makereadyFaces.map((f) => `${f.label} ${f.impressions}印${f.spotColorCount ? `+${f.spotColorCount}专色` : ''}=${f.sheets}`).join('、')}）：门幅 ${s.reelWidthMm}×裁切长 ${s.cutLengthMm}mm、${s.cols}×${s.rows}、实卡 ${actualCardsPerImpression}/印、白牌 ${s.blankCardsPerImpression}/印、${s.numPlates} 版、利用率 ${(s.paperUtilization * 100).toFixed(1)}%${s.tunedPreferred ? '、调优纸规' : ''}`,
       warnings: [
         '吨价/上机费/上油/分切为成本计算器现行默认值，无主数据维护，确认前请核对实价',
         ...r.warnings,
@@ -775,6 +1054,7 @@ export function costCalcCandidates(
         ...(spec.cardBackMode ? [] : ['卡牌背面未补选（同一背面/不同背面待确认），候选暂按不同背面逐版估算，请在订单卡牌配件补选后重新生成']),
       ],
       params: {
+        match: { priority: 3, priorityLabel: PAPER_MATCH_PRIORITY_LABELS[3] },
         input: { ...base, schemeId: s.id },
         cardSizeMm: spec.sizeMm,
         scheme: {
@@ -814,6 +1094,56 @@ export function costCalcCandidates(
       (a.paperTotal ?? Infinity) - (b.paperTotal ?? Infinity),
   )
   return { candidates: candidates.slice(0, opts.limit ?? 5), missing: [] }
+}
+
+export type BuiltPaperCandidates = {
+  candidates: PaperCandidate[]
+  /** 默认选中：最高层级第一条；无候选为 null（待手工输入） */
+  selected: PaperCandidate | null
+  sameGameCount: number
+  sharedSizeQuantityCount: number
+  costCandidateCount: number
+  missing: string[]
+}
+
+/**
+ * 候选组装（唯一排序口径）：①同一游戏名历史 ②相同尺寸及数量共用
+ * 历史 ③成本计算推荐（层内按总成本升序）。默认选中第一条，差异
+ * 靠候选 warnings/matchDifferences 醒目标注，不静默；无历史时成本
+ * 推荐第一条即默认。
+ */
+export function buildPaperCandidates(
+  spec: CardComponentSpec,
+  customerId: string,
+  history: HistoryPaperOrderLike[],
+  aliases: ProductAliasLike[] = [],
+): BuiltPaperCandidates {
+  const matched = matchHistoryPaperOrders(spec, customerId, history, aliases)
+  const sameGame = matched.filter((h) => h.matchTier === 1).slice(0, 3)
+  const shared = matched.filter((h) => h.matchTier === 2).slice(0, 2)
+  const cost = costCalcCandidates(spec, { limit: 5 })
+  const candidates = [
+    ...sameGame.map((h) => historyCandidate(spec, h)),
+    ...shared.map((h) => historyCandidate(spec, h)),
+    ...cost.candidates,
+  ].slice(0, 8)
+  return {
+    candidates,
+    selected: candidates[0] ?? null,
+    sameGameCount: sameGame.length,
+    sharedSizeQuantityCount: shared.length,
+    costCandidateCount: cost.candidates.length,
+    missing: cost.missing,
+  }
+}
+
+/** 候选层级标签（含旧存量候选兜底），UI 徽标用。 */
+export function paperCandidatePriorityLabel(c: PaperCandidate): string {
+  if (c.matchPriorityLabel) return c.matchPriorityLabel
+  if (c.matchPriority) return PAPER_MATCH_PRIORITY_LABELS[c.matchPriority]
+  if (c.source === 'cost_calc') return PAPER_MATCH_PRIORITY_LABELS[3]
+  if (c.historyMatchTier === 2) return PAPER_MATCH_PRIORITY_LABELS[2]
+  return PAPER_MATCH_PRIORITY_LABELS[1]
 }
 
 /** 状态机：草稿→已确认→已下单；草稿/已确认可取消；已下单不可改不可取消。 */
