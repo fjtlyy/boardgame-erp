@@ -192,6 +192,9 @@ describe('created_by 追溯', () => {
   it('新建子合同写入 created_by = 当前用户', async () => {
     await loginAsStaff()
     state.txQuery.mockImplementation(async (sql: string) => {
+      if (sql.includes('v_component_allocation')) {
+        return { rows: [{ component_id: COMPONENT_ID, component_type: 'custom', alias: '配件', bom_quantity: 100, allocated_quantity: 0, unallocated_quantity: 100 }] }
+      }
       if (sql.includes('FROM erp.orders')) return { rows: [{ status: 'confirmed' }] }
       if (sql.includes('INSERT INTO erp.sub_contracts')) {
         return { rows: [{ id: 'sub-1', code: 'SUB-1' }] }

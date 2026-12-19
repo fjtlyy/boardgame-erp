@@ -23,6 +23,8 @@ import type { ComponentAllocation, SubContractRow } from '@/server/orders'
 import type { Supplier } from '@/server/supplier-meta'
 import { updateSubContractDraft } from '@/server/subcontracts'
 
+import { validateAllocSets } from '@/lib/subcontract-allocation'
+import { SubContractAllocationEditor } from './SubContractAllocationEditor'
 import type { ComponentRef } from './OrderActions'
 
 export function SubContractEditDialog({
@@ -64,7 +66,17 @@ export function SubContractEditDialog({
     }
     return init
   })
+  const [itemNotes, setItemNotes] = useState<Record<string, string>>(() => {
+    const init: Record<string, string> = {}
+    for (const it of sub.items) if (it.notes) init[it.componentId] = it.notes
+    return init
+  })
   const [submitting, setSubmitting] = useState(false)
+  const ownExistingPieces = useMemo(() => {
+    const map: Record<string, number> = {}
+    for (const it of sub.items) map[it.componentId] = it.allocatedQuantity
+    return map
+  }, [sub.items])
 
   const items = useMemo(
     () =>
@@ -83,7 +95,8 @@ export function SubContractEditDialog({
     [allocSets, componentRefs, unitPriceByComponent],
   )
 
-  const canSubmit = supplierId && items.length > 0 && !submitting
+  const allocErrors = validateAllocSets(allocations, componentRefs, allocSets, ownExistingPieces)
+  const canSubmit = supplierId && items.length > 0 && allocErrors.length === 0 && !submitting
 
   async function handleSubmit() {
     if (!canSubmit) return
@@ -101,7 +114,7 @@ export function SubContractEditDialog({
           componentId: it.componentId,
           allocatedQuantity: it.allocatedQuantity,
           unitPriceIncTax: it.unitPriceIncTax,
-          notes: null,
+          notes: itemNotes[it.componentId]?.trim() || null,
         })),
       })
       if (!r.ok) {
@@ -124,7 +137,7 @@ export function SubContractEditDialog({
         <DialogHeader>
           <DialogTitle>编辑子合同（草稿）</DialogTitle>
           <DialogDescription>
-            修改供应商、商务信息或分配。可分配套数 = 当前未分配 + 本子合同原有分配。
+            以游戏名分配为主：改游戏套数即带全部配件，展开配件可单独微调。可分配套数 = 当前未分配 + 本子合同原有分配。
           </DialogDescription>
         </DialogHeader>
 
@@ -181,86 +194,17 @@ export function SubContractEditDialog({
             </div>
           </div>
 
-          <div>
-            <Label className="text-xs">分配套数（提交时换算为件数）</Label>
-            <div className="mt-2 space-y-3">
-              {groupAllocationsForEdit(allocations, componentRefs, sub).map((g) => (
-                <div key={g.key} className="border rounded-md">
-                  <div className="px-3 py-1.5 bg-muted/40 border-b flex items-center gap-2 text-xs">
-                    <span className={`font-medium ${g.isSolo ? 'text-muted-foreground' : ''}`}>
-                      {g.isSolo ? '散件' : (g.name ?? '未命名商品')}
-                    </span>
-                    <span className="text-muted-foreground">· {g.items.length} 个配件</span>
-                  </div>
-                  <ul className="divide-y">
-                    {g.items.map((a) => {
-                      const ref = componentRefs[a.componentId]
-                      const per = ref?.perSetQty ?? 1
-                      const subPieces = sub.items.find((x) => x.componentId === a.componentId)?.allocatedQuantity ?? 0
-                      const effectiveUnalloc = a.unallocatedQuantity + subPieces
-                      const maxSets = per > 0 ? Math.floor(effectiveUnalloc / per) : 0
-                      const value = allocSets[a.componentId] ?? ''
-                      const setsNum = Number(value)
-                      const pieces = Number.isFinite(setsNum) ? Math.floor(setsNum * per) : 0
-                      return (
-                        <li key={a.componentId} className="flex flex-wrap items-center gap-3 px-3 py-2">
-                          <div className="flex-1 min-w-0">
-                            <div className="font-medium truncate">{ref?.alias ?? '（未命名）'}</div>
-                            {ref?.sku && <div className="text-[11px] font-mono text-muted-foreground">{ref.sku}</div>}
-                            <div className="text-xs text-muted-foreground">
-                              类型 {ref?.type ?? a.componentType}
-                              {' · '}单套用量 <strong>{per}</strong>
-                              {' · '}BOM {a.bomQuantity} 件
-                              {' · '}可改分配 <strong>{maxSets}</strong> 套
-                              {Number.isFinite(setsNum) && setsNum > 0 && (
-                                <>
-                                  {' · '}本次约 <strong>{pieces}</strong> 件
-                                </>
-                              )}
-                            </div>
-                          </div>
-                          <div className="flex items-end gap-2 shrink-0">
-                            <div className="space-y-1">
-                              <Label className="text-[10px] text-muted-foreground">套数</Label>
-                              <Input
-                                type="number"
-                                min={0}
-                                max={maxSets}
-                                step={1}
-                                value={value}
-                                placeholder="0"
-                                onChange={(e) => setAllocSets((prev) => ({ ...prev, [a.componentId]: e.target.value }))}
-                                className="w-20 text-right"
-                                disabled={maxSets === 0}
-                              />
-                            </div>
-                            <div className="space-y-1">
-                              <Label className="text-[10px] text-muted-foreground">含税单价/套</Label>
-                              <Input
-                                type="number"
-                                min={0}
-                                step="0.0001"
-                                value={unitPriceByComponent[a.componentId] ?? ''}
-                                placeholder="选填"
-                                onChange={(e) =>
-                                  setUnitPriceByComponent((prev) => ({
-                                    ...prev,
-                                    [a.componentId]: e.target.value,
-                                  }))
-                                }
-                                className="w-28 text-right"
-                                disabled={maxSets === 0}
-                              />
-                            </div>
-                          </div>
-                        </li>
-                      )
-                    })}
-                  </ul>
-                </div>
-              ))}
-            </div>
-          </div>
+          <SubContractAllocationEditor
+            allocations={allocations}
+            componentRefs={componentRefs}
+            allocSets={allocSets}
+            setAllocSets={setAllocSets}
+            unitPriceByComponent={unitPriceByComponent}
+            setUnitPriceByComponent={setUnitPriceByComponent}
+            itemNotes={itemNotes}
+            setItemNotes={setItemNotes}
+            ownExistingPieces={ownExistingPieces}
+          />
         </DialogScrollBody>
 
         <DialogFooter>
@@ -277,31 +221,3 @@ export function SubContractEditDialog({
   )
 }
 
-type AllocGroup = {
-  key: string
-  name: string | null
-  isSolo: boolean
-  items: ComponentAllocation[]
-}
-
-function groupAllocationsForEdit(
-  allocations: ComponentAllocation[],
-  refs: Record<string, ComponentRef>,
-  sub: SubContractRow,
-): AllocGroup[] {
-  const subIds = new Set(sub.items.map((x) => x.componentId))
-  const map = new Map<string, AllocGroup>()
-  for (const a of allocations) {
-    if (!subIds.has(a.componentId)) continue
-    const ref = refs[a.componentId]
-    const g = ref?.productGroup ?? null
-    const key = g ?? `__solo__:${a.componentId}`
-    let bucket = map.get(key)
-    if (!bucket) {
-      bucket = { key, name: ref?.productName ?? null, isSolo: !g, items: [] }
-      map.set(key, bucket)
-    }
-    bucket.items.push(a)
-  }
-  return Array.from(map.values())
-}

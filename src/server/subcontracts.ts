@@ -7,6 +7,11 @@ import { currencyCodeSchema } from '@/lib/db-audit-batch1'
 import { optionalDateString } from '@/lib/date-input'
 import { withTransaction } from '@/lib/db'
 import { redactActionError } from '@/lib/server-errors'
+import {
+  validateAllocatedPieces,
+  type AllocatableComponent,
+  type AllocatableRef,
+} from '@/lib/subcontract-allocation'
 import { requireUser } from './auth'
 import { recordEntityAudit } from './entity-audit'
 
@@ -43,6 +48,82 @@ export type CreateSubContractResult =
 export type UpdateSubContractResult =
   | { ok: true }
   | { ok: false; errors: Array<{ path: string[]; message: string }> }
+
+
+type TxClient = {
+  query: <T = Record<string, unknown>>(
+    text: string,
+    params?: unknown[],
+  ) => Promise<{ rows: T[] }>
+}
+
+/**
+ * 落库前逐配件校验分配上限（游戏名分配展开后仍逐配件严查）：
+ * 明细件数不得超过未分配量（编辑时加回本子合同原有件数），
+ * 超限错误逐项说明哪个游戏哪个配件、最多可分配多少套。
+ * DB 触发器仍作最后防线。
+ */
+async function assertAllocationWithinLimit(
+  client: TxClient,
+  orderId: string,
+  items: Array<{ componentId: string; allocatedQuantity: number }>,
+  ownExistingPieces: Record<string, number> = {},
+): Promise<void> {
+  const allocs = await client.query<{
+    component_id: string
+    component_type: string
+    alias: string | null
+    bom_quantity: number
+    allocated_quantity: number
+    unallocated_quantity: number
+  }>(
+    `SELECT component_id, component_type, alias, bom_quantity,
+            allocated_quantity, unallocated_quantity
+     FROM erp.v_component_allocation WHERE order_id = $1`,
+    [orderId],
+  )
+  const ord = await client.query<{ components: { items?: unknown[] } | null }>(
+    `SELECT components FROM erp.orders WHERE id = $1`,
+    [orderId],
+  )
+  const refs: Record<string, AllocatableRef> = {}
+  const bomItems = Array.isArray(ord.rows[0]?.components?.items)
+    ? (ord.rows[0].components.items as Array<Record<string, unknown>>)
+    : []
+  for (const it of bomItems) {
+    if (typeof it.id !== 'string') continue
+    const values = (it.values ?? {}) as Record<string, unknown>
+    const perSetQty =
+      typeof values.quantity === 'number'
+        ? values.quantity
+        : typeof it.quantity === 'number'
+          ? it.quantity
+          : null
+    refs[it.id] = {
+      alias:
+        typeof it.alias === 'string'
+          ? it.alias
+          : typeof values.alias === 'string'
+            ? values.alias
+            : null,
+      type: typeof it.type === 'string' ? it.type : '',
+      perSetQty: perSetQty !== null && Number.isFinite(perSetQty) ? perSetQty : null,
+      productGroup: typeof it.productGroup === 'string' ? it.productGroup : null,
+      productName: typeof it.productName === 'string' ? it.productName : null,
+      productSets: typeof it.productSets === 'number' ? it.productSets : null,
+    }
+  }
+  const allocations: AllocatableComponent[] = allocs.rows.map((r) => ({
+    componentId: r.component_id,
+    componentType: r.component_type,
+    alias: r.alias,
+    bomQuantity: r.bom_quantity,
+    allocatedQuantity: r.allocated_quantity,
+    unallocatedQuantity: r.unallocated_quantity,
+  }))
+  const errors = validateAllocatedPieces(items, allocations, refs, ownExistingPieces)
+  if (errors.length > 0) throw new Error(errors.join('；'))
+}
 
 export async function createSubContract(
   input: NewSubContractInput,
@@ -83,6 +164,8 @@ export async function createSubContract(
       if (!ORDER_STATUSES_ALLOW_SUBCONTRACT.has(st)) {
         throw new Error('当前订单状态不允许新建拆单，请在「入库 / 发货」之前完成外协分配')
       }
+
+      await assertAllocationWithinLimit(client, data.orderId, data.items)
 
       const ins = await client.query<{ id: string; code: string }>(
         `INSERT INTO erp.sub_contracts (order_id, supplier_id, amount, currency, expected_delivery, notes, created_by)
@@ -253,6 +336,10 @@ export async function updateSubContractDraft(input: UpdateSubContractInput): Pro
          FROM erp.sub_contract_items WHERE sub_contract_id = $1 ORDER BY component_id`,
         [data.subContractId],
       )
+
+      const ownExistingPieces: Record<string, number> = {}
+      for (const r of beforeItems.rows) ownExistingPieces[r.component_id] = r.allocated_quantity
+      await assertAllocationWithinLimit(client, orderId, data.items, ownExistingPieces)
 
       await client.query(
         `DELETE FROM erp.sub_contract_items WHERE sub_contract_id = $1`,

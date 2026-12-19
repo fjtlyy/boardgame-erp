@@ -304,6 +304,9 @@ describe('子合同修改并发与订单状态', () => {
       if (sql.includes('SELECT order_id FROM erp.sub_contracts')) {
         return { rows: [{ order_id: ORDER_ID }] }
       }
+      if (sql.includes('v_component_allocation')) {
+        return { rows: [{ component_id: COMPONENT_ID, component_type: 'custom', alias: '配件', bom_quantity: 100, allocated_quantity: 0, unallocated_quantity: 100 }] }
+      }
       if (sql.includes('FROM erp.orders')) return { rows: [{ status: 'confirmed' }] }
       if (sql.includes('FROM erp.sub_contracts WHERE id = $1 FOR UPDATE')) {
         return { rows: [{ order_id: ORDER_ID, status: 'draft', supplier_id: SUPPLIER_ID, currency: 'USD', amount: null }] }
