@@ -16,6 +16,7 @@ export function round2(n: number): number {
 export type PrintFace = {
   label: string
   impressions: number
+  cost?: number
 }
 
 export type CardCostInput = {
@@ -32,6 +33,8 @@ export type CardCostInput = {
   printPriceMid?: number
   printPriceHigh?: number
   surfacePricePerSqm: number
+  /** true 表示 surfacePricePerSqm 为单面单价，双面自动 ×2；默认 false（按双面合价计） */
+  surfaceBothSides?: boolean
   slitPricePerSheet: number
   dieCost: number
   laborCost: number
@@ -138,11 +141,7 @@ export function validateCardCostInput(input: CardCostInput): string[] {
   return warnings
 }
 
-/**
- * 单面印刷费：上机费含首 PRINT_TIER_LOW 印，超出部分按边际单价续印。
- * 沿用现行数值（450 / 0.08 / 0.09，默认值待确认），但公式改为单调阶梯，
- * 消除旧公式 9,999 印 1009.92 元、10,000 印反而 900 元的倒挂。
- */
+/** 单面印数分段计价（保留既有 3000 / 10000 印分段口径） */
 export function calcPrintCostForFace(
   impressions: number,
   setupFee: number,
@@ -156,12 +155,13 @@ export function calcPrintCostForFace(
   assertNonNegativeFinite(priceMid, '印刷续印价（中档）')
   assertNonNegativeFinite(priceHigh, '印刷续印价（大档）')
   if (impressions === 0) return 0
-  const midImpressions = Math.min(
-    Math.max(impressions - PRINT_TIER_LOW, 0),
-    PRINT_TIER_HIGH - PRINT_TIER_LOW,
-  )
-  const highImpressions = Math.max(impressions - PRINT_TIER_HIGH, 0)
-  return round2(setupFee + midImpressions * priceMid + highImpressions * priceHigh)
+  if (impressions < PRINT_TIER_LOW) {
+    return round2(setupFee)
+  }
+  if (impressions < PRINT_TIER_HIGH) {
+    return round2(setupFee + (impressions - PRINT_TIER_LOW) * priceMid)
+  }
+  return round2(impressions * priceHigh)
 }
 
 export function buildPrintFaces(
@@ -170,12 +170,14 @@ export function buildPrintFaces(
   wasteSheets: number,
   commonBack: boolean,
 ): PrintFace[] {
-  const qtyWithWaste = orderSets + wasteSheets
+  void orderSets
+  void wasteSheets
   const sharedBack =
     commonBack &&
     scheme.commonBackMode !== 'none'
 
   if (sharedBack) {
+    const totalOrderImpressions = scheme.steps.reduce((sum, st) => sum + st.impressions, 0)
     return [
       ...scheme.steps.map((st) => ({
         label: `版${st.plateIndex}正面`,
@@ -183,7 +185,7 @@ export function buildPrintFaces(
       })),
       {
         label: '背面',
-        impressions: qtyWithWaste * scheme.numPlates,
+        impressions: totalOrderImpressions,
       },
     ]
   }
@@ -239,18 +241,22 @@ function costForScheme(
     input.paperTonPrice,
   )
   const wasteSheets = calcWasteSheets(input.orderSets)
-  const printFaces = buildPrintFaces(
+  const printFaces: PrintFace[] = buildPrintFaces(
     scheme,
     input.orderSets,
     wasteSheets,
     input.commonBack ?? false,
-  )
+  ).map((f) => ({
+    ...f,
+    cost: calcPrintCostForFace(f.impressions, setupFee, priceMid, priceHigh),
+  }))
   const paperCost = round2(scheme.totalSheets * sheetPrice)
-  const printCost = calcPrintCostTotal(printFaces, setupFee, priceMid, priceHigh)
+  const printCost = round2(printFaces.reduce((sum, f) => sum + (f.cost ?? 0), 0))
   const noFinish = /^(无|不覆膜|不上油|none)$/i.test((input.finish ?? '').trim())
+  const surfaceMultiplier = input.surfaceBothSides ? 2 : 1
   const finishCost = noFinish
     ? 0
-    : round2(scheme.orderSheets * sheetAreaSqm * input.surfacePricePerSqm)
+    : round2(scheme.orderSheets * sheetAreaSqm * input.surfacePricePerSqm * surfaceMultiplier)
   const slitCost = round2(scheme.orderSheets * input.slitPricePerSheet)
   const dieCost = round2(input.dieCost)
   const laborCost = round2(input.laborCost)

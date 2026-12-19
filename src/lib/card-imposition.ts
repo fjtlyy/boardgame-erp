@@ -50,7 +50,7 @@ export function calcPrintRuns(
   mode: CommonBackMode = commonBack ? 'full' : 'none',
 ): number {
   if (numPlates <= 0) return 0
-  if (mode === 'none') return numPlates * 2
+  if (!commonBack || mode === 'none') return numPlates * 2
   if (mode === 'full' || mode === 'firstPlateOnly') {
     return numPlates === 1 ? 2 : numPlates + 1
   }
@@ -188,8 +188,12 @@ function blankCardsOnPlate(
   cardsOnPlate: number,
   setsPerImpression: number,
 ): number {
-  if (setsPerImpression > 1) return 0
-  return Math.max(0, capacity - cardsOnPlate)
+  return Math.max(0, capacity - cardsOnPlate * setsPerImpression)
+}
+
+function calcSheetsPerSet(steps: ImpositionStep[]): number {
+  const total = steps.reduce((s, st) => s + 1 / Math.max(1, st.setsPerImpression), 0)
+  return Math.round(total * 1000) / 1000
 }
 
 function paperUtilizationByOrder(
@@ -399,7 +403,7 @@ function generateRule1Schemes(ctx: {
         paperWidthMm: p.paperWidthMm,
         paperLengthMm: p.paperLengthMm,
         numPlates: 1,
-        sheetsPerSet: 1,
+        sheetsPerSet: calcSheetsPerSet(steps),
         blankCardsPerSet: steps[0].blankCards / n,
         paperUtilization: paperUtilizationByOrder(
           ctx.cardW,
@@ -478,7 +482,7 @@ function generateRule22Schemes(ctx: {
           paperWidthMm: p.paperWidthMm,
           paperLengthMm: p.paperLengthMm,
           numPlates: 2,
-          sheetsPerSet: 2,
+          sheetsPerSet: calcSheetsPerSet(steps),
           blankCardsPerSet: steps.reduce((s, st) => s + st.blankCards, 0),
           paperUtilization: paperUtilizationByOrder(
             ctx.cardW,
@@ -489,7 +493,7 @@ function generateRule22Schemes(ctx: {
             ctx.orderSets,
             steps,
           ),
-          commonBackMode: 'full',
+          commonBackMode: ctx.commonBack ? 'full' : 'none',
           cols: p.cols,
           rows: p.rows,
           capacity: p.capacity,
@@ -534,7 +538,7 @@ function generateRule22Schemes(ctx: {
           paperWidthMm: p.paperWidthMm,
           paperLengthMm: p.paperLengthMm,
           numPlates: 2,
-          sheetsPerSet: 2,
+          sheetsPerSet: calcSheetsPerSet(steps),
           blankCardsPerSet: steps.reduce((s, st) => s + st.blankCards, 0),
           paperUtilization: paperUtilizationByOrder(
             ctx.cardW,
@@ -545,7 +549,7 @@ function generateRule22Schemes(ctx: {
             ctx.orderSets,
             steps,
           ),
-          commonBackMode: 'full',
+          commonBackMode: ctx.commonBack ? 'full' : 'none',
           cols: p.cols,
           rows: p.rows,
           capacity: p.capacity,
@@ -583,7 +587,7 @@ function generateRule22Schemes(ctx: {
           paperWidthMm: p.paperWidthMm,
           paperLengthMm: p.paperLengthMm,
           numPlates,
-          sheetsPerSet: numPlates,
+          sheetsPerSet: calcSheetsPerSet(steps),
           blankCardsPerSet: steps.reduce((s, st) => s + st.blankCards, 0),
           paperUtilization: paperUtilizationByOrder(
             ctx.cardW,
@@ -594,7 +598,7 @@ function generateRule22Schemes(ctx: {
             ctx.orderSets,
             steps,
           ),
-          commonBackMode: 'full',
+          commonBackMode: ctx.commonBack ? 'full' : 'none',
           cols: 9,
           rows: 9,
           capacity: cap,

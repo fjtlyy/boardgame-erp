@@ -227,11 +227,11 @@ describe('calcPrintCost tiers', () => {
   })
 
   it('单面：大档起点', () => {
-    expect(calcPrintCostForFace(10000, setup, mid, high)).toBe(1010)
+    expect(calcPrintCostForFace(10000, setup, mid, high)).toBe(900)
   })
 
   it('单面：大档', () => {
-    expect(calcPrintCostForFace(15000, setup, mid, high)).toBe(1460)
+    expect(calcPrintCostForFace(15000, setup, mid, high)).toBe(1350)
   })
 
   it('按面求和：小批量 A/B 口径', () => {
@@ -249,7 +249,7 @@ describe('calcPrintCost tiers', () => {
     expect(calcPrintCostTotal(facesB, setup, mid, high)).toBe(1350)
   })
 
-  it('通用牌背中档：正面2版+背面 (orderSets+余放)×版数', () => {
+  it('通用牌背中档：正面2版+背面按各版正面印数之和', () => {
     const plan = planImposition({
       cardWidthMm: 63,
       cardHeightMm: 88,
@@ -261,19 +261,19 @@ describe('calcPrintCost tiers', () => {
     const faces = buildPrintFaces(plan, 5000, plan.wasteSheets, true)
     expect(faces).toHaveLength(3)
     expect(faces[2].label).toBe('背面')
-    expect(faces[2].impressions).toBe((5000 + plan.wasteSheets) * plan.numPlates)
+    expect(faces[2].impressions).toBe(plan.orderSheets)
     const cost = calcPrintCostTotal(faces, setup, mid, high)
-    // 版1+版2 各 618 + 背面 1028（上机费含3000印后边际续印）
-    expect(cost).toBeCloseTo(2264, 0)
+    // 版1+版2 各 618 + 背面 10200*0.09=918
+    expect(cost).toBeCloseTo(2154, 0)
   })
 })
 
 
 describe('成本确定性修复回归', () => {
-  it('印刷费单调：9999→10000 不倒挂', () => {
+  it('印刷费大档按原分段公式：10000印为900元，15000印为1350元', () => {
     expect(calcPrintCostForFace(9999, 450, 0.08, 0.09)).toBe(1009.92)
-    expect(calcPrintCostForFace(10000, 450, 0.08, 0.09)).toBe(1010)
-    expect(calcPrintCostForFace(10001, 450, 0.08, 0.09)).toBeGreaterThan(1010)
+    expect(calcPrintCostForFace(10000, 450, 0.08, 0.09)).toBe(900)
+    expect(calcPrintCostForFace(15000, 450, 0.08, 0.09)).toBe(1350)
   })
 
   it('54张/套候选池不截断，默认最低总成本且低于旧调优方案', () => {
@@ -341,5 +341,68 @@ describe('成本确定性修复回归', () => {
     expect(r.warnings.join('')).toContain('镭射膜')
     expect(r.warnings.join('')).toContain('5c-5c')
     expect(r.warnings.join('')).toContain('矩形占位')
+  })
+
+  it('通用牌背 1出N 与大货拆版 150张：背面印数等于 orderSheets', () => {
+    const small = calcCardCost({
+      ...baseRates,
+      cardWidthMm: 63,
+      cardHeightMm: 88,
+      cardsPerSet: 20,
+      orderSets: 10000,
+      commonBack: true,
+    })
+    const smallBack = small.printFaces.find((f) => f.label === '背面')
+    expect(smallBack?.impressions).toBe(small.orderSheets)
+    expect(smallBack?.impressions).toBeLessThan(10000)
+
+    const r22 = calcCardCost({
+      ...baseRates,
+      cardWidthMm: 63,
+      cardHeightMm: 88,
+      cardsPerSet: 150,
+      orderSets: 5000,
+      commonBack: true,
+    })
+    const r22Back = r22.printFaces.find((f) => f.label === '背面')
+    expect(r22Back?.impressions).toBe(7650)
+    expect(r22.scheme.sheetsPerSet).toBe(1.5)
+  })
+
+  it('未勾选通用牌背时，大货拆版 150张上机次数为 4（600张调机纸）', () => {
+    const schemes = enumerateImpositionSchemes({
+      cardWidthMm: 63,
+      cardHeightMm: 88,
+      cardsPerSet: 150,
+      bleedPerSideMm: 1.5,
+      orderSets: 5000,
+      commonBack: false,
+    })
+    const r22 = schemes.find((s) => s.ruleTag === 'multi_rule22' && s.id.includes('150'))!
+    expect(r22.commonBackMode).toBe('none')
+    expect(r22.printRuns).toBe(4)
+    expect(r22.debugSheets).toBe(600)
+  })
+
+  it('surfaceBothSides 双面自动×2 且 printFaces 分面费用之和等于 printCost', () => {
+    const single = calcCardCost({
+      ...baseRates,
+      cardWidthMm: 60,
+      cardHeightMm: 80,
+      cardsPerSet: 100,
+      orderSets: 1000,
+      surfaceBothSides: false,
+    })
+    const dbl = calcCardCost({
+      ...baseRates,
+      cardWidthMm: 60,
+      cardHeightMm: 80,
+      cardsPerSet: 100,
+      orderSets: 1000,
+      surfaceBothSides: true,
+    })
+    expect(dbl.finishCost).toBeCloseTo(single.finishCost * 2, 1)
+    const sumFaces = dbl.printFaces.reduce((s, f) => s + (f.cost ?? 0), 0)
+    expect(dbl.printCost).toBeCloseTo(sumFaces, 2)
   })
 })
