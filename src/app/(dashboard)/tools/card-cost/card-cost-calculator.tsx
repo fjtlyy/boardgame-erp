@@ -34,6 +34,7 @@ const DEFAULTS: CardCostInput = {
   printPriceMid: 0.08,
   printPriceHigh: 0.09,
   surfacePricePerSqm: 0.44,
+  surfaceBothSides: false,
   slitPricePerSheet: 0.25,
   dieCost: 0,
   laborCost: 0,
@@ -174,6 +175,16 @@ export function CardCostCalculator() {
                   <option value="same">同一背面（通用牌背，只出一个背面版）</option>
                   <option value="different">不同背面（每版对应各自背面）</option>
                 </select>
+              </div>
+              <div className="flex items-center gap-2">
+                <Checkbox
+                  id="surfaceBothSides"
+                  checked={input.surfaceBothSides ?? false}
+                  onCheckedChange={(v) => set('surfaceBothSides', v === true)}
+                />
+                <Label htmlFor="surfaceBothSides" className="text-sm font-normal cursor-pointer">
+                  表面处理双面（单面价×2）
+                </Label>
               </div>
               <div className="flex items-center gap-2">
                 <Checkbox
@@ -357,6 +368,7 @@ export function CardCostCalculator() {
                     {r.printFaces.map((f) => (
                       <p key={f.label}>
                         {f.label}：{f.impressions} 印
+                        {f.cost !== undefined ? ` · ¥${f.cost.toFixed(2)}` : ''}
                       </p>
                     ))}
                   </div>

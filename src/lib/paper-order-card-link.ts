@@ -973,6 +973,8 @@ export function costCalcCandidates(
     printPriceMid: CARD_COST_DEFAULTS.printPriceMid,
     printPriceHigh: CARD_COST_DEFAULTS.printPriceHigh,
     surfacePricePerSqm: CARD_COST_DEFAULTS.surfacePricePerSqm,
+    // 订纸自动生成暂按单面表面处理口径；双面需在计算器勾选核对后手工调整
+    surfaceBothSides: false,
     slitPricePerSheet: CARD_COST_DEFAULTS.slitPricePerSheet,
     dieCost: 0,
     laborCost: 0,

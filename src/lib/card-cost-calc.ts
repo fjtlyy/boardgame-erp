@@ -18,6 +18,8 @@ export function round2(n: number): number {
 export type PrintFace = {
   label: string
   impressions: number
+  /** 该面印刷费（元）；calcCardCost 结果中逐面填充，分面之和等于 printCost */
+  cost?: number
 }
 
 export type CardCostInput = {
@@ -40,6 +42,8 @@ export type CardCostInput = {
   printPriceMid?: number
   printPriceHigh?: number
   surfacePricePerSqm: number
+  /** 表面处理是否双面：true 时表面处理费按单面价×2；默认 false 单面口径 */
+  surfaceBothSides?: boolean
   slitPricePerSheet: number
   dieCost: number
   laborCost: number
@@ -239,7 +243,9 @@ export function calcPrintCostTotal(
   return round2(
     faces.reduce(
       (sum, f) =>
-        sum + calcPrintCostForFace(f.impressions, setupFee, priceMid, priceHigh),
+        sum +
+        (f.cost ??
+          calcPrintCostForFace(f.impressions, setupFee, priceMid, priceHigh)),
       0,
     ),
   )
@@ -281,13 +287,21 @@ function costForScheme(
     input.orderSets,
     wasteSheets,
     commonBack,
-  )
+  ).map((f) => ({
+    ...f,
+    cost: calcPrintCostForFace(f.impressions, setupFee, priceMid, priceHigh),
+  }))
   const paperCost = round2(scheme.totalSheets * sheetPrice)
   const printCost = calcPrintCostTotal(printFaces, setupFee, priceMid, priceHigh)
   const noFinish = /^(无|不覆膜|不上油|none)$/i.test((input.finish ?? '').trim())
   const finishCost = noFinish
     ? 0
-    : round2(scheme.orderSheets * sheetAreaSqm * input.surfacePricePerSqm)
+    : round2(
+        scheme.orderSheets *
+          sheetAreaSqm *
+          input.surfacePricePerSqm *
+          (input.surfaceBothSides ? 2 : 1),
+      )
   const slitCost = round2(scheme.orderSheets * input.slitPricePerSheet)
   const dieCost = round2(input.dieCost)
   const laborCost = round2(input.laborCost)
