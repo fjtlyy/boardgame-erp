@@ -393,7 +393,11 @@ export function PaperOrdersClient({
                   <TableHead>纸张</TableHead>
                   <TableHead>备纸尺寸</TableHead>
                   <TableHead>裁切尺寸</TableHead>
+                  <TableHead>开数</TableHead>
                   <TableHead>印刷数量</TableHead>
+                  <TableHead>生产放数</TableHead>
+                  <TableHead>调机数量</TableHead>
+                  <TableHead>订纸总数量</TableHead>
                   <TableHead>交货期</TableHead>
                   <TableHead>制单日期</TableHead>
                   <TableHead>表面处理</TableHead>
@@ -441,7 +445,11 @@ export function PaperOrdersClient({
                     </TableCell>
                     <TableCell className="text-xs whitespace-nowrap">{o.sheetSize ?? '—'}</TableCell>
                     <TableCell className="text-xs whitespace-nowrap">{o.cutSize ?? '—'}</TableCell>
-                    <TableCell className="text-xs">{o.printQuantity ?? '—'}</TableCell>
+                    <TableCell className="text-xs">{o.imposition ?? '待确认'}</TableCell>
+                    <TableCell className="text-xs">{o.goodSheets?.toLocaleString() ?? o.printQuantity ?? '—'}</TableCell>
+                    <TableCell className="text-xs">{o.productionWasteSheets?.toLocaleString() ?? '—'}</TableCell>
+                    <TableCell className="text-xs">{o.debugSheets?.toLocaleString() ?? '—'}</TableCell>
+                    <TableCell className="text-xs">{(o.totalSheets ?? o.paperTotal)?.toLocaleString() ?? '—'}</TableCell>
                     <TableCell className="text-xs">{o.deliveryDate ?? '—'}</TableCell>
                     <TableCell className="text-xs">{o.orderDate ?? '—'}</TableCell>
                     <TableCell className="text-xs">{o.surfaceTreatment ?? '—'}</TableCell>

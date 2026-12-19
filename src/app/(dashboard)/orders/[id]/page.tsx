@@ -35,6 +35,7 @@ import { OrderFilesPanel } from './OrderFilesPanel'
 import { OrderStatusPanel } from './OrderStatusPanel'
 import { ShipmentInvoiceActions } from './ShipmentInvoiceActions'
 import { SubContractRowActions } from './SubContractRowActions'
+import { SubContractsPackExport } from './SubContractsPackExport'
 import { OrderPaperOrdersPanel } from './OrderPaperOrdersPanel'
 import { listPaperOrders } from '@/server/paper-orders'
 import { resolveComponentKind } from '@/lib/component-kind'
@@ -316,6 +317,13 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 暂无拆单
               </div>
             ) : (
+              <>
+              {user?.role === 'admin' && (
+                <SubContractsPackExport
+                  orderId={order.id}
+                  subs={order.subContracts.map((sc) => ({ id: sc.id, code: sc.code }))}
+                />
+              )}
               <ul className="space-y-3">
                 {order.subContracts.map((sc) => (
                   <li key={sc.id} className="border rounded-md p-3">
@@ -351,6 +359,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                   </li>
                 ))}
               </ul>
+              </>
             )}
           </CardContent>
         </Card>

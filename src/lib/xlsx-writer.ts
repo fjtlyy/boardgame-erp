@@ -1,7 +1,7 @@
 /**
  * 最小 XLSX（OOXML）写入器：项目无 xlsx/exceljs 依赖，现有 Excel 导出是
  * SpreadsheetML（.xls）且无法嵌入图片。合同 Excel 需要真实图片、公式与
- * 数值单元格，故手写单表工作簿：zip 以 store（不压缩）方式打包，
+ * 数值单元格，故手写工作簿（单表/多表）：zip 以 store（不压缩）方式打包，
  * 图片原字节嵌入 xl/media，公式带缓存值并要求打开时重算。
  * 仅支持合同导出所需的子集：合并、样式、公式、图片锚定、打印设置。
  */
@@ -280,22 +280,38 @@ const IMAGE_CONTENT_TYPES: Record<XlsxImageType, string> = {
   bmp: 'image/bmp',
 }
 
-export function buildXlsxBuffer(spec: XlsxWorkbookSpec): Buffer {
-  const imageExts = [...new Set(spec.images.map((i) => i.type))]
+/** 多表工作簿：每表独立图片/打印标题，图片 media 全局编号不串表。 */
+export function buildXlsxMultiBuffer(specs: XlsxWorkbookSpec[]): Buffer {
+  if (specs.length === 0) throw new Error('工作簿至少需要一个工作表')
+  const moneyFormat = specs[0].moneyFormat
+  const imageExts = [...new Set(specs.flatMap((sp) => sp.images.map((i) => i.type)))]
+  const sheetOverrides = specs
+    .map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`)
+    .join('')
+  const drawingOverrides = specs
+    .map((sp, i) => sp.images.length > 0
+      ? `<Override PartName="/xl/drawings/drawing${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>`
+      : '')
+    .join('')
   const contentTypes = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${imageExts
     .map((ext) => `<Default Extension="${ext}" ContentType="${IMAGE_CONTENT_TYPES[ext]}"/>`)
-    .join('')}<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${
-    spec.images.length > 0
-      ? '<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>'
-      : ''
-  }</Types>`
+    .join('')}<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${sheetOverrides}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${drawingOverrides}</Types>`
 
-  const printTitles = spec.printTitleRows
-    ? `<definedNames><definedName name="_xlnm.Print_Titles" localSheetId="0">'${escapeXml(spec.sheetName)}'!${spec.printTitleRows}</definedName></definedNames>`
-    : ''
+  const definedNames = specs
+    .map((sp, i) => sp.printTitleRows
+      ? `<definedName name="_xlnm.Print_Titles" localSheetId="${i}">'${escapeXml(sp.sheetName)}'!${sp.printTitleRows}</definedName>`
+      : '')
+    .join('')
   const workbook = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="${escapeXml(spec.sheetName)}" sheetId="1" r:id="rId1"/></sheets>${printTitles}<calcPr fullCalcOnLoad="1"/></workbook>`
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${specs
+    .map((sp, i) => `<sheet name="${escapeXml(sp.sheetName)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`)
+    .join('')}</sheets>${definedNames ? `<definedNames>${definedNames}</definedNames>` : ''}<calcPr fullCalcOnLoad="1"/></workbook>`
+
+  const workbookRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${specs
+    .map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`)
+    .join('')}<Relationship Id="rId${specs.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`
 
   const entries: Array<{ name: string; data: Buffer }> = [
     { name: '[Content_Types].xml', data: Buffer.from(contentTypes, 'utf8') },
@@ -308,48 +324,46 @@ export function buildXlsxBuffer(spec: XlsxWorkbookSpec): Buffer {
       ),
     },
     { name: 'xl/workbook.xml', data: Buffer.from(workbook, 'utf8') },
-    {
-      name: 'xl/_rels/workbook.xml.rels',
-      data: Buffer.from(
-        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`,
-        'utf8',
-      ),
-    },
-    { name: 'xl/styles.xml', data: Buffer.from(stylesXml(spec.moneyFormat), 'utf8') },
-    { name: 'xl/worksheets/sheet1.xml', data: Buffer.from(sheetXml(spec), 'utf8') },
+    { name: 'xl/_rels/workbook.xml.rels', data: Buffer.from(workbookRels, 'utf8') },
+    { name: 'xl/styles.xml', data: Buffer.from(stylesXml(moneyFormat), 'utf8') },
   ]
 
-  if (spec.images.length > 0) {
+  let mediaSeq = 0
+  specs.forEach((spec, sheetIdx) => {
+    const n = sheetIdx + 1
+    entries.push({ name: `xl/worksheets/sheet${n}.xml`, data: Buffer.from(sheetXml(spec), 'utf8') })
+    if (spec.images.length === 0) return
+    const mediaNames = spec.images.map((img) => `image${++mediaSeq}.${img.type}`)
     entries.push(
       {
-        name: 'xl/worksheets/_rels/sheet1.xml.rels',
+        name: `xl/worksheets/_rels/sheet${n}.xml.rels`,
         data: Buffer.from(
           `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>`,
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing${n}.xml"/></Relationships>`,
           'utf8',
         ),
       },
-      { name: 'xl/drawings/drawing1.xml', data: Buffer.from(drawingXml(spec.images), 'utf8') },
+      { name: `xl/drawings/drawing${n}.xml`, data: Buffer.from(drawingXml(spec.images), 'utf8') },
       {
-        name: 'xl/drawings/_rels/drawing1.xml.rels',
+        name: `xl/drawings/_rels/drawing${n}.xml.rels`,
         data: Buffer.from(
           `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${spec.images
             .map(
               (img, i) =>
-                `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image${i + 1}.${img.type}"/>`,
+                `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${mediaNames[i]}"/>`,
             )
             .join('')}</Relationships>`,
           'utf8',
         ),
       },
-      ...spec.images.map((img, i) => ({
-        name: `xl/media/image${i + 1}.${img.type}`,
-        data: img.data,
-      })),
+      ...spec.images.map((img, i) => ({ name: `xl/media/${mediaNames[i]}`, data: img.data })),
     )
-  }
+  })
 
   return zipStore(entries)
+}
+
+export function buildXlsxBuffer(spec: XlsxWorkbookSpec): Buffer {
+  return buildXlsxMultiBuffer([spec])
 }

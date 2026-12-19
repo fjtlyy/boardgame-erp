@@ -54,9 +54,11 @@ import {
 import { query } from '@/lib/db'
 import {
   buildXlsxBuffer,
+  buildXlsxMultiBuffer,
   XLSX_STYLE,
   type XlsxImage,
   type XlsxRow,
+  type XlsxWorkbookSpec,
 } from '@/lib/xlsx-writer'
 import { requireUser } from '@/server/auth'
 
@@ -1326,7 +1328,17 @@ function wrappedHeight(text: string, widthUnits: number, minHeight = 16): number
  * 产品图片复用 Word 选图结果，统一 24×24mm 展示框等比锚定图片列，
  * 无图/格式不支持显示与 Word 相同的占位说明。
  */
-export function buildSubContractXlsxBuffer(model: SubContractPrintModel): Buffer {
+export type SubContractXlsxSheet = {
+  spec: XlsxWorkbookSpec
+  /** 合计行（1 基），汇总表跨表引用总金额 */
+  totalRow: number
+  linesSum: number
+}
+
+export function buildSubContractXlsxSheet(
+  model: SubContractPrintModel,
+  sheetName = '出口产品供需合同',
+): SubContractXlsxSheet {
   const S = XLSX_STYLE
   // 列宽与 Word 对应：规格/图片/产品/数量/单位/单价/总金额（卡牌张数写在规格文字里）
   const colWidths = [52, 15, 18, 10, 7, 16, 20]
@@ -1436,7 +1448,7 @@ export function buildSubContractXlsxBuffer(model: SubContractPrintModel): Buffer
   const lastDataRow = rows.length
   const linesSum =
     Math.round(model.lines.reduce((s, ln) => s + (ln.lineTotalIncTax ?? 0), 0) * 100) / 100
-  push(
+  const totalRow = push(
     {
       height: 22,
       cells: {
@@ -1524,8 +1536,11 @@ export function buildSubContractXlsxBuffer(model: SubContractPrintModel): Buffer
     merges.push(`D${rows.length}:G${rows.length}`)
   }
 
-  return buildXlsxBuffer({
-    sheetName: '出口产品供需合同',
+  return {
+    totalRow,
+    linesSum,
+    spec: {
+    sheetName,
     colWidths,
     rows,
     merges,
@@ -1533,5 +1548,88 @@ export function buildSubContractXlsxBuffer(model: SubContractPrintModel): Buffer
     moneyFormat:
       model.currency === 'CNY' ? '"￥"#,##0.00' : `"${model.currency.replaceAll('"', '')} "#,##0.00`,
     printTitleRows: `$${headerRow}:$${headerRow}`,
+    },
+  }
+}
+
+export function buildSubContractXlsxBuffer(model: SubContractPrintModel): Buffer {
+  return buildXlsxBuffer(buildSubContractXlsxSheet(model).spec)
+}
+
+/** Excel 表名：合同编号，去非法字符、限 31 字、重名加序号。 */
+export function subcontractSheetName(code: string, used: Set<string>): string {
+  const base = (code.replace(/[\\/?*\[\]:]/g, '_').trim() || '子合同').slice(0, 31)
+  if (!used.has(base)) { used.add(base); return base }
+  for (let i = 2; ; i++) {
+    const suffix = `-${i}`
+    const name = `${base.slice(0, 31 - suffix.length)}${suffix}`
+    if (!used.has(name)) { used.add(name); return name }
+  }
+}
+
+/**
+ * 同一订单多个子订单打包一个工作簿：汇总表 + 每子订单一表
+ * （表名合同编号，内容复用单合同 Excel 含图片公式）。
+ * 汇总金额跨表引用各合同合计行，改明细自动重算。
+ */
+export function buildSubContractsPackXlsxBuffer(
+  models: SubContractPrintModel[],
+  orderCode: string,
+): Buffer {
+  if (models.length === 0) throw new Error('没有可打包的子订单')
+  const used = new Set<string>(['汇总'])
+  const sheets = models.map((m) => buildSubContractXlsxSheet(m, subcontractSheetName(m.code, used)))
+  const S = XLSX_STYLE
+  const currency = models[0].currency
+  const moneyFormat = currency === 'CNY' ? '"￥"#,##0.00' : `"${currency.replaceAll('"', '')} "#,##0.00`
+  const rows: XlsxRow[] = [
+    { height: 30, cells: { 0: { value: `子订单打包汇总 · ${orderCode}`, style: S.title } } },
+    {
+      height: 24,
+      cells: Object.fromEntries(
+        ['合同编号', '供方', '状态', '预计交付', '总金额（含税）'].map((t, i) => [i, { value: t, style: S.header }]),
+      ),
+    },
+  ]
+  models.forEach((m, i) => {
+    const sheet = sheets[i]
+    const serial = m.expectedDelivery ? excelDateSerial(m.expectedDelivery) : null
+    rows.push({
+      height: 20,
+      cells: {
+        0: { value: m.code, style: S.borderCenter },
+        1: { value: m.supplierName, style: S.borderWrapTop },
+        2: { value: m.status, style: S.borderCenter },
+        3: serial !== null ? { value: serial, style: S.date } : { value: m.expectedDelivery ?? '—', style: S.borderCenter },
+        4: {
+          formula: `'${sheet.spec.sheetName.replaceAll("'", "''")}'!G${sheet.totalRow}`,
+          value: sheet.linesSum,
+          style: S.money,
+        },
+      },
+    })
   })
+  const firstData = 3
+  const lastData = rows.length
+  rows.push({
+    height: 22,
+    cells: {
+      0: { value: '合计', style: S.totalLabel },
+      4: {
+        formula: `SUM(E${firstData}:E${lastData})`,
+        value: Math.round(sheets.reduce((a, sh) => a + sh.linesSum, 0) * 100) / 100,
+        style: S.totalMoney,
+      },
+    },
+  })
+  const summary: XlsxWorkbookSpec = {
+    sheetName: '汇总',
+    colWidths: [28, 36, 14, 16, 20],
+    rows,
+    merges: ['A1:E1', `A${rows.length}:D${rows.length}`],
+    images: [],
+    moneyFormat,
+    printTitleRows: '$2:$2',
+  }
+  return buildXlsxMultiBuffer([summary, ...sheets.map((sh) => sh.spec)])
 }

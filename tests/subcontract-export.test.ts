@@ -22,6 +22,7 @@ import { EXPORT_SUPPLY_CONTRACT_BRAND } from '@/lib/export-supply-contract-boile
 import {
   buildSubContractDocxBuffer,
   buildSubContractXlsxBuffer,
+  buildSubContractsPackXlsxBuffer,
   getSubContractPrintModel,
   type SubContractPrintModel,
 } from '@/server/subcontract-export'
@@ -675,6 +676,43 @@ describe('子合同 Excel 合同导出', () => {
     expect(drawing).toContain(`cx="${45 * 9525}" cy="${90 * 9525}"`)
     expect(drawing).toContain('游戏甲 抽屉盒')
     expect(drawing).toContain('游戏乙 抽屉盒')
+  })
+
+  it('多子订单打包：汇总表+每子订单一表，图片公式齐全', () => {
+    const model2: SubContractPrintModel = {
+      ...model,
+      id: 'sc-xlsx-2',
+      code: 'SUB-2026-011',
+      supplierName: '示例包装有限公司',
+      amount: 6200,
+      lines: [model.lines[0]],
+    }
+    const buf = buildSubContractsPackXlsxBuffer([model, model2], model.orderCode)
+    const entries = readZipEntries(buf)
+    const workbook = entries.get('xl/workbook.xml')?.toString('utf8') ?? ''
+    // 表数 = 汇总 + 2 子订单，表名为合同编号
+    expect(workbook.match(/<sheet /g)).toHaveLength(3)
+    expect(workbook).toContain('name="汇总"')
+    expect(workbook).toContain('name="SUB-2026-010"')
+    expect(workbook).toContain('name="SUB-2026-011"')
+    // 汇总跨表引用各合同合计 + 总合计公式
+    const summary = entries.get('xl/worksheets/sheet1.xml')?.toString('utf8') ?? ''
+    expect(summary).toContain('子订单打包汇总 · ORD-2026-001')
+    expect(summary).toMatch(/<f>'SUB-2026-010'!G\d+<\/f><v>11100<\/v>/)
+    expect(summary).toMatch(/<f>'SUB-2026-011'!G\d+<\/f><v>6200<\/v>/)
+    expect(summary).toMatch(/<f>SUM\(E3:E4\)<\/f><v>17300<\/v>/)
+    // 每合同表内容与单合同一致：公式与图片
+    const sheet2 = entries.get('xl/worksheets/sheet2.xml')?.toString('utf8') ?? ''
+    const sheet3 = entries.get('xl/worksheets/sheet3.xml')?.toString('utf8') ?? ''
+    expect(sheet2).toContain('合同编号：SUB-2026-010')
+    expect(sheet3).toContain('合同编号：SUB-2026-011')
+    expect(sheet2).toMatch(/<f>SUM\(G\d+:G\d+\)<\/f>/)
+    expect(sheet3).toMatch(/<f>ROUND\(D\d+\*F\d+,2\)<\/f>/)
+    // 图片：第一合同 2 张 + 第二合同 1 张，media 全局编号不串表
+    const media = [...entries.keys()].filter((k) => k.startsWith('xl/media/'))
+    expect(media).toHaveLength(3)
+    expect(entries.has('xl/drawings/drawing2.xml')).toBe(true)
+    expect(entries.has('xl/drawings/drawing3.xml')).toBe(true)
   })
 
   it('系统合同金额与明细合计不一致时明确提示', () => {

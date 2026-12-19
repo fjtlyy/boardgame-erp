@@ -14,6 +14,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { computePaperOpenCount, paperOrderTotalSheets } from '@/lib/paper-open-count'
+import { formatProductionDetail, productionDetailFromSnapshot } from '@/lib/production-spoilage'
 import type { Customer } from '@/server/customers'
 import { resolveCustomerByPlateName, type PaperOrder, type PaperType } from '@/server/paper-orders'
 
@@ -36,9 +38,9 @@ export type PaperOrderFormValues = {
   paperWeightGsm: string
   sheetSize: string
   cutSize: string
-  imposition: string
   printQuantity: string
-  wasteQuantity: string
+  productionWasteSheets: string
+  debugSheets: string
   colorCount: string
   deliveryDate: string
   surfaceTreatment: string
@@ -58,9 +60,9 @@ function orderToFormValues(o: PaperOrder): PaperOrderFormValues {
     paperWeightGsm: o.paperWeightGsm != null ? String(o.paperWeightGsm) : '',
     sheetSize: o.sheetSize ?? '',
     cutSize: o.cutSize ?? '',
-    imposition: o.imposition != null ? String(o.imposition) : '',
-    printQuantity: o.printQuantity ?? '',
-    wasteQuantity: o.wasteQuantity ?? '',
+    printQuantity: o.goodSheets != null ? String(o.goodSheets) : (o.printQuantity ?? ''),
+    productionWasteSheets: o.productionWasteSheets != null ? String(o.productionWasteSheets) : '',
+    debugSheets: o.debugSheets != null ? String(o.debugSheets) : '',
     colorCount: o.colorCount != null ? String(o.colorCount) : '',
     deliveryDate: o.deliveryDate ?? '',
     surfaceTreatment: o.surfaceTreatment ?? '扑克牌油',
@@ -80,9 +82,9 @@ const createDefaults = (): PaperOrderFormValues => ({
   paperWeightGsm: '300',
   sheetSize: '',
   cutSize: '',
-  imposition: '1',
   printQuantity: '',
-  wasteQuantity: '',
+  productionWasteSheets: '',
+  debugSheets: '',
   colorCount: '4',
   deliveryDate: '',
   surfaceTreatment: '扑克牌油',
@@ -92,7 +94,17 @@ const createDefaults = (): PaperOrderFormValues => ({
   thicknessNote: '',
 })
 
+function parseNonnegativeInt(value: string): number | null {
+  if (!value.trim()) return null
+  const n = Number(value)
+  return Number.isInteger(n) && n >= 0 ? n : null
+}
+
 export function formValuesToInput(v: PaperOrderFormValues) {
+  const goodSheets = parseNonnegativeInt(v.printQuantity)
+  const productionWasteSheets = parseNonnegativeInt(v.productionWasteSheets)
+  const debugSheets = parseNonnegativeInt(v.debugSheets)
+  const totalSheets = paperOrderTotalSheets({ goodSheets, productionWasteSheets, debugSheets })
   return {
     plateName: v.plateName,
     customerId: v.customerId,
@@ -102,15 +114,19 @@ export function formValuesToInput(v: PaperOrderFormValues) {
     paperWeightGsm: v.paperWeightGsm ? Number(v.paperWeightGsm) : null,
     sheetSize: v.sheetSize || null,
     cutSize: v.cutSize || null,
-    imposition: v.imposition ? Number(v.imposition) : null,
-    printQuantity: v.printQuantity || null,
-    wasteQuantity: v.wasteQuantity || null,
+    // 开数由备纸/裁切尺寸自动计算（服务端同样重算，不信任客户端）
+    imposition: computePaperOpenCount(v.sheetSize, v.cutSize)?.count ?? null,
+    printQuantity: goodSheets != null ? String(goodSheets) : v.printQuantity || null,
+    goodSheets,
+    productionWasteSheets,
+    debugSheets,
+    totalSheets,
     colorCount: v.colorCount ? Number(v.colorCount) : null,
     deliveryDate: v.deliveryDate || null,
     surfaceTreatment: v.surfaceTreatment || null,
     referenceSample: v.referenceSample || null,
     orderDate: v.orderDate || null,
-    paperTotal: v.paperTotal ? Number(v.paperTotal) : null,
+    paperTotal: totalSheets ?? (v.paperTotal ? Number(v.paperTotal) : null),
     thicknessNote: v.thicknessNote || null,
   }
 }
@@ -161,6 +177,23 @@ export function PaperOrderForm({
       toast.info(`已按版号匹配客户：${resolved.customerName}`)
     }
   }, [values.plateName, values.customerId, mode])
+
+  const openCount = computePaperOpenCount(values.sheetSize, values.cutSize)
+  const goodSheetsNum = parseNonnegativeInt(values.printQuantity)
+  const productionWasteNum = parseNonnegativeInt(values.productionWasteSheets)
+  const debugNum = parseNonnegativeInt(values.debugSheets)
+  const totalSheetsNum = paperOrderTotalSheets({
+    goodSheets: goodSheetsNum,
+    productionWasteSheets: productionWasteNum,
+    debugSheets: debugNum,
+  })
+  // 生产放数逐工艺小字：取生成依据快照，合计与当前值对不上（手工改过）则不展示
+  const productionDetail = initialOrder
+    ? productionDetailFromSnapshot(
+        (initialOrder.generationBasis as { spoilage?: unknown } | undefined)?.spoilage,
+        productionWasteNum,
+      )
+    : null
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -271,29 +304,54 @@ export function PaperOrderForm({
             <Label htmlFor="imposition">开数</Label>
             <Input
               id="imposition"
-              type="number"
-              min={1}
-              value={values.imposition}
-              onChange={(e) => set('imposition', e.target.value)}
+              readOnly
+              value={openCount ? String(openCount.count) : '待确认'}
+              aria-label="开数（备纸尺寸与裁切尺寸之比，自动计算）"
             />
+            <p className="text-xs text-muted-foreground">
+              {openCount
+                ? `备纸可裁 ${openCount.cols}×${openCount.rows}${openCount.rotated ? '（旋转排法）' : ''}，随尺寸自动更新`
+                : '填备纸与裁切尺寸后自动计算'}
+            </p>
           </div>
           <div className="space-y-1">
             <Label htmlFor="printQuantity">印刷数量</Label>
             <Input
               id="printQuantity"
-              placeholder="4230*2"
+              type="number"
+              min={0}
+              placeholder="22016"
               value={values.printQuantity}
               onChange={(e) => set('printQuantity', e.target.value)}
             />
           </div>
           <div className="space-y-1">
-            <Label htmlFor="wasteQuantity">损耗</Label>
+            <Label htmlFor="productionWasteSheets">生产放数</Label>
             <Input
-              id="wasteQuantity"
-              placeholder="550"
-              value={values.wasteQuantity}
-              onChange={(e) => set('wasteQuantity', e.target.value)}
+              id="productionWasteSheets"
+              type="number"
+              min={0}
+              placeholder="369"
+              value={values.productionWasteSheets}
+              onChange={(e) => set('productionWasteSheets', e.target.value)}
             />
+            {productionDetail && (
+              <p className="text-xs text-muted-foreground">
+                {formatProductionDetail(productionDetail)}
+              </p>
+            )}
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="debugSheets">调机数量</Label>
+            <Input
+              id="debugSheets"
+              type="number"
+              min={0}
+              placeholder="450"
+              value={values.debugSheets}
+              onChange={(e) => set('debugSheets', e.target.value)}
+            />
+            <p className="text-xs text-muted-foreground">仅印刷机上机调机所需数量</p>
           </div>
           <div className="space-y-1">
             <Label htmlFor="colorCount">色数</Label>
@@ -350,14 +408,20 @@ export function PaperOrderForm({
             />
           </div>
           <div className="space-y-1">
-            <Label htmlFor="paperTotal">纸张总数</Label>
+            <Label htmlFor="paperTotal">订纸总数量</Label>
             <Input
               id="paperTotal"
               type="number"
               min={0}
-              value={values.paperTotal}
+              readOnly={totalSheetsNum !== null}
+              value={totalSheetsNum !== null ? String(totalSheetsNum) : values.paperTotal}
               onChange={(e) => set('paperTotal', e.target.value)}
             />
+            {totalSheetsNum !== null && (
+              <p className="text-xs text-muted-foreground">
+                印刷数量 + 生产放数 + 调机数量
+              </p>
+            )}
           </div>
           <div className="space-y-1 sm:col-span-2">
             <Label htmlFor="thicknessNote">厚度</Label>

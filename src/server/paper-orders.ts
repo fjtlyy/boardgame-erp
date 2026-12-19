@@ -6,6 +6,7 @@ import { optionalDateString } from '@/lib/date-input'
 import { nextPaperOrderSeq } from '@/lib/db-audit-batch1'
 import { query, withTransaction } from '@/lib/db'
 import { containsLikePattern } from '@/lib/like-pattern'
+import { paperOpenCountValue, paperOrderTotalSheets } from '@/lib/paper-open-count'
 import { logServerError, genericActionError } from '@/lib/server-errors'
 
 import { canTransitionPaperOrder, type PaperCandidate, type PaperOrderSource, type PaperOrderStatus } from '@/lib/paper-order-card-link'
@@ -471,6 +472,35 @@ export type PaperOrderMutationResult =
   | { ok: true; paperOrder: PaperOrder }
   | { ok: false; errors: Array<{ path: string[]; message: string }> }
 
+
+/**
+ * 表单字段口径（2026-12-20）：开数服务端按备纸/裁切尺寸重算；
+ * 订纸总数量 = 印刷数量 + 生产放数 + 调机数量，三项齐全时校验对账；
+ * 旧「损耗」waste_quantity 仅兼容保留，表单不再展示编辑。
+ */
+function normalizePaperOrderFields<T extends z.infer<typeof PaperOrderInputSchema>>(data: T): T {
+  const total = paperOrderTotalSheets({
+    goodSheets: data.goodSheets ?? null,
+    productionWasteSheets: data.productionWasteSheets ?? null,
+    debugSheets: data.debugSheets ?? null,
+  })
+  if (total !== null) {
+    if (data.totalSheets != null && data.totalSheets !== total) {
+      throw new Error(`订纸总数量对账不一致：印刷数量+生产放数+调机数量=${total}，提交总数量=${data.totalSheets}`)
+    }
+    if (data.paperTotal != null && data.paperTotal !== total) {
+      throw new Error(`订纸总数量对账不一致：印刷数量+生产放数+调机数量=${total}，提交纸张总数=${data.paperTotal}`)
+    }
+  }
+  return {
+    ...data,
+    imposition: paperOpenCountValue(data.sheetSize, data.cutSize),
+    totalSheets: total ?? data.totalSheets ?? null,
+    paperTotal: total ?? data.paperTotal ?? null,
+    printQuantity: data.goodSheets != null ? String(data.goodSheets) : data.printQuantity ?? null,
+  }
+}
+
 export async function createPaperOrder(input: PaperOrderInput): Promise<PaperOrderMutationResult> {
   const user = await requireUser()
   const parsed = PaperOrderInputSchema.safeParse(input)
@@ -480,7 +510,8 @@ export async function createPaperOrder(input: PaperOrderInput): Promise<PaperOrd
       errors: parsed.error.issues.map((i) => ({ path: i.path.map(String), message: i.message })),
     }
   }
-  const data = parsed.data
+  let data: z.infer<typeof PaperOrderInputSchema>
+  try { data = normalizePaperOrderFields(parsed.data) } catch (e) { return { ok: false, errors: [{ path: ['totalSheets'], message: (e as Error).message }] } }
   const orderDate = data.orderDate?.trim() || new Date().toISOString().slice(0, 10)
 
   try {
@@ -593,12 +624,13 @@ export async function updatePaperOrder(input: UpdatePaperOrderInput): Promise<Pa
       errors: parsed.error.issues.map((i) => ({ path: i.path.map(String), message: i.message })),
     }
   }
-  const data = parsed.data
+  let data: z.infer<typeof UpdatePaperOrderSchema>
+  try { data = normalizePaperOrderFields(parsed.data) } catch (e) { return { ok: false, errors: [{ path: ['totalSheets'], message: (e as Error).message }] } }
   const orderDate = data.orderDate?.trim() || null
   try {
     const paperOrder = await withTransaction(async (client) => {
-      const cur = await client.query<{ code: string; status: string; source: string; order_id: string | null; paper_name: string | null; paper_total: number | null }>(
-        `SELECT code, status, source, order_id, paper_name, paper_total
+      const cur = await client.query<{ code: string; status: string; source: string; order_id: string | null; paper_name: string | null; paper_total: number | null; waste_quantity: string | null }>(
+        `SELECT code, status, source, order_id, paper_name, paper_total, waste_quantity
          FROM erp.paper_orders WHERE id = $1 FOR UPDATE`,
         [data.id],
       )
@@ -653,7 +685,7 @@ export async function updatePaperOrder(input: UpdatePaperOrderInput): Promise<Pa
           data.id, data.plateName, data.frontPlates ?? null,
           data.backPlates ?? null, data.paperName, data.paperWeightGsm ?? null,
           data.sheetSize ?? null, data.cutSize ?? null, data.imposition ?? null,
-          data.printQuantity ?? null, data.wasteQuantity ?? null,
+          data.printQuantity ?? null, before.waste_quantity ?? data.wasteQuantity ?? null,
           data.colorCount ?? null, data.deliveryDate || null,
           data.surfaceTreatment ?? null, data.referenceSample ?? null,
           orderDate, data.paperTotal ?? null, data.thicknessNote ?? null,
@@ -791,10 +823,10 @@ export async function selectPaperOrderCandidate(input: {
     const paperOrder = await withTransaction(async (client) => {
       const cur = await client.query<{
         code: string; status: string; order_id: string | null
-        customer_id: string | null; candidate_options: PaperCandidate[]
+        customer_id: string | null; waste_quantity: string | null; candidate_options: PaperCandidate[]
         selected_candidate_id: string | null
       }>(
-        `SELECT code, status, order_id, customer_id, candidate_options,
+        `SELECT code, status, order_id, customer_id, waste_quantity, candidate_options,
                 selected_candidate_id
          FROM erp.paper_orders WHERE id = $1 FOR UPDATE`,
         [input.id],
@@ -848,7 +880,7 @@ export async function selectPaperOrderCandidate(input: {
           cand.paperName, cand.paperWeightGsm, cand.sheetSize, cand.cutSize,
           cand.imposition,
           cand.printSheets != null ? String(cand.printSheets) : null,
-          cand.wasteSheets != null ? String(cand.wasteSheets) : null,
+          before.waste_quantity ?? null,
           cand.colorCount, cand.surfaceTreatment, cand.paperTotal,
           cand.supplierId, cand.source, cand.id, cand.printSheets,
           cand.wasteSheets, cand.estimatedCostCents, cand.paperCostCents,

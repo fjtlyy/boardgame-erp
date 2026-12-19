@@ -110,7 +110,7 @@ export function PaperOrderActionsPanel({ order, isAdmin }: { order: PaperOrder; 
         {order.goodSheets !== null && (
           <div>
             <p className="font-medium">
-              印刷数量 {order.goodSheets.toLocaleString()} + 生产放数 {(order.productionWasteSheets ?? 0).toLocaleString()} + 调机数量 {(order.debugSheets ?? 0).toLocaleString()} = 订纸总数量 {(order.totalSheets ?? order.paperTotal ?? 0).toLocaleString()} 张
+              开数 {order.imposition ?? '待确认'} · 印刷数量 {order.goodSheets.toLocaleString()} + 生产放数 {(order.productionWasteSheets ?? 0).toLocaleString()} + 调机数量 {(order.debugSheets ?? 0).toLocaleString()} = 订纸总数量 {(order.totalSheets ?? order.paperTotal ?? 0).toLocaleString()} 张
             </p>
             {(() => {
               const detail = productionDetailFromSnapshot(
@@ -164,7 +164,7 @@ export function PaperOrderActionsPanel({ order, isAdmin }: { order: PaperOrder; 
                   {c.paperWeightGsm ? ` ${c.paperWeightGsm}g` : ''}
                   {c.sheetSize ? ` · 备纸 门幅×裁切长 ${c.sheetSize}mm` : ''}
                   {c.impositionCols && c.impositionRows ? ` · ${c.impositionCols}×${c.impositionRows} 实卡 ${c.actualCardsPerImpression ?? '—'} 白牌 ${c.blankCardsPerImpression ?? '—'}` : ''}
-                  {c.goodSheets !== null ? ` · 印刷数量 ${c.goodSheets.toLocaleString()} + 生产放数 ${c.productionWasteSheets ?? 0} + 调机数量 ${c.debugSheets ?? 0} = 订纸总数量 ${(c.totalSheets ?? c.paperTotal ?? 0).toLocaleString()} 张` : c.paperTotal ? ` · 总数 ${c.paperTotal.toLocaleString()} 张` : ''}
+                  {c.goodSheets !== null ? ` · 开数 ${c.imposition ?? '待确认'} · 印刷数量 ${c.goodSheets.toLocaleString()} + 生产放数 ${c.productionWasteSheets ?? 0} + 调机数量 ${c.debugSheets ?? 0} = 订纸总数量 ${(c.totalSheets ?? c.paperTotal ?? 0).toLocaleString()} 张` : c.paperTotal ? ` · 总数 ${c.paperTotal.toLocaleString()} 张` : ''}
                   {c.paperWeightKg !== null ? ` · ${c.paperWeightKg}kg / ${c.paperReams}令，整令订购 ${c.orderQuantitySheets?.toLocaleString()} 张` : ''}
                   {c.estimatedCostCents !== null
                     ? ` · 估算 ¥${(c.estimatedCostCents / 100).toLocaleString()}`

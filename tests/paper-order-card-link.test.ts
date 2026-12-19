@@ -69,7 +69,7 @@ describe('历史优先带入', () => {
     expect(c.source).toBe('history')
     // 历史只带备纸/裁切尺寸：680×737 上按当前 63×88 重排 8×10=80 张/印，
     // 54 张/套只需 1 版（不沿用历史 2 版/54 容量）
-    expect(c.imposition).toBe(80)
+    expect(c.imposition).toBe(80) // 开数=备纸680×737/裁切63×88 网格比
     expect(c.frontPlates).toBe(1)
     // 印刷数量2000，黑芯难度×1.2：变动率(1.2+0.8+1.0)%×1.2=3.6%→变动72
     // 生产放数=后道固定70+变动72=142；调机只含上机=2面×150=300，订纸总数量2442
@@ -239,7 +239,7 @@ describe('订纸候选字段与旧数量单位解析', () => {
     expect(c.orderQuantitySheets).toBe(1500)
     expect(c.impositionCols).toBeGreaterThan(0)
     expect(c.actualCardsPerImpression).toBe(54)
-    expect(c.blankCardsPerImpression).toBe((c.imposition ?? 0) - 54)
+    expect(c.blankCardsPerImpression).toBe((c.impositionCols ?? 0) * (c.impositionRows ?? 0) - 54)
     expect(c.reelWidthMm).toBeGreaterThan(0)
     expect(c.grainDirection).toBe('along_cut_length')
     expect(c.estimatedCostCents).toBeLessThan(232500)
@@ -462,7 +462,7 @@ describe('历史只带尺寸、其余按当前订单重算（2026-12-19）', () 
     ])
     const c = historyCandidate(s, matched[0])
     // 680×737 重排 8×10=80 张/印，151 张/套 → 正面 2 版、背面 1 版
-    expect(c.imposition).toBe(80)
+    expect(c.imposition).toBe(80) // 开数=备纸680×737/裁切63×88 网格比
     expect(c.frontPlates).toBe(2)
     expect(c.backPlates).toBe(1)
     expect(c.goodSheets).toBe(22016)

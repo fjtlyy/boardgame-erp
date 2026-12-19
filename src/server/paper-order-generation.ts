@@ -121,7 +121,8 @@ function candidateColumns(c: PaperCandidate | null, spec: CardComponentSpec) {
     cutSize: c?.cutSize ?? spec.sizeMm,
     imposition: c?.imposition ?? null,
     printQuantity: c?.printSheets != null ? String(c.printSheets) : null,
-    wasteQuantity: c?.wasteSheets != null ? String(c.wasteSheets) : null,
+    // 旧「损耗」字段仅兼容保留，自动生成不再写入展示
+    wasteQuantity: null,
     colorCount: c?.colorCount ?? null,
     surfaceTreatment: c?.surfaceTreatment ?? spec.finish,
     paperTotal: c?.paperTotal ?? null,

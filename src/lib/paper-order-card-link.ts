@@ -11,6 +11,7 @@ import {
   type SpotColorCounts,
 } from './print-makeready'
 import { normalizeProductName } from './product-identity'
+import { paperOpenCountValue } from './paper-open-count'
 import {
   calcProductionSpoilage,
   detectSpoilageDifficulty,
@@ -222,6 +223,7 @@ export type PaperCandidate = {
   paperWeightGsm: number | null
   sheetSize: string | null
   cutSize: string | null
+  /** 开数：备纸尺寸与裁切尺寸之比（可裁张数），非拼版容量 */
   imposition: number | null
   impositionCols: number | null
   impositionRows: number | null
@@ -890,7 +892,8 @@ export function historyCandidate(
     paperWeightGsm,
     sheetSize: stockSizeLabel,
     cutSize: cutSizeLabel,
-    imposition: capacity,
+    // 开数 = 备纸尺寸与裁切尺寸之比（可裁张数），拼版容量另存实卡/行列
+    imposition: paperOpenCountValue(stockSizeLabel, cutSizeLabel),
     impositionCols: cols,
     impositionRows: rows,
     actualCardsPerImpression,
@@ -1031,7 +1034,7 @@ export function costCalcCandidates(
       paperWeightGsm: base.paperGsm,
       sheetSize: `${s.reelWidthMm}×${s.cutLengthMm}`,
       cutSize: `${s.reelWidthMm}×${s.cutLengthMm}`,
-      imposition: s.capacity,
+      imposition: paperOpenCountValue(`${s.reelWidthMm}×${s.cutLengthMm}`, `${s.reelWidthMm}×${s.cutLengthMm}`),
       impositionCols: s.cols,
       impositionRows: s.rows,
       actualCardsPerImpression,
