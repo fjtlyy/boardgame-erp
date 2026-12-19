@@ -127,9 +127,78 @@ export function isMindmapOrderOverdue(order: MindmapOrder, today: string): boole
   )
 }
 
+export type MindmapOrderSort = 'default' | 'overdue_first' | 'ship_date' | 'sets_desc'
+
+export const MINDMAP_ORDER_SORT_LABELS: Record<MindmapOrderSort, string> = {
+  default: '默认',
+  overdue_first: '逾期优先',
+  ship_date: '按交期',
+  sets_desc: '套数最多',
+}
+
+function compareExpectedShipDateAsc(a: MindmapOrder, b: MindmapOrder): number {
+  const da = a.expectedShipDate
+  const db = b.expectedShipDate
+  if (da && db) return da < db ? -1 : da > db ? 1 : 0
+  if (da) return -1
+  if (db) return 1
+  return 0
+}
+
+/** 分组内订单排序与本组逾期过滤（纯不可变变换） */
+export function sortMindmapGroupsOrders(
+  groups: readonly MindmapGroup[],
+  options: {
+    sortBy: MindmapOrderSort
+    today: string
+    groupKey?: string | null
+    groupOverdueOnly?: boolean
+  },
+): MindmapGroup[] {
+  const { sortBy, today, groupKey, groupOverdueOnly = false } = options
+  const hasTargetGroup = Boolean(groupKey)
+  return groups.map((group) => {
+    const isTarget = !hasTargetGroup || group.key === groupKey
+    if (!isTarget) return group
+
+    let nextOrders =
+      hasTargetGroup && groupOverdueOnly
+        ? group.orders.filter((o) => isMindmapOrderOverdue(o, today))
+        : [...group.orders]
+
+    if (sortBy === 'overdue_first') {
+      nextOrders = [...nextOrders].sort((a, b) => {
+        const oa = isMindmapOrderOverdue(a, today) ? 0 : 1
+        const ob = isMindmapOrderOverdue(b, today) ? 0 : 1
+        if (oa !== ob) return oa - ob
+        return compareExpectedShipDateAsc(a, b)
+      })
+    } else if (sortBy === 'ship_date') {
+      nextOrders = [...nextOrders].sort(compareExpectedShipDateAsc)
+    } else if (sortBy === 'sets_desc') {
+      nextOrders = [...nextOrders].sort((a, b) => b.totalSets - a.totalSets)
+    }
+
+    const totalSets =
+      hasTargetGroup && groupOverdueOnly
+        ? nextOrders.reduce((sum, o) => sum + o.totalSets, 0)
+        : group.totalSets
+
+    return {
+      ...group,
+      orders: nextOrders,
+      totalSets,
+    }
+  })
+}
+
 // ─── 明细分支 ────────────────────────────────────────────────────────────────
 
+export type MindmapTheme = 'space' | 'ocean'
+
 export type MindmapCategoryKey = 'components' | 'subcontracts' | 'shipments' | 'files' | 'dies'
+
+export type MindmapOpenCategory = MindmapCategoryKey | 'all'
 
 export type MindmapLeaf = {
   id: string
@@ -200,28 +269,10 @@ export type MindmapDetailInput = {
   dieSummary: string
 }
 
-const MAX_COMPONENT_LEAVES = 12
-const MAX_SUBCONTRACT_LEAVES = 8
-const MAX_SHIPMENT_LEAVES = 8
-const MAX_MISSING_LEAVES = 6
-
-function capLeaves(leaves: MindmapLeaf[], max: number, moreHref: string, moreLabel: string) {
-  if (leaves.length <= max) return leaves
-  return [
-    ...leaves.slice(0, max),
-    {
-      id: 'more',
-      title: `另有 ${leaves.length - max} 项`,
-      sub: moreLabel,
-      href: moreHref,
-    },
-  ]
-}
-
 export function buildMindmapDetail(input: MindmapDetailInput): MindmapDetail {
   const detailHref = (anchor: string) => `/orders/${input.orderId}#${anchor}`
 
-  // 游戏/部件：按 productName 分游戏，标题带游戏名（多游戏不合并）
+  // 游戏/部件：按 productName 分游戏，标题带游戏名（多游戏不合并），全量展示不截断
   const productNames = [
     ...new Set(input.components.map((c) => c.productName?.trim()).filter(Boolean)),
   ] as string[]
@@ -249,7 +300,7 @@ export function buildMindmapDetail(input: MindmapDetailInput): MindmapDetail {
         : `${input.components.length} 项${multiGame ? ` · ${productNames.length} 个游戏` : ''}`,
     leaves:
       componentLeaves.length > 0
-        ? capLeaves(componentLeaves, MAX_COMPONENT_LEAVES, detailHref('components'), '点开订单详情查看全部部件')
+        ? componentLeaves
         : [{ id: 'comp:empty', title: '暂无部件', sub: '订单 BOM 为空，先在订单详情补配件', href: detailHref('components') }],
   }
 
@@ -274,7 +325,7 @@ export function buildMindmapDetail(input: MindmapDetailInput): MindmapDetail {
         : `已交付 ${delivered} / ${input.subcontracts.length}`,
     leaves:
       subcontractLeaves.length > 0
-        ? capLeaves(subcontractLeaves, MAX_SUBCONTRACT_LEAVES, detailHref('subcontracts'), '点开订单详情查看全部拆单')
+        ? subcontractLeaves
         : [{ id: 'sub:empty', title: '暂无拆单', sub: '确认订单后按部件/供应商拆单', href: detailHref('subcontracts') }],
   }
 
@@ -299,7 +350,7 @@ export function buildMindmapDetail(input: MindmapDetailInput): MindmapDetail {
     summary: input.shipments.length === 0 ? '暂无批次' : `${input.shipments.length} 批`,
     leaves:
       shipmentLeaves.length > 0
-        ? capLeaves(shipmentLeaves, MAX_SHIPMENT_LEAVES, detailHref('shipments'), '点开订单详情查看全部批次')
+        ? shipmentLeaves
         : [{ id: 'ship:empty', title: '暂无发货批次', sub: '入库待发货后创建批次', href: detailHref('shipments') }],
   }
 
@@ -329,20 +380,11 @@ export function buildMindmapDetail(input: MindmapDetailInput): MindmapDetail {
         href: `/order-files?q=${encodeURIComponent(input.orderCode)}&category=${encodeURIComponent(c.category)}`,
       })
     }
-    for (const label of input.files.missingLabels.slice(0, MAX_MISSING_LEAVES)) {
+    for (const label of input.files.missingLabels) {
       fileLeaves.push({
         id: `file:missing:${label}`,
         title: '缺文件提醒',
         sub: label,
-        warn: true,
-        href: detailHref('files'),
-      })
-    }
-    if (input.files.missingLabels.length > MAX_MISSING_LEAVES) {
-      fileLeaves.push({
-        id: 'file:missing:more',
-        title: `另有 ${input.files.missingLabels.length - MAX_MISSING_LEAVES} 条缺文件提醒`,
-        sub: '点开订单详情文件区查看',
         warn: true,
         href: detailHref('files'),
       })
@@ -385,31 +427,116 @@ export function buildMindmapDetail(input: MindmapDetailInput): MindmapDetail {
 // ─── 布局（左→右树，坐标单位 px，画布整体缩放/平移由界面层做）──────────────
 
 export const MINDMAP_GEOMETRY = {
-  centerX: 8,
-  centerW: 158,
-  centerH: 72,
-  groupX: 196,
-  groupW: 168,
-  groupH: 46,
-  orderX: 394,
-  orderW: 252,
-  orderH: 56,
-  selectedOrderH: 208,
-  categoryX: 690,
-  categoryW: 172,
-  categoryH: 44,
-  categoryGap: 8,
-  leafX: 904,
-  leafW: 252,
-  leafH: 42,
+  centerX: 16,
+  centerW: 166,
+  centerH: 76,
+  groupX: 222,
+  groupW: 186,
+  groupH: 52,
+  orderX: 448,
+  orderW: 272,
+  orderH: 60,
+  selectedOrderH: 214,
+  categoryX: 766,
+  categoryW: 184,
+  categoryH: 48,
+  categoryGap: 10,
+  leafX: 996,
+  leafW: 300,
+  leafH: 46,
   leafGap: 8,
-  rowGap: 10,
-  groupGap: 20,
+  rowGap: 12,
+  groupGap: 24,
   /** 未选中时画布内容宽度（中心→订单） */
-  baseWidth: 660,
+  baseWidth: 740,
   /** 选中展开后画布内容宽度（中心→叶节点） */
-  expandedWidth: 1170,
+  expandedWidth: 1316,
 } as const
+
+export type MindmapCategoryLeafPlacement = {
+  leaf: MindmapLeaf
+  y: number
+  centerY: number
+}
+
+export type MindmapCategoryPlacement = {
+  category: MindmapCategory
+  y: number
+  centerY: number
+  isOpen: boolean
+  leaves: MindmapCategoryLeafPlacement[]
+}
+
+const ALL_CATEGORY_BAND_GAP = 16
+
+/** 计算选中订单右侧五大分类与叶节点的位置（支持单分类或全部分类展开） */
+export function computeCategoryPlacements(
+  detail: MindmapDetail,
+  openCategory: MindmapOpenCategory,
+  centerY: number,
+): MindmapCategoryPlacement[] {
+  const g = MINDMAP_GEOMETRY
+  const cats = detail.categories
+  if (cats.length === 0) return []
+
+  if (openCategory === 'all') {
+    const bands = cats.map((category) => {
+      const leavesH =
+        category.leaves.length > 0
+          ? category.leaves.length * (g.leafH + g.leafGap) - g.leafGap
+          : 0
+      const bandH = Math.max(g.categoryH, leavesH)
+      return { category, bandH, leavesH }
+    })
+    const totalH =
+      bands.reduce((sum, b) => sum + b.bandH, 0) +
+      Math.max(0, bands.length - 1) * ALL_CATEGORY_BAND_GAP
+    let cursorY = centerY - totalH / 2
+    return bands.map(({ category, bandH, leavesH }) => {
+      const bandCenterY = cursorY + bandH / 2
+      const catY = bandCenterY - g.categoryH / 2
+      let leafY = bandCenterY - leavesH / 2
+      const leaves: MindmapCategoryLeafPlacement[] = category.leaves.map((leaf) => {
+        const ly = leafY
+        leafY += g.leafH + g.leafGap
+        return { leaf, y: ly, centerY: ly + g.leafH / 2 }
+      })
+      cursorY += bandH + ALL_CATEGORY_BAND_GAP
+      return {
+        category,
+        y: catY,
+        centerY: bandCenterY,
+        isOpen: true,
+        leaves,
+      }
+    })
+  }
+
+  const categoryTotal = cats.length * (g.categoryH + g.categoryGap) - g.categoryGap
+  let catY = centerY - categoryTotal / 2
+  return cats.map((category) => {
+    const y = catY
+    const catCenterY = y + g.categoryH / 2
+    catY += g.categoryH + g.categoryGap
+    const isOpen = category.key === openCategory
+    const leaves: MindmapCategoryLeafPlacement[] = []
+    if (isOpen && category.leaves.length > 0) {
+      const leafTotal = category.leaves.length * (g.leafH + g.leafGap) - g.leafGap
+      let leafY = centerY - leafTotal / 2
+      for (const leaf of category.leaves) {
+        leaves.push({ leaf, y: leafY, centerY: leafY + g.leafH / 2 })
+        leafY += g.leafH + g.leafGap
+      }
+    }
+    return {
+      category,
+      y,
+      centerY: catCenterY,
+      isOpen,
+      leaves,
+    }
+  })
+}
 
 export type MindmapOrderPlacement = {
   order: MindmapOrder
@@ -441,10 +568,19 @@ export type MindmapLayout = {
 /** 选中订单行块高度：分类列与叶节点列取高者，明细未加载时给占位高度 */
 export function mindmapSelectedBlockHeight(
   detail: MindmapDetail | null,
-  openCategory: MindmapCategoryKey,
+  openCategory: MindmapOpenCategory,
 ): number {
   const g = MINDMAP_GEOMETRY
   if (!detail) return Math.max(g.selectedOrderH, 280)
+  if (openCategory === 'all') {
+    const bandsH = detail.categories.reduce((sum, cat) => {
+      const leavesH =
+        cat.leaves.length > 0 ? cat.leaves.length * (g.leafH + g.leafGap) - g.leafGap : 0
+      return sum + Math.max(g.categoryH, leavesH)
+    }, 0)
+    const gapsH = Math.max(0, detail.categories.length - 1) * ALL_CATEGORY_BAND_GAP
+    return Math.max(bandsH + gapsH, g.selectedOrderH) + 24
+  }
   const categoryH =
     detail.categories.length * (g.categoryH + g.categoryGap) - g.categoryGap
   const open = detail.categories.find((c) => c.key === openCategory) ?? detail.categories[0]
@@ -454,17 +590,18 @@ export function mindmapSelectedBlockHeight(
 
 export function computeMindmapLayout(input: {
   groups: readonly MindmapGroup[]
-  collapsedKeys: ReadonlySet<string>
+  collapsedKeys?: ReadonlySet<string>
   selectedId: string | null
   detail: MindmapDetail | null
-  openCategory: MindmapCategoryKey
+  openCategory: MindmapOpenCategory
 }): MindmapLayout {
   const g = MINDMAP_GEOMETRY
+  const collapsedKeys = input.collapsedKeys ?? new Set<string>()
   const placements: MindmapGroupPlacement[] = []
   let y = 10
   let selected: MindmapOrderPlacement | null = null
   for (const group of input.groups) {
-    const collapsed = input.collapsedKeys.has(group.key)
+    const collapsed = collapsedKeys.has(group.key)
     const orders: MindmapOrderPlacement[] = []
     let blockH: number = g.groupH
     if (!collapsed) {
@@ -642,6 +779,29 @@ export function computeFitTransform(input: {
   return { scale, tx, ty }
 }
 
+/** 聚焦 2 级分组及其全部子订单区域 */
+export function computeGroupFocusTransform(input: {
+  viewW: number
+  viewH: number
+  group: MindmapGroupPlacement
+}): MindmapTransform {
+  const g = MINDMAP_GEOMETRY
+  const viewW = Math.max(160, input.viewW)
+  const viewH = Math.max(160, input.viewH)
+  const focusLeft = g.groupX - 24
+  const focusW = g.orderX + g.orderW + 32 - focusLeft
+  const focusH = Math.max(g.groupH, input.group.h) + 32
+  const scaleByW = (viewW - 24) / focusW
+  const scaleByH = (viewH - 24) / focusH
+  const rawScale = Math.min(scaleByW, scaleByH)
+  const minReadable = Math.min(scaleByW, 0.42)
+  const scale = clampScale(Math.max(rawScale, minReadable), 0.28, 1.05)
+  const scaledW = focusW * scale
+  const tx = scaledW < viewW - 20 ? Math.round((viewW - scaledW) / 2 - focusLeft * scale) : 16 - focusLeft * scale
+  const ty = viewH / 2 - input.group.centerY * scale
+  return { scale, tx, ty }
+}
+
 /** 聚焦选中订单：桌面端展示订单→分类→叶节点，窄屏聚焦订单→分类（叶节点在底部抽屉可读） */
 export function computeFocusTransform(input: {
   viewW: number
@@ -652,26 +812,30 @@ export function computeFocusTransform(input: {
   const g = MINDMAP_GEOMETRY
   const viewW = Math.max(160, input.viewW)
   const viewH = Math.max(160, input.viewH)
-  const focusW = input.isCompact ? 485 : 790
-  const scaleByW = (viewW - 18) / focusW
-  const scaleByH = (viewH - 20) / Math.max(g.selectedOrderH, input.selected.blockH)
-  const scale = clampScale(Math.min(scaleByW, scaleByH), 0.25, 1.08)
+  const focusW = input.isCompact
+    ? g.categoryX + g.categoryW - g.orderX + 24
+    : g.expandedWidth - g.orderX + 20
+  const scaleByW = (viewW - 20) / focusW
+  const scaleByH = (viewH - 24) / Math.max(g.selectedOrderH, input.selected.blockH)
+  // 叶节点全量展开后可能较高，保证字体最小可读性（不小于 0.56，窄屏 0.45，且不超过宽度上限）
+  const comfortFloor = Math.min(scaleByW, input.isCompact ? 0.45 : 0.56)
+  const scale = clampScale(Math.max(Math.min(scaleByW, scaleByH), comfortFloor), 0.28, 1.08)
   return {
     scale,
-    tx: 10 - (g.orderX - 6) * scale,
+    tx: 14 - (g.orderX - 8) * scale,
     ty: viewH / 2 - input.selected.centerY * scale,
   }
 }
 
 // ─── 矢量 SVG 导出 ───────────────────────────────────────────────────────────
 
-const EXPORT_GROUP_COLORS = ['#0d9488', '#d97706', '#7c3aed', '#e11d48', '#2563eb', '#65a30d']
+const EXPORT_GROUP_COLORS = ['#2dd4bf', '#fbbf24', '#a78bfa', '#fb7185', '#38bdf8', '#a3e635']
 const EXPORT_CATEGORY_COLORS: Record<MindmapCategoryKey, string> = {
-  components: '#0d9488',
-  subcontracts: '#d97706',
-  shipments: '#2563eb',
-  files: '#7c3aed',
-  dies: '#e11d48',
+  components: '#2dd4bf',
+  subcontracts: '#fbbf24',
+  shipments: '#38bdf8',
+  files: '#a78bfa',
+  dies: '#fb7185',
 }
 
 function escapeXml(value: string): string {
@@ -698,42 +862,63 @@ export function buildMindmapExportSvg(input: {
   layout: MindmapLayout
   today: string
   selectedId: string | null
+  selectedGroupKey?: string | null
   detail: MindmapDetail | null
-  openCategory: MindmapCategoryKey
+  openCategory: MindmapOpenCategory
   showAmount?: boolean
+  theme?: MindmapTheme
 }): string {
   const g = MINDMAP_GEOMETRY
+  const theme: MindmapTheme = input.theme ?? 'space'
   const hasDetail = Boolean(input.selectedId && input.detail)
-  const width = (hasDetail ? g.expandedWidth : g.baseWidth) + 24
-  const height = Math.max(160, input.layout.totalH + 24)
-  const focusing = input.selectedId !== null
+  const width = (hasDetail ? g.expandedWidth : g.baseWidth) + 28
+  const height = Math.max(180, input.layout.totalH + 28)
+  const focusingOrder = input.selectedId !== null
+  const focusingGroup = !focusingOrder && Boolean(input.selectedGroupKey)
+  const focusing = focusingOrder || focusingGroup
   const lines: string[] = []
   const boxes: string[] = []
+
+  const bgFrom = theme === 'ocean' ? '#020b16' : '#030714'
+  const bgMid = theme === 'ocean' ? '#041c2f' : '#08122b'
+  const bgTo = theme === 'ocean' ? '#072e47' : '#0d193a'
+  const cardBg = theme === 'ocean' ? '#071a2b' : '#0b142c'
+  const goldStroke = '#fbbf24'
 
   // 中心节点
   const cyCenter = input.layout.centerY - g.centerH / 2
   boxes.push(
-    `<g opacity="${focusing ? '0.4' : '1'}">` +
-      `<rect x="${g.centerX}" y="${cyCenter}" width="${g.centerW}" height="${g.centerH}" rx="12" fill="#0f172a"/>` +
-      `<text x="${g.centerX + 12}" y="${cyCenter + 28}" fill="#ffffff" font-size="14" font-weight="700">${escapeXml(clipText(input.centerTitle, 14))}</text>` +
-      `<text x="${g.centerX + 12}" y="${cyCenter + 48}" fill="#cbd5e1" font-size="11">${escapeXml(clipText(input.centerSub, 22))}</text>` +
+    `<g opacity="${focusing ? '0.45' : '1'}">` +
+      `<rect x="${g.centerX}" y="${cyCenter}" width="${g.centerW}" height="${g.centerH}" rx="14" fill="#0f172a" stroke="#38bdf8" stroke-opacity="0.55" stroke-width="1.5"/>` +
+      `<text x="${g.centerX + 14}" y="${cyCenter + 31}" fill="#f8fafc" font-size="15" font-weight="700">${escapeXml(clipText(input.centerTitle, 14))}</text>` +
+      `<text x="${g.centerX + 14}" y="${cyCenter + 52}" fill="#94a3b8" font-size="11">${escapeXml(clipText(input.centerSub, 22))}</text>` +
       `</g>`,
   )
 
   input.layout.groups.forEach((gp, idx) => {
     const color = EXPORT_GROUP_COLORS[idx % EXPORT_GROUP_COLORS.length]
-    const hasSelected = gp.group.orders.some((o) => o.id === input.selectedId)
+    const hasSelectedOrder = gp.group.orders.some((o) => o.id === input.selectedId)
+    const isGroupSelected = gp.group.key === input.selectedGroupKey
+    const isGroupActive = isGroupSelected || hasSelectedOrder
     const summary = summarizeMindmapGroup(gp.group, input.today)
     lines.push(
-      `<path d="${svgBezier(g.centerX + g.centerW, input.layout.centerY, g.groupX, gp.centerY)}" fill="none" stroke="${color}" stroke-width="2.5" opacity="${focusing && !hasSelected ? '0.2' : '0.7'}"/>`,
+      `<path d="${svgBezier(g.centerX + g.centerW, input.layout.centerY, g.groupX, gp.centerY)}" fill="none" stroke="${isGroupSelected ? goldStroke : color}" stroke-width="${isGroupActive ? 3.2 : 2.2}" opacity="${focusing && !isGroupActive ? '0.18' : '0.85'}"/>`,
     )
     const gy = gp.centerY - g.groupH / 2
+    const groupStroke = isGroupSelected
+      ? goldStroke
+      : summary.overdueCount > 0 && gp.collapsed
+        ? '#f43f5e'
+        : color
     boxes.push(
-      `<g opacity="${focusing && !hasSelected ? '0.35' : '1'}">` +
-        `<rect x="${g.groupX}" y="${gy}" width="${g.groupW}" height="${g.groupH}" rx="10" fill="#ffffff" stroke="${color}" stroke-width="1.5"/>` +
-        `<circle cx="${g.groupX + 14}" cy="${gy + 17}" r="4.5" fill="${color}"/>` +
-        `<text x="${g.groupX + 24}" y="${gy + 21}" fill="#0f172a" font-size="12.5" font-weight="700">${escapeXml(clipText(gp.group.name, 11))}</text>` +
-        `<text x="${g.groupX + 24}" y="${gy + 37}" fill="${summary.overdueCount > 0 ? '#dc2626' : '#64748b'}" font-size="10.5">${gp.group.orders.length} 单 · ${gp.group.totalSets.toLocaleString()} 套${summary.overdueCount > 0 ? ` · ${summary.overdueCount} 逾期` : ''}</text>` +
+      `<g opacity="${focusing && !isGroupActive ? '0.35' : '1'}">` +
+        (isGroupSelected
+          ? `<rect x="${g.groupX - 3}" y="${gy - 3}" width="${g.groupW + 6}" height="${g.groupH + 6}" rx="14" fill="none" stroke="#f59e0b" stroke-opacity="0.45" stroke-width="4"/>`
+          : '') +
+        `<rect x="${g.groupX}" y="${gy}" width="${g.groupW}" height="${g.groupH}" rx="12" fill="${isGroupSelected ? '#271e0b' : cardBg}" stroke="${groupStroke}" stroke-width="${isGroupSelected ? 2.4 : 1.5}"/>` +
+        `<circle cx="${g.groupX + 16}" cy="${gy + 19}" r="4.5" fill="${isGroupSelected ? goldStroke : color}"/>` +
+        `<text x="${g.groupX + 27}" y="${gy + 23}" fill="${isGroupSelected ? '#fef3c7' : '#f8fafc'}" font-size="13" font-weight="700">${escapeXml(clipText(gp.group.name, 12))}</text>` +
+        `<text x="${g.groupX + 27}" y="${gy + 40}" fill="${summary.overdueCount > 0 ? '#fda4af' : '#94a3b8'}" font-size="10.5">${gp.group.orders.length} 单 · ${gp.group.totalSets.toLocaleString()} 套${summary.overdueCount > 0 ? ` · ${summary.overdueCount} 逾期` : ''}</text>` +
         `</g>`,
     )
     if (gp.collapsed) return
@@ -741,70 +926,68 @@ export function buildMindmapExportSvg(input: {
     for (const op of gp.orders) {
       const o = op.order
       const isSelected = o.id === input.selectedId
+      const isOrderHighlighted = isSelected || isGroupSelected
       const overdue = isMindmapOrderOverdue(o, input.today)
       lines.push(
-        `<path d="${svgBezier(g.groupX + g.groupW, gp.centerY, g.orderX, isSelected ? op.centerY : op.blockY + g.orderH / 2)}" fill="none" stroke="${color}" stroke-width="${isSelected ? 3 : 1.8}" opacity="${focusing && !isSelected ? '0.18' : '0.7'}"/>`,
+        `<path d="${svgBezier(g.groupX + g.groupW, gp.centerY, g.orderX, isSelected ? op.centerY : op.blockY + g.orderH / 2)}" fill="none" stroke="${isGroupSelected ? goldStroke : color}" stroke-width="${isOrderHighlighted ? 2.8 : 1.8}" opacity="${focusing && !isOrderHighlighted ? '0.16' : '0.8'}"/>`,
       )
-      const stroke = isSelected ? '#0f172a' : overdue ? '#dc2626' : '#cbd5e1'
+      const stroke = isSelected
+        ? '#38bdf8'
+        : isGroupSelected
+          ? '#fcd34d'
+          : overdue
+            ? '#f43f5e'
+            : '#334155'
       const oy = op.nodeY
       const amountLine =
         isSelected && input.showAmount && o.totalAmount != null
-          ? `<text x="${g.orderX + 12}" y="${oy + 104}" fill="#475569" font-size="11">金额：${escapeXml(o.currency ?? '')} ${o.totalAmount.toLocaleString()}</text>`
+          ? `<text x="${g.orderX + 14}" y="${oy + 108}" fill="#cbd5e1" font-size="11">金额：${escapeXml(o.currency ?? '')} ${o.totalAmount.toLocaleString()}</text>`
           : ''
       boxes.push(
-        `<g opacity="${focusing && !isSelected ? '0.35' : '1'}">` +
-          `<rect x="${g.orderX}" y="${oy}" width="${g.orderW}" height="${op.nodeH}" rx="10" fill="#ffffff" stroke="${stroke}" stroke-width="${isSelected ? 2.2 : 1.2}"/>` +
-          `<text x="${g.orderX + 12}" y="${oy + 20}" fill="#64748b" font-size="10.5">${escapeXml(o.code)} · ${escapeXml(o.statusLabel)}${overdue ? ' [逾期]' : ''}</text>` +
-          `<text x="${g.orderX + 12}" y="${oy + 38}" fill="#0f172a" font-size="13" font-weight="700">${escapeXml(clipText(o.title, 18))}</text>` +
+        `<g opacity="${focusing && !isOrderHighlighted ? '0.32' : '1'}">` +
+          `<rect x="${g.orderX}" y="${oy}" width="${g.orderW}" height="${op.nodeH}" rx="12" fill="${cardBg}" stroke="${stroke}" stroke-width="${isSelected ? 2.2 : 1.3}"/>` +
+          `<text x="${g.orderX + 14}" y="${oy + 21}" fill="#94a3b8" font-size="10.5">${escapeXml(o.code)} · ${escapeXml(o.statusLabel)}${overdue ? ' [逾期]' : ''}</text>` +
+          `<text x="${g.orderX + 14}" y="${oy + 40}" fill="#f8fafc" font-size="13" font-weight="700">${escapeXml(clipText(o.title, 20))}</text>` +
           (isSelected
-            ? `<text x="${g.orderX + 12}" y="${oy + 64}" fill="#475569" font-size="11">客户：${escapeXml(clipText(o.customerName, 16))}</text>` +
-              `<text x="${g.orderX + 12}" y="${oy + 84}" fill="#475569" font-size="11">发货：${o.shippedSets.toLocaleString()} / ${o.totalSets.toLocaleString()} 套</text>` +
+            ? `<text x="${g.orderX + 14}" y="${oy + 68}" fill="#cbd5e1" font-size="11">客户：${escapeXml(clipText(o.customerName, 18))}</text>` +
+              `<text x="${g.orderX + 14}" y="${oy + 88}" fill="#cbd5e1" font-size="11">发货：${o.shippedSets.toLocaleString()} / ${o.totalSets.toLocaleString()} 套</text>` +
               amountLine +
-              `<text x="${g.orderX + 12}" y="${oy + 124}" fill="#475569" font-size="11">预计出货：${escapeXml(o.expectedShipDate ?? '未填')}</text>`
-            : `<text x="${g.orderX + 12}" y="${oy + 50}" fill="#64748b" font-size="10.5">${escapeXml(clipText(o.customerName, 8))} · ${o.totalSets.toLocaleString()} 套</text>`) +
+              `<text x="${g.orderX + 14}" y="${oy + 128}" fill="#cbd5e1" font-size="11">预计出货：${escapeXml(o.expectedShipDate ?? '未填')}</text>`
+            : `<text x="${g.orderX + 14}" y="${oy + 53}" fill="#94a3b8" font-size="10.5">${escapeXml(clipText(o.customerName, 10))} · ${o.totalSets.toLocaleString()} 套</text>`) +
           `</g>`,
       )
 
       if (isSelected && input.detail) {
         const cy = op.centerY
-        const catTotal =
-          input.detail.categories.length * (g.categoryH + g.categoryGap) - g.categoryGap
-        let catY = cy - catTotal / 2
-        for (const cat of input.detail.categories) {
-          const catCenterY = catY + g.categoryH / 2
+        const catPlacements = computeCategoryPlacements(input.detail, input.openCategory, cy)
+        for (const cp of catPlacements) {
+          const cat = cp.category
           const catColor = EXPORT_CATEGORY_COLORS[cat.key]
-          const isOpen = cat.key === input.openCategory
           const warnCount = countCategoryWarnings(cat)
           lines.push(
-            `<path d="${svgBezier(g.orderX + g.orderW, cy, g.categoryX, catCenterY)}" fill="none" stroke="${catColor}" stroke-width="${isOpen ? 3 : 2}" opacity="${isOpen ? '0.9' : '0.55'}"/>`,
+            `<path d="${svgBezier(g.orderX + g.orderW, cy, g.categoryX, cp.centerY)}" fill="none" stroke="${catColor}" stroke-width="${cp.isOpen ? 3 : 2}" opacity="${cp.isOpen ? '0.95' : '0.55'}"/>`,
           )
           boxes.push(
             `<g>` +
-              `<rect x="${g.categoryX}" y="${catY}" width="${g.categoryW}" height="${g.categoryH}" rx="10" fill="#ffffff" stroke="${warnCount > 0 && !isOpen ? '#dc2626' : catColor}" stroke-width="${isOpen ? 2.2 : 1.4}"/>` +
-              `<circle cx="${g.categoryX + 14}" cy="${catY + 22}" r="4.5" fill="${catColor}"/>` +
-              `<text x="${g.categoryX + 24}" y="${catY + 19}" fill="#0f172a" font-size="12.5" font-weight="700">${escapeXml(cat.name)}${warnCount > 0 ? ` (${warnCount}注意)` : ''}</text>` +
-              `<text x="${g.categoryX + 24}" y="${catY + 35}" fill="#64748b" font-size="10.5">${escapeXml(clipText(cat.summary, 18))}</text>` +
+              `<rect x="${g.categoryX}" y="${cp.y}" width="${g.categoryW}" height="${g.categoryH}" rx="12" fill="${cardBg}" stroke="${warnCount > 0 && !cp.isOpen ? '#f43f5e' : catColor}" stroke-width="${cp.isOpen ? 2.2 : 1.4}"/>` +
+              `<circle cx="${g.categoryX + 15}" cy="${cp.centerY}" r="4.5" fill="${catColor}"/>` +
+              `<text x="${g.categoryX + 26}" y="${cp.y + 21}" fill="#f8fafc" font-size="12.5" font-weight="700">${escapeXml(cat.name)}${warnCount > 0 ? ` (${warnCount}注意)` : ''}</text>` +
+              `<text x="${g.categoryX + 26}" y="${cp.y + 38}" fill="#94a3b8" font-size="10.5">${escapeXml(clipText(cat.summary, 18))}</text>` +
               `</g>`,
           )
-          if (isOpen) {
-            const leafTotal = cat.leaves.length * (g.leafH + g.leafGap) - g.leafGap
-            let leafY = cy - leafTotal / 2
-            for (const leaf of cat.leaves) {
-              const leafCenterY = leafY + g.leafH / 2
-              lines.push(
-                `<path d="${svgBezier(g.categoryX + g.categoryW, catCenterY, g.leafX, leafCenterY)}" fill="none" stroke="${catColor}" stroke-width="1.8" opacity="0.65"/>`,
-              )
-              boxes.push(
-                `<g>` +
-                  `<rect x="${g.leafX}" y="${leafY}" width="${g.leafW}" height="${g.leafH}" rx="10" fill="#ffffff" stroke="${leaf.warn ? '#dc2626' : '#cbd5e1'}" stroke-width="1.3"/>` +
-                  `<text x="${g.leafX + 10}" y="${leafY + 17}" fill="${leaf.warn ? '#dc2626' : '#0f172a'}" font-size="11.5" font-weight="600">${escapeXml(clipText(leaf.title, 22))}</text>` +
-                  `<text x="${g.leafX + 10}" y="${leafY + 33}" fill="#64748b" font-size="10.5">${escapeXml(clipText(leaf.sub, 28))}</text>` +
-                  `</g>`,
-              )
-              leafY += g.leafH + g.leafGap
-            }
+          for (const lp of cp.leaves) {
+            const leaf = lp.leaf
+            lines.push(
+              `<path d="${svgBezier(g.categoryX + g.categoryW, cp.centerY, g.leafX, lp.centerY)}" fill="none" stroke="${catColor}" stroke-width="1.8" opacity="0.7"/>`,
+            )
+            boxes.push(
+              `<g>` +
+                `<rect x="${g.leafX}" y="${lp.y}" width="${g.leafW}" height="${g.leafH}" rx="11" fill="${cardBg}" stroke="${leaf.warn ? '#f43f5e' : '#334155'}" stroke-width="1.3"/>` +
+                `<text x="${g.leafX + 12}" y="${lp.y + 19}" fill="${leaf.warn ? '#fda4af' : '#f8fafc'}" font-size="11.5" font-weight="600">${escapeXml(clipText(leaf.title, 26))}</text>` +
+                `<text x="${g.leafX + 12}" y="${lp.y + 36}" fill="#94a3b8" font-size="10.5">${escapeXml(clipText(leaf.sub, 34))}</text>` +
+                `</g>`,
+            )
           }
-          catY += g.categoryH + g.categoryGap
         }
       }
     }
@@ -812,7 +995,8 @@ export function buildMindmapExportSvg(input: {
 
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">` +
-    `<rect width="${width}" height="${height}" fill="#ffffff"/>` +
+    `<defs><linearGradient id="mm-export-bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${bgFrom}"/><stop offset="55%" stop-color="${bgMid}"/><stop offset="100%" stop-color="${bgTo}"/></linearGradient></defs>` +
+    `<rect width="${width}" height="${height}" fill="url(#mm-export-bg)"/>` +
     lines.join('') +
     boxes.join('') +
     `</svg>`

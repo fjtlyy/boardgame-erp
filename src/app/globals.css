@@ -155,3 +155,138 @@
     page-break-inside: avoid;
   }
 }
+
+/* ─── 订单思维导图动效（流光金边 / 开灯暖光 / 心率脉冲 / 能量连线） ─────────────── */
+@property --mm-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes mm-gold-spin {
+  to {
+    --mm-angle: 360deg;
+  }
+}
+
+@keyframes mm-lamp-breathe {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1px rgba(251, 191, 36, 0.35),
+      0 0 22px rgba(245, 158, 11, 0.42),
+      0 0 46px rgba(217, 119, 6, 0.22),
+      inset 0 1px 0 rgba(254, 243, 199, 0.45);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1px rgba(253, 224, 71, 0.65),
+      0 0 32px rgba(251, 191, 36, 0.68),
+      0 0 64px rgba(245, 158, 11, 0.34),
+      inset 0 1px 0 rgba(254, 243, 199, 0.68);
+  }
+}
+
+@keyframes mm-heartbeat-ring {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.85;
+  }
+  55% {
+    transform: scale(2.15);
+    opacity: 0.18;
+  }
+  100% {
+    transform: scale(2.55);
+    opacity: 0;
+  }
+}
+
+@keyframes mm-path-flow {
+  from {
+    stroke-dashoffset: 36;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes mm-overdue-pulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1px rgba(244, 63, 94, 0.45),
+      0 0 14px rgba(244, 63, 94, 0.2);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1px rgba(251, 113, 133, 0.8),
+      0 0 22px rgba(244, 63, 94, 0.38);
+  }
+}
+
+.mm-group-selected {
+  position: relative;
+  background:
+    radial-gradient(125% 110% at 50% 10%, rgba(254, 243, 199, 0.3), rgba(245, 158, 11, 0.12) 48%, rgba(15, 23, 42, 0.94) 100%);
+  border-color: transparent !important;
+  animation: mm-lamp-breathe 2.4s ease-in-out infinite;
+}
+
+.mm-group-selected::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 2.5px;
+  background: conic-gradient(
+    from var(--mm-angle),
+    #b45309 0deg,
+    #f59e0b 65deg,
+    #fef08a 125deg,
+    #ffffff 145deg,
+    #fbbf24 185deg,
+    #92400e 260deg,
+    #fde047 325deg,
+    #b45309 360deg
+  );
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+  animation: mm-gold-spin 3.6s linear infinite;
+}
+
+.mm-beacon-ring {
+  animation: mm-heartbeat-ring 1.65s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.mm-path-flow {
+  stroke-dasharray: 8 10;
+  animation: mm-path-flow 1.15s linear infinite;
+}
+
+.mm-overdue-pulse {
+  animation: mm-overdue-pulse 2.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mm-group-selected {
+    animation: none;
+    border-color: #fbbf24 !important;
+    box-shadow:
+      0 0 0 2px rgba(251, 191, 36, 0.5),
+      0 0 24px rgba(245, 158, 11, 0.35);
+  }
+  .mm-group-selected::before,
+  .mm-beacon-ring,
+  .mm-path-flow,
+  .mm-overdue-pulse {
+    animation: none;
+  }
+}

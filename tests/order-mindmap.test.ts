@@ -22,8 +22,10 @@ import {
   assistantCardToMindmapOrder,
   buildMindmapDetail,
   buildMindmapExportSvg,
+  computeCategoryPlacements,
   computeFitTransform,
   computeFocusTransform,
+  computeGroupFocusTransform,
   computeMindmapLayout,
   countCategoryWarnings,
   defaultCollapsedGroupKeys,
@@ -31,9 +33,11 @@ import {
   groupMindmapOrders,
   isMindmapOrderOverdue,
   MINDMAP_GEOMETRY,
+  mindmapSelectedBlockHeight,
   type MindmapDetailInput,
   type MindmapOrder,
   pinchTransform,
+  sortMindmapGroupsOrders,
   summarizeMindmapGroup,
   zoomTransformAtPoint,
 } from '@/lib/order-mindmap'
@@ -292,8 +296,8 @@ describe('buildMindmapDetail', () => {
     expect(detail.categories[3].leaves[0].warn).toBe(true)
   })
 
-  it('部件过多时截断并给出更多入口', () => {
-    const many = Array.from({ length: 15 }, (_, i) => ({
+  it('部件/拆单/发货批次/缺文件提醒均全量展示不截断', () => {
+    const manyComponents = Array.from({ length: 15 }, (_, i) => ({
       id: `c${i}`,
       label: `部件${i}`,
       productName: null,
@@ -301,10 +305,46 @@ describe('buildMindmapDetail', () => {
       quantityPerSet: 1,
       productSets: 100,
     }))
-    const detail = buildMindmapDetail(detailInput({ components: many }))
-    const leaves = detail.categories[0].leaves
-    expect(leaves).toHaveLength(13)
-    expect(leaves[12].title).toBe('另有 3 项')
+    const manySubcontracts = Array.from({ length: 12 }, (_, i) => ({
+      id: `s${i}`,
+      code: `SC-${i}`,
+      supplierName: `供应商${i}`,
+      statusLabel: '生产中',
+      expectedDelivery: '2026-12-20',
+      componentLabels: [`部件${i}`],
+      overdue: false,
+    }))
+    const manyShipments = Array.from({ length: 10 }, (_, i) => ({
+      id: `sh${i}`,
+      code: `SH-${i}`,
+      batchNo: i + 1,
+      statusLabel: '已计划',
+      shipDate: '2026-12-22',
+      carrier: null,
+      trackingNo: null,
+      totalQuantity: 500,
+    }))
+    const manyMissing = Array.from({ length: 10 }, (_, i) => `游戏A · 部件${i} 缺图稿`)
+    const detail = buildMindmapDetail(
+      detailInput({
+        components: manyComponents,
+        subcontracts: manySubcontracts,
+        shipments: manyShipments,
+        files: {
+          migrated: true,
+          countsByCategory: [{ category: 'artwork', label: '图稿', count: 2 }],
+          totalCurrent: 2,
+          missingLabels: manyMissing,
+        },
+      }),
+    )
+    expect(detail.categories[0].leaves).toHaveLength(15)
+    expect(detail.categories[1].leaves).toHaveLength(12)
+    expect(detail.categories[2].leaves).toHaveLength(10)
+    expect(detail.categories[3].leaves).toHaveLength(11)
+    expect(detail.categories.flatMap((c) => c.leaves).some((l) => l.title.startsWith('另有'))).toBe(
+      false,
+    )
   })
 })
 
@@ -477,7 +517,7 @@ describe('导图优化：风险汇总、筛选、默认折叠、缩放数学与�
     expect(compactFocus.scale).toBeGreaterThan(0.5)
   })
 
-  it('buildMindmapExportSvg 生成合法转义的完整矢量 SVG', () => {
+  it('buildMindmapExportSvg 生成合法转义的完整矢量 SVG（支持深空/深海主题与 2 级选中态）', () => {
     const specialOrders = [order({ id: '1', title: '桌游 <A & B>' })]
     const groups = groupMindmapOrders(specialOrders, 'customer')
     const detail = buildMindmapDetail(detailInput())
@@ -486,7 +526,7 @@ describe('导图优化：风险汇总、筛选、默认折叠、缩放数学与�
       collapsedKeys: new Set(),
       selectedId: '1',
       detail,
-      openCategory: 'components',
+      openCategory: 'all',
     })
     const svg = buildMindmapExportSvg({
       centerTitle: '订单 & 进度',
@@ -494,14 +534,102 @@ describe('导图优化：风险汇总、筛选、默认折叠、缩放数学与�
       layout,
       today: '2026-12-18',
       selectedId: '1',
+      selectedGroupKey: groups[0].key,
       detail,
-      openCategory: 'components',
+      openCategory: 'all',
       showAmount: true,
+      theme: 'ocean',
     })
     expect(svg).toContain('<svg xmlns="http://www.w3.org/2000/svg"')
     expect(svg).toContain('订单 &amp; 进度')
     expect(svg).toContain('桌游 &lt;A &amp; B&gt;')
     expect(svg).toContain('游戏 / 部件')
+    expect(svg).toContain('#020b16')
+    expect(svg).toContain('#fbbf24')
+  })
+
+  it('computeCategoryPlacements 在 all 模式下展开全部 5 个分类且纵向不重叠', () => {
+    const detail = buildMindmapDetail(detailInput())
+    const placements = computeCategoryPlacements(detail, 'all', 400)
+    expect(placements).toHaveLength(5)
+    expect(placements.every((p) => p.isOpen)).toBe(true)
+    const blockH = mindmapSelectedBlockHeight(detail, 'all')
+    expect(blockH).toBeGreaterThan(mindmapSelectedBlockHeight(detail, 'components'))
+    for (let i = 1; i < placements.length; i++) {
+      expect(placements[i].y).toBeGreaterThan(placements[i - 1].y)
+    }
+  })
+
+  it('computeGroupFocusTransform 正确聚焦 2 级分组及子订单区域', () => {
+    const groups = groupMindmapOrders(ORDERS, 'customer')
+    const layout = computeMindmapLayout({
+      groups,
+      selectedId: null,
+      detail: null,
+      openCategory: 'components',
+    })
+    const t = computeGroupFocusTransform({
+      viewW: 1000,
+      viewH: 600,
+      group: layout.groups[0],
+    })
+    expect(t.scale).toBeGreaterThanOrEqual(0.28)
+    expect(t.scale).toBeLessThanOrEqual(1.05)
+  })
+})
+
+describe('sortMindmapGroupsOrders', () => {
+  const sampleOrders: MindmapOrder[] = [
+    order({ id: 'a1', customerName: '客户甲', totalSets: 2000, expectedShipDate: '2027-02-01' }),
+    order({ id: 'a2', customerName: '客户甲', totalSets: 9000, expectedShipDate: null }),
+    order({ id: 'a3', customerName: '客户甲', totalSets: 5000, expectedShipDate: '2026-12-01' }), // 逾期
+    order({ id: 'b1', customerName: '客户乙', totalSets: 3000, expectedShipDate: '2027-01-10' }),
+  ]
+
+  it('default 保持原顺序且不修改原数组', () => {
+    const groups = groupMindmapOrders(sampleOrders, 'customer')
+    const sorted = sortMindmapGroupsOrders(groups, { sortBy: 'default', today: '2026-12-18' })
+    expect(sorted[0].orders.map((o) => o.id)).toEqual(['a1', 'a2', 'a3'])
+  })
+
+  it('overdue_first 将逾期订单置顶并按交期升序', () => {
+    const groups = groupMindmapOrders(sampleOrders, 'customer')
+    const sorted = sortMindmapGroupsOrders(groups, {
+      sortBy: 'overdue_first',
+      today: '2026-12-18',
+      groupKey: 'c:客户甲',
+    })
+    expect(sorted[0].orders.map((o) => o.id)).toEqual(['a3', 'a1', 'a2'])
+  })
+
+  it('ship_date 按预计出货日升序、未填排最后；sets_desc 按套数降序', () => {
+    const groups = groupMindmapOrders(sampleOrders, 'customer')
+    const byDate = sortMindmapGroupsOrders(groups, {
+      sortBy: 'ship_date',
+      today: '2026-12-18',
+      groupKey: 'c:客户甲',
+    })
+    expect(byDate[0].orders.map((o) => o.id)).toEqual(['a3', 'a1', 'a2'])
+
+    const bySets = sortMindmapGroupsOrders(groups, {
+      sortBy: 'sets_desc',
+      today: '2026-12-18',
+      groupKey: 'c:客户甲',
+    })
+    expect(bySets[0].orders.map((o) => o.id)).toEqual(['a2', 'a3', 'a1'])
+  })
+
+  it('groupOverdueOnly 仅过滤目标分组逾期订单并重算 totalSets', () => {
+    const groups = groupMindmapOrders(sampleOrders, 'customer')
+    const filtered = sortMindmapGroupsOrders(groups, {
+      sortBy: 'default',
+      today: '2026-12-18',
+      groupKey: 'c:客户甲',
+      groupOverdueOnly: true,
+    })
+    expect(filtered[0].orders.map((o) => o.id)).toEqual(['a3'])
+    expect(filtered[0].totalSets).toBe(5000)
+    expect(filtered[1].orders.map((o) => o.id)).toEqual(['b1'])
   })
 })
 
@@ -547,5 +675,52 @@ describe('服务端 getOrderMindmapDetail（kindCode 对齐与并行加载）', 
     )
     const dies = detail!.categories.find((c) => c.key === 'dies')
     expect(dies?.leaves.some((l) => l.id === 'die:card:63x88')).toBe(true)
+  })
+
+  it('刀线项目部件超过 6 个及卡牌尺寸超过 3 种时均不截断', async () => {
+    serverMocks.getOrder.mockResolvedValue({
+      id: 'ord-2',
+      code: 'ORD-002',
+      status: 'in_production',
+      components: {
+        items: ['57x87', '63x88', '70x120', '80x80'].map((sizeMm, idx) => ({
+          id: `card-${idx}`,
+          type: 'card',
+          kindCode: 'card',
+          alias: `牌组${idx}`,
+          productName: '桌游Y',
+          productSets: 500,
+          values: { sizeMm, quantity: 40 },
+        })),
+      },
+      subContracts: [],
+      shipments: [],
+    })
+    serverMocks.listOrderFiles.mockResolvedValue([])
+    serverMocks.missingComponentLabelsForOrder.mockResolvedValue([])
+    serverMocks.query.mockResolvedValue({
+      rows: Array.from({ length: 8 }, (_, i) => ({
+        project_name: '刀线项目',
+        name: `盒子${i}`,
+        game_name: '桌游Y',
+        template_id: 'tuck-box',
+        params: null,
+        quantity: 1,
+      })),
+    })
+    serverMocks.matchCardDies.mockResolvedValue({
+      result: {
+        kind: 'exact',
+        widthMm: 63,
+        heightMm: 88,
+        sameOrientation: [{ model: 'DIE' }],
+        swapped: [],
+      },
+    })
+
+    const detail = await getOrderMindmapDetail('ord-2')
+    const dies = detail!.categories.find((c) => c.key === 'dies')!
+    expect(dies.leaves.filter((l) => l.id.startsWith('die:project:'))).toHaveLength(8)
+    expect(dies.leaves.filter((l) => l.id.startsWith('die:card:'))).toHaveLength(4)
   })
 })

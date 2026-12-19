@@ -60,8 +60,7 @@ async function listLinkedDielineComponents(orderId: string): Promise<DielineComp
        FROM erp.dieline_projects p
        JOIN erp.dieline_project_components c ON c.project_id = p.id
        WHERE p.order_id = $1
-       ORDER BY p.updated_at DESC, c.sort_order
-       LIMIT 24`,
+       ORDER BY p.updated_at DESC, c.sort_order`,
       [orderId],
     )
     return r.rows
@@ -89,7 +88,7 @@ export async function getOrderMindmapDetail(orderId: string): Promise<MindmapDet
     id: it.id,
     label: labelByComponentId.get(it.id) ?? it.type,
     productName: it.productName ?? null,
-    spec: truncate(accessorySpecPlainText(it.type, it.values ?? {}), 72),
+    spec: truncate(accessorySpecPlainText(it.type, it.values ?? {}), 120),
     quantityPerSet:
       typeof it.values?.quantity === 'number' ? (it.values.quantity as number) : null,
     productSets: it.productSets ?? null,
@@ -145,9 +144,9 @@ export async function getOrderMindmapDetail(orderId: string): Promise<MindmapDet
     count: currentFiles.filter((f) => f.category === category).length,
   }))
 
-  // 刀模：刀线项目部件 + 刀模类别文件 + 卡牌部件尺寸的现有刀模匹配
+  // 刀模：刀线项目部件 + 刀模类别文件 + 卡牌部件尺寸的现有刀模匹配（全量展示不截断）
   const dieLeaves: MindmapLeaf[] = []
-  for (const [i, c] of dielineComponents.slice(0, 6).entries()) {
+  for (const [i, c] of dielineComponents.entries()) {
     const dieModel =
       typeof c.params?.dieModel === 'string' && c.params.dieModel
         ? c.params.dieModel
@@ -164,16 +163,8 @@ export async function getOrderMindmapDetail(orderId: string): Promise<MindmapDet
         ]
           .filter(Boolean)
           .join(' · '),
-        90,
+        110,
       ),
-      href: '/tools/box-3d',
-    })
-  }
-  if (dielineComponents.length > 6) {
-    dieLeaves.push({
-      id: 'die:project:more',
-      title: `另有 ${dielineComponents.length - 6} 个刀线项目部件`,
-      sub: '到刀线工具查看关联项目',
       href: '/tools/box-3d',
     })
   }
@@ -207,7 +198,7 @@ export async function getOrderMindmapDetail(orderId: string): Promise<MindmapDet
     }
   }
   const cardMatchLeaves = await Promise.all(
-    [...cardSizes.values()].slice(0, 3).map(async (size): Promise<MindmapLeaf | null> => {
+    [...cardSizes.values()].map(async (size): Promise<MindmapLeaf | null> => {
       try {
         const { result } = await matchCardDies(size)
         return {
