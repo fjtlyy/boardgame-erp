@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { inflateRawSync } from 'node:zlib'
+import { deflateSync, inflateRawSync } from 'node:zlib'
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -105,7 +105,7 @@ describe('子合同精简规格与盒子判定', () => {
   })
 })
 
-describe('getSubContractPrintModel 图片仅放盒子图', () => {
+describe('getSubContractPrintModel 产品行选图盒子优先卡牌说明书兜底', () => {
   const baseHead = {
     order_id: 'ord-1',
     sc_id: 'sc-1',
@@ -134,7 +134,7 @@ describe('getSubContractPrintModel 图片仅放盒子图', () => {
     state.query.mockReset()
   })
 
-  it('整套游戏合并时：仅卡牌有图而盒子无图，imageUrl 为 null；盒子有图时只取盒子图', async () => {
+  it('整套游戏合并时：盒子无图用卡牌图兜底；盒子有订单文件图时优先盒子并嵌入字节', async () => {
     const bom = {
       items: [
         {
@@ -184,7 +184,9 @@ describe('getSubContractPrintModel 图片仅放盒子图', () => {
     const noBoxImgModel = await getSubContractPrintModel('sc-1')
     expect(noBoxImgModel).not.toBeNull()
     expect(noBoxImgModel!.lines).toHaveLength(1)
-    expect(noBoxImgModel!.lines[0].imageUrl).toBeNull()
+    expect(noBoxImgModel!.lines[0].imageUrl).toBe('https://img/card.png')
+    expect(noBoxImgModel!.lines[0].image).toBeNull()
+    expect(noBoxImgModel!.lines[0].imageNote).toContain('外部链接')
     expect(noBoxImgModel!.lines[0].specText).toContain('外盒：外尺寸：300x300x80')
     expect(noBoxImgModel!.lines[0].specText).toContain('主牌：尺寸：63x88')
 
@@ -201,17 +203,34 @@ describe('getSubContractPrintModel 图片仅放盒子图', () => {
           ],
         }
       }
+      if (sql.includes('COALESCE(f.content')) {
+        return { rows: [{ content: makePng(200, 100) }] }
+      }
       if (sql.includes('FROM erp.order_files')) {
-        return { rows: [{ id: 'file-box-1', component_id: 'box-1' }] }
+        return {
+          rows: [
+            {
+              id: 'file-box-1',
+              component_id: 'box-1',
+              file_name: 'box.png',
+              mime_type: 'image/png',
+              size_bytes: 1234,
+              category: 'artwork',
+            },
+          ],
+        }
       }
       return { rows: [] }
     })
 
     const withBoxFileModel = await getSubContractPrintModel('sc-1')
     expect(withBoxFileModel!.lines[0].imageUrl).toBe('/api/order-files/file-box-1/download')
+    expect(withBoxFileModel!.lines[0].image?.type).toBe('png')
+    expect(withBoxFileModel!.lines[0].image?.widthPx).toBe(200)
+    expect(withBoxFileModel!.lines[0].imageNote).toBeNull()
   })
 
-  it('单独拆卡牌子合同时（即使卡牌带图）imageUrl 也为 null', async () => {
+  it('单独拆卡牌子合同时只用卡牌图，不借同游戏盒子图', async () => {
     const bom = {
       items: [
         {
@@ -258,9 +277,55 @@ describe('getSubContractPrintModel 图片仅放盒子图', () => {
 
     const cardOnlyModel = await getSubContractPrintModel('sc-1')
     expect(cardOnlyModel!.lines).toHaveLength(1)
-    expect(cardOnlyModel!.lines[0].imageUrl).toBeNull()
+    expect(cardOnlyModel!.lines[0].imageUrl).toBe('https://img/card.png')
   })
 })
+
+
+/** 合成最小合法 PNG（纯色），供 docx 贴图测试与样本生成 */
+export function makePng(width: number, height: number, rgb: [number, number, number] = [30, 90, 160]): Buffer {
+  const crcTable: number[] = []
+  for (let n = 0; n < 256; n++) {
+    let c = n
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+    crcTable[n] = c >>> 0
+  }
+  const crc32 = (buf: Buffer) => {
+    let c = 0xffffffff
+    for (const b of buf) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8)
+    return (c ^ 0xffffffff) >>> 0
+  }
+  const chunk = (type: string, data: Buffer) => {
+    const len = Buffer.alloc(4)
+    len.writeUInt32BE(data.length)
+    const body = Buffer.concat([Buffer.from(type, 'ascii'), data])
+    const crc = Buffer.alloc(4)
+    crc.writeUInt32BE(crc32(body))
+    return Buffer.concat([len, body, crc])
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(width, 0)
+  ihdr.writeUInt32BE(height, 4)
+  ihdr[8] = 8 // bit depth
+  ihdr[9] = 2 // RGB
+  const raw = Buffer.alloc(height * (1 + width * 3))
+  for (let y = 0; y < height; y++) {
+    const rowStart = y * (1 + width * 3)
+    raw[rowStart] = 0
+    for (let x = 0; x < width; x++) {
+      const o = rowStart + 1 + x * 3
+      raw[o] = rgb[0]
+      raw[o + 1] = rgb[1]
+      raw[o + 2] = rgb[2]
+    }
+  }
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0)),
+  ])
+}
 
 function readZipEntries(zipBuf: Buffer): Map<string, Buffer> {
   const entries = new Map<string, Buffer>()
@@ -347,6 +412,9 @@ describe('子合同页眉页脚与 DOCX 导出', () => {
         productLabel: '天地盖外盒',
         specText: '外尺寸：300x300x80；纸张克重：157g铜版纸；印刷要求：四色；表面处理：哑膜',
         imageUrl: null,
+        image: null,
+        imageNote: '无图片',
+        imageCandidates: [],
         unitPriceIncTax: 12,
         lineTotalIncTax: 12000,
       },
@@ -383,4 +451,73 @@ describe('子合同页眉页脚与 DOCX 导出', () => {
     expect(mediaFiles.length).toBeGreaterThan(0)
     expect(mediaFiles.some((k) => k.endsWith('.png'))).toBe(true)
   })
+  it('产品明细真实图片统一展示框嵌入，无图显示无图片', async () => {
+    const line = (over: Partial<SubContractPrintModel['lines'][number]>) => ({
+      ...sampleModel.lines[0],
+      ...over,
+    })
+    const model: SubContractPrintModel = {
+      ...sampleModel,
+      lines: [
+        line({
+          componentId: 'g1-box',
+          productLabel: '游戏甲',
+          image: {
+            data: makePng(400, 200, [200, 40, 40]),
+            type: 'png',
+            widthPx: 400,
+            heightPx: 200,
+            alt: '游戏甲 外盒',
+            sourceLabel: 'a.png',
+          },
+          imageNote: null,
+        }),
+        line({
+          componentId: 'g2-box',
+          productLabel: '游戏乙',
+          image: {
+            data: makePng(200, 400, [40, 160, 60]),
+            type: 'png',
+            widthPx: 200,
+            heightPx: 400,
+            alt: '游戏乙 外盒',
+            sourceLabel: 'b.png',
+          },
+          imageNote: null,
+        }),
+        line({
+          componentId: 'g3-box',
+          productLabel: '游戏丙',
+          image: {
+            data: makePng(300, 300, [40, 80, 200]),
+            type: 'png',
+            widthPx: 300,
+            heightPx: 300,
+            alt: '游戏丙 外盒',
+            sourceLabel: 'c.png',
+          },
+          imageNote: null,
+        }),
+        line({ componentId: 'g4-box', productLabel: '游戏丁', image: null, imageNote: '无图片' }),
+      ],
+    }
+    const buf = await buildSubContractDocxBuffer(model)
+    const entries = readZipEntries(buf)
+    const media = Array.from(entries.keys()).filter((k) => k.startsWith('word/media/'))
+    // 页眉 Logo 1 张 + 产品图 3 张
+    expect(media).toHaveLength(4)
+    const docXml = entries.get('word/document.xml')?.toString('utf8') ?? ''
+    expect(docXml).not.toContain('见图片 URL')
+    expect(docXml).toContain('无图片')
+    const extents = [...docXml.matchAll(/<wp:extent cx="(\d+)" cy="(\d+)"/g)].map((m) => [
+      Number(m[1]),
+      Number(m[2]),
+    ])
+    expect(extents).toHaveLength(3)
+    // 统一 24mm 方框：长边均为 90px*9525 EMU，短边等比 45px
+    expect(extents).toContainEqual([90 * 9525, 45 * 9525])
+    expect(extents).toContainEqual([45 * 9525, 90 * 9525])
+    expect(extents).toContainEqual([90 * 9525, 90 * 9525])
+  })
+
 })

@@ -34,11 +34,38 @@ import {
 } from '@/lib/export-supply-contract-boilerplate'
 import {
   accessorySpecFirstImageUrl,
-  isBoxAccessoryComponent,
   subcontractAccessorySpecPlainText,
 } from '@/lib/accessory-spec-summary'
+import { resolveComponentKind } from '@/lib/component-kind'
+import {
+  fitImageInBox,
+  inspectDocxImage,
+  isWebpImage,
+  SUBCONTRACT_DOCX_IMAGE_MAX_BYTES,
+  type DocxImageType,
+} from '@/lib/docx-image'
 import { query } from '@/lib/db'
 import { requireUser } from '@/server/auth'
+
+export type SubContractPrintImage = {
+  data: Buffer
+  type: DocxImageType
+  /** 原图素尺寸，嵌入时等比放入统一展示框 */
+  widthPx: number
+  heightPx: number
+  alt: string
+  sourceLabel: string
+}
+
+export type SubContractImageCandidate = {
+  componentId: string
+  kindCode: string
+  alias: string
+  fileId: string | null
+  url: string | null
+  fileName: string | null
+  sizeBytes: number | null
+}
 
 export type SubContractPrintLine = {
   componentId: string
@@ -53,6 +80,11 @@ export type SubContractPrintLine = {
   /** 产品名称、规格 — 纯文本 */
   specText: string
   imageUrl: string | null
+  /** Word 合同嵌入的真实图片字节（统一展示框等比缩放） */
+  image: SubContractPrintImage | null
+  /** 无图/格式不支持/过大/外部链接时的明确占位说明 */
+  imageNote: string | null
+  imageCandidates: SubContractImageCandidate[]
   unitPriceIncTax: number | null
   lineTotalIncTax: number | null
 }
@@ -138,32 +170,85 @@ function isFullProductGroupAllocated(bom: ComponentsBom, group: string, subCompo
   return groupItems.every((x) => subComponentIds.has(x.id))
 }
 
-function resolveBoxImageUrl(
-  it: ComponentItem,
-  boxFileImageByComponentId: ReadonlyMap<string, string>,
-): string | null {
-  const vals = (it.values ?? {}) as Record<string, unknown>
-  if (!isBoxAccessoryComponent({
+export type SubContractOrderFileImageMeta = {
+  id: string
+  componentId: string
+  fileName: string | null
+  mimeType: string | null
+  sizeBytes: number | null
+  category: string | null
+}
+
+const IMAGE_KIND_PRIORITY: Record<string, number> = { box: 0, card: 1, manual: 2 }
+
+function componentKindCode(it: ComponentItem): string {
+  return resolveComponentKind({
     type: it.type,
     kindCode: (it as { kindCode?: string | null }).kindCode ?? null,
     alias: it.alias ?? null,
-    values: vals,
-  })) {
-    return null
-  }
-  return accessorySpecFirstImageUrl(vals) ?? boxFileImageByComponentId.get(it.id) ?? null
+    values: (it.values ?? {}) as Record<string, unknown>,
+  }).kindCode
 }
 
-function resolveGroupBoxImageUrl(
+/**
+ * 产品行选图：同游戏内盒子优先，其次卡牌、说明书，再其他部件；
+ * 每部件先订单文件当前版图片（样图>图稿>其他，查询已排序），
+ * 再扩展属性图片。只在本游戏部件内选，绝不串其他游戏。
+ */
+function resolveImageCandidates(
   bom: ComponentsBom,
-  group: string,
-  boxFileImageByComponentId: ReadonlyMap<string, string>,
-): string | null {
-  for (const it of bomItemsInProductGroup(bom, group)) {
-    const img = resolveBoxImageUrl(it, boxFileImageByComponentId)
-    if (img) return img
+  it: ComponentItem,
+  subComponentIds: Set<string>,
+  fileImagesByComponentId: ReadonlyMap<string, SubContractOrderFileImageMeta[]>,
+): SubContractImageCandidate[] {
+  const group = productGroupKey(it)
+  // 整套外发时在本游戏全部部件内按盒子>卡牌>说明书选图；
+  // 部分拆分时只用本行部件的图，不借同游戏未外发部件冒充本行产品图
+  const scope =
+    group && isFullProductGroupAllocated(bom, group, subComponentIds)
+      ? bomItemsInProductGroup(bom, group)
+      : [it]
+  const ordered = scope
+    .map((item, index) => ({ item, index, kindCode: componentKindCode(item) }))
+    .sort((a, b) => {
+      const pa = IMAGE_KIND_PRIORITY[a.kindCode] ?? 3
+      const pb = IMAGE_KIND_PRIORITY[b.kindCode] ?? 3
+      if (pa !== pb) return pa - pb
+      const allocA = subComponentIds.has(a.item.id) ? 0 : 1
+      const allocB = subComponentIds.has(b.item.id) ? 0 : 1
+      if (allocA !== allocB) return allocA - allocB
+      return a.index - b.index
+    })
+  const out: SubContractImageCandidate[] = []
+  for (const { item, kindCode } of ordered) {
+    const vals = (item.values ?? {}) as Record<string, unknown>
+    const alias =
+      item.alias ?? (typeof vals.alias === 'string' && vals.alias.trim() ? vals.alias : kindCode)
+    for (const f of fileImagesByComponentId.get(item.id) ?? []) {
+      out.push({
+        componentId: item.id,
+        kindCode,
+        alias,
+        fileId: f.id,
+        url: `/api/order-files/${f.id}/download`,
+        fileName: f.fileName,
+        sizeBytes: f.sizeBytes,
+      })
+    }
+    const extUrl = accessorySpecFirstImageUrl(vals)
+    if (extUrl) {
+      out.push({
+        componentId: item.id,
+        kindCode,
+        alias,
+        fileId: null,
+        url: extUrl,
+        fileName: null,
+        sizeBytes: null,
+      })
+    }
   }
-  return null
+  return out
 }
 
 function buildFullProductSpecBlock(bom: ComponentsBom, group: string): string {
@@ -188,8 +273,14 @@ function buildProductLabelAndSpec(
   bom: ComponentsBom,
   it: ComponentItem,
   subComponentIds: Set<string>,
-  boxFileImageByComponentId: ReadonlyMap<string, string>,
-): { alias: string; productLabel: string; specText: string; imageUrl: string | null } {
+  fileImagesByComponentId: ReadonlyMap<string, SubContractOrderFileImageMeta[]>,
+): {
+  alias: string
+  productLabel: string
+  specText: string
+  imageUrl: string | null
+  imageCandidates: SubContractImageCandidate[]
+} {
   const vals = (it.values ?? {}) as Record<string, unknown>
   const alias =
     it.alias ??
@@ -225,16 +316,15 @@ function buildProductLabelAndSpec(
     specText = `${alias}：${subcontractAccessorySpecPlainText(it.type, vals)}`
   }
 
-  const imageUrl =
-    group && fullGroupInSub
-      ? resolveGroupBoxImageUrl(bom, group, boxFileImageByComponentId)
-      : resolveBoxImageUrl(it, boxFileImageByComponentId)
+  const imageCandidates = resolveImageCandidates(bom, it, subComponentIds, fileImagesByComponentId)
+  const imageUrl = imageCandidates[0]?.url ?? null
 
   return {
     alias,
     productLabel,
     specText,
     imageUrl,
+    imageCandidates,
   }
 }
 
@@ -242,7 +332,7 @@ function resolveComponentMeta(
   components: ComponentsBom,
   componentId: string,
   subComponentIds: Set<string>,
-  boxFileImageByComponentId: ReadonlyMap<string, string>,
+  fileImagesByComponentId: ReadonlyMap<string, SubContractOrderFileImageMeta[]>,
 ): {
   alias: string
   type: string
@@ -251,6 +341,7 @@ function resolveComponentMeta(
   productLabel: string
   specText: string
   imageUrl: string | null
+  imageCandidates: SubContractImageCandidate[]
 } {
   const it = findBomItem(components, componentId)
   if (!it) {
@@ -262,6 +353,7 @@ function resolveComponentMeta(
       productLabel: componentId.slice(0, 8),
       specText: '—',
       imageUrl: null,
+      imageCandidates: [],
     }
   }
   const vals = (it.values ?? {}) as Record<string, unknown>
@@ -272,11 +364,11 @@ function resolveComponentMeta(
         ? it.quantity
         : 1
   const sku = typeof vals.sku === 'string' && vals.sku.trim() ? vals.sku.trim() : null
-  const { alias, productLabel, specText, imageUrl } = buildProductLabelAndSpec(
+  const { alias, productLabel, specText, imageUrl, imageCandidates } = buildProductLabelAndSpec(
     components,
     it,
     subComponentIds,
-    boxFileImageByComponentId,
+    fileImagesByComponentId,
   )
   return {
     alias,
@@ -286,6 +378,7 @@ function resolveComponentMeta(
     productLabel,
     specText,
     imageUrl,
+    imageCandidates,
   }
 }
 
@@ -337,6 +430,106 @@ function collapseFullProductGroupPrintLines(
   }
 
   return out
+}
+
+async function loadOrderFileImageBytes(orderId: string, fileId: string): Promise<Buffer | null> {
+  try {
+    const res = await query<{ content: Buffer | null }>(
+      `SELECT COALESCE(f.content, src.content) AS content
+       FROM erp.order_files f
+       LEFT JOIN erp.order_files src ON src.id = f.source_file_id
+       WHERE f.id = $1 AND f.order_id = $2 AND f.deleted_at IS NULL`,
+      [fileId, orderId],
+    )
+    const content = res.rows[0]?.content
+    return content ? Buffer.from(content) : null
+  } catch {
+    return null
+  }
+}
+
+function parseInternalOrderFileId(url: string): string | null {
+  const m = url.match(/^\/api\/order-files\/([^/]+)\/download(?:\?.*)?$/)
+  return m ? decodeURIComponent(m[1]) : null
+}
+
+function parseDataUrlImage(url: string): Buffer | null {
+  const m = url.match(/^data:image\/[a-z0-9.+-]+;base64,([a-z0-9+/=\s]+)$/i)
+  if (!m) return null
+  try {
+    return Buffer.from(m[1].replace(/\s/g, ''), 'base64')
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 为每行解析真实图片字节：订单文件当前版优先，扩展内链/data URL 次之；
+ * 外部 http(s) 链接不由服务端抓取（防 SSRF），明确占位请上传订单文件。
+ * 格式不支持/过大时尝试下一候选，全失败保留最具体的原因说明。
+ */
+async function resolveLineImages(
+  orderId: string,
+  lines: SubContractPrintLine[],
+): Promise<SubContractPrintLine[]> {
+  for (const ln of lines) {
+    let note: string | null = null
+    for (const cand of ln.imageCandidates) {
+      let data: Buffer | null = null
+      if (cand.fileId) {
+        if (cand.sizeBytes !== null && cand.sizeBytes > SUBCONTRACT_DOCX_IMAGE_MAX_BYTES) {
+          note = '图片超过10MB，未嵌入'
+          continue
+        }
+        data = await loadOrderFileImageBytes(orderId, cand.fileId)
+        if (!data) {
+          note = '图片文件读取失败'
+          continue
+        }
+      } else if (cand.url) {
+        const internalId = parseInternalOrderFileId(cand.url)
+        if (internalId) {
+          data = await loadOrderFileImageBytes(orderId, internalId)
+          if (!data) {
+            note = '图片文件读取失败'
+            continue
+          }
+        } else if (cand.url.startsWith('data:')) {
+          data = parseDataUrlImage(cand.url)
+          if (!data) {
+            note = '图片数据无法解析'
+            continue
+          }
+        } else {
+          note = '图片为外部链接，请上传订单文件后嵌入'
+          continue
+        }
+      }
+      if (!data || data.length === 0) continue
+      if (data.length > SUBCONTRACT_DOCX_IMAGE_MAX_BYTES) {
+        note = '图片超过10MB，未嵌入'
+        continue
+      }
+      const info = inspectDocxImage(data)
+      if (!info) {
+        note = isWebpImage(data) ? 'WebP图片暂不支持嵌入，请转PNG/JPG' : '图片格式不支持嵌入'
+        continue
+      }
+      ln.image = {
+        data,
+        type: info.type,
+        widthPx: info.widthPx,
+        heightPx: info.heightPx,
+        alt: `${ln.productLabel} ${cand.alias}`,
+        sourceLabel: cand.fileName ?? cand.alias,
+      }
+      ln.imageUrl = cand.url ?? ln.imageUrl
+      ln.imageNote = null
+      break
+    }
+    if (!ln.image) ln.imageNote = note ?? '无图片'
+  }
+  return lines
 }
 
 export async function getSubContractPrintModel(id: string): Promise<SubContractPrintModel | null> {
@@ -398,10 +591,17 @@ export async function getSubContractPrintModel(id: string): Promise<SubContractP
     [id],
   )
 
-  const boxFileImageByComponentId = new Map<string, string>()
+  const fileImagesByComponentId = new Map<string, SubContractOrderFileImageMeta[]>()
   try {
-    const fileRes = await query<{ id: string; component_id: string }>(
-      `SELECT id, component_id
+    const fileRes = await query<{
+      id: string
+      component_id: string
+      file_name: string | null
+      mime_type: string | null
+      size_bytes: string | number | null
+      category: string | null
+    }>(
+      `SELECT id, component_id, file_name, mime_type, size_bytes, category
        FROM erp.order_files
        WHERE order_id = $1
          AND is_current = true
@@ -412,9 +612,16 @@ export async function getSubContractPrintModel(id: string): Promise<SubContractP
       [row.order_id],
     )
     for (const f of fileRes.rows) {
-      if (!boxFileImageByComponentId.has(f.component_id)) {
-        boxFileImageByComponentId.set(f.component_id, `/api/order-files/${f.id}/download`)
-      }
+      const list = fileImagesByComponentId.get(f.component_id) ?? []
+      list.push({
+        id: f.id,
+        componentId: f.component_id,
+        fileName: f.file_name ?? null,
+        mimeType: f.mime_type ?? null,
+        sizeBytes: f.size_bytes === null || f.size_bytes === undefined ? null : Number(f.size_bytes),
+        category: f.category ?? null,
+      })
+      fileImagesByComponentId.set(f.component_id, list)
     }
   } catch {
     // 兼容未跑 0040 component_id 迁移的环境
@@ -427,7 +634,7 @@ export async function getSubContractPrintModel(id: string): Promise<SubContractP
       bom,
       r.component_id,
       subComponentIds,
-      boxFileImageByComponentId,
+      fileImagesByComponentId,
     )
     const per = meta.perSetQty > 0 ? meta.perSetQty : 1
     const sets = Math.floor(r.allocated_quantity / per)
@@ -446,6 +653,9 @@ export async function getSubContractPrintModel(id: string): Promise<SubContractP
       productLabel: meta.productLabel,
       specText: meta.specText,
       imageUrl: meta.imageUrl,
+      image: null,
+      imageNote: null,
+      imageCandidates: meta.imageCandidates,
       storedUnitPrice: storedUnit !== null && Number.isFinite(storedUnit) ? storedUnit : null,
     }
   })
@@ -540,7 +750,10 @@ export async function getSubContractPrintModel(id: string): Promise<SubContractP
     customerCode: row.cust_code,
     demandSide,
     supplySide,
-    lines: collapseFullProductGroupPrintLines(bom, lines, subComponentIds),
+    lines: await resolveLineImages(
+      row.order_id,
+      collapseFullProductGroupPrintLines(bom, lines, subComponentIds),
+    ),
   }
 }
 
@@ -551,15 +764,50 @@ export function formatContractMoney(currency: string, value: number | null): str
   return `${currency} ${s}`
 }
 
-function cellPara(text: string, bold = false) {
+function cellPara(
+  text: string,
+  bold = false,
+  opts?: { widthPct?: number; align?: (typeof AlignmentType)[keyof typeof AlignmentType] },
+) {
   const lines = (text === '' ? '\u00a0' : text).split('\n')
   return new TableCell({
+    width: opts?.widthPct ? { size: opts.widthPct, type: WidthType.PERCENTAGE } : undefined,
+    verticalAlign: VerticalAlign.CENTER,
     children: lines.map(
       (line) =>
         new Paragraph({
+          alignment: opts?.align,
           children: [new TextRun({ text: line === '' ? '\u00a0' : line, bold })],
         }),
     ),
+  })
+}
+
+/** 图片列：真实图片等比放入统一 24×24mm 展示框居中；无图明确占位 */
+function imageCell(ln: SubContractPrintLine) {
+  if (!ln.image) {
+    return cellPara(ln.imageNote ?? '无图片', false, {
+      widthPct: 16,
+      align: AlignmentType.CENTER,
+    })
+  }
+  const size = fitImageInBox(ln.image.widthPx, ln.image.heightPx)
+  return new TableCell({
+    width: { size: 16, type: WidthType.PERCENTAGE },
+    verticalAlign: VerticalAlign.CENTER,
+    children: [
+      new Paragraph({
+        alignment: AlignmentType.CENTER,
+        children: [
+          new ImageRun({
+            type: ln.image.type,
+            data: ln.image.data,
+            transformation: size,
+            altText: { title: ln.image.alt, description: ln.image.alt, name: ln.image.alt },
+          }),
+        ],
+      }),
+    ],
   })
 }
 
@@ -831,42 +1079,49 @@ export async function buildSubContractDocxBuffer(model: SubContractPrintModel): 
           )
         : '—'
 
+  const colWidthsPct = [24, 16, 12, 9, 7, 14, 18]
   const headerRow = new TableRow({
-    children: [
-      '产品名称、规格',
-      '图片',
-      '产品名称',
-      '数量',
-      '单位',
-      '单价（含税）',
-      '总金额',
-    ].map((t) => cellPara(t, true)),
+    tableHeader: true,
+    cantSplit: true,
+    children: ['产品名称、规格', '图片', '产品名称', '数量', '单位', '单价（含税）', '总金额'].map(
+      (t, i) =>
+        cellPara(t, true, {
+          widthPct: colWidthsPct[i],
+          align: i === 1 ? AlignmentType.CENTER : undefined,
+        }),
+    ),
   })
 
   const dataRows = model.lines.map(
     (ln) =>
       new TableRow({
+        cantSplit: true,
         children: [
-          cellPara(ln.specText),
-          cellPara(ln.imageUrl ? '（见图片 URL 系统内预览）' : '—'),
-          cellPara(ln.productLabel),
-          cellPara(String(ln.allocatedSets)),
-          cellPara('套'),
-          cellPara(formatContractMoney(model.currency, ln.unitPriceIncTax)),
-          cellPara(formatContractMoney(model.currency, ln.lineTotalIncTax)),
+          cellPara(ln.specText, false, { widthPct: colWidthsPct[0] }),
+          imageCell(ln),
+          cellPara(ln.productLabel, false, { widthPct: colWidthsPct[2] }),
+          cellPara(String(ln.allocatedSets), false, { widthPct: colWidthsPct[3] }),
+          cellPara('套', false, { widthPct: colWidthsPct[4] }),
+          cellPara(formatContractMoney(model.currency, ln.unitPriceIncTax), false, {
+            widthPct: colWidthsPct[5],
+          }),
+          cellPara(formatContractMoney(model.currency, ln.lineTotalIncTax), false, {
+            widthPct: colWidthsPct[6],
+          }),
         ],
       }),
   )
 
   const totalRow = new TableRow({
+    cantSplit: true,
     children: [
-      cellPara('合计', true),
-      cellPara('\u00a0'),
-      cellPara('\u00a0'),
-      cellPara('\u00a0'),
-      cellPara('\u00a0'),
-      cellPara('\u00a0'),
-      cellPara(totalLine, true),
+      cellPara('合计', true, { widthPct: colWidthsPct[0] }),
+      cellPara('\u00a0', false, { widthPct: colWidthsPct[1] }),
+      cellPara('\u00a0', false, { widthPct: colWidthsPct[2] }),
+      cellPara('\u00a0', false, { widthPct: colWidthsPct[3] }),
+      cellPara('\u00a0', false, { widthPct: colWidthsPct[4] }),
+      cellPara('\u00a0', false, { widthPct: colWidthsPct[5] }),
+      cellPara(totalLine, true, { widthPct: colWidthsPct[6] }),
     ],
   })
 
@@ -947,6 +1202,8 @@ export async function buildSubContractDocxBuffer(model: SubContractPrintModel): 
           new Paragraph({ children: [new TextRun({ text: '一、产品明细', bold: true })] }),
           new Table({
             width: { size: 100, type: WidthType.PERCENTAGE },
+            // A4 内容宽约 9638 twips，按百分比给固定列宽，图片列 16% 容纳 24mm 框
+            columnWidths: colWidthsPct.map((pct) => Math.round((9638 * pct) / 100)),
             rows: [headerRow, ...dataRows, totalRow],
           }),
           new Paragraph({ text: '' }),

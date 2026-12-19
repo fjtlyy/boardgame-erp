@@ -161,10 +161,10 @@ export default async function SubContractPrintPage({ params }: { params: Promise
                       <img
                         src={ln.imageUrl}
                         alt=""
-                        className="mx-auto max-h-24 max-w-full object-contain"
+                        className="mx-auto h-24 w-24 object-contain"
                       />
                     ) : (
-                      <span className="text-muted-foreground">—</span>
+                      <span className="text-muted-foreground">{ln.imageNote ?? '无图片'}</span>
                     )}
                   </td>
                   <td className="border border-black px-1.5 py-1.5 align-top">{ln.productLabel}</td>
