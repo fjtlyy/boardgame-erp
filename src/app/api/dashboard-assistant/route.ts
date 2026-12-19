@@ -39,6 +39,8 @@ const BodySchema = z.object({
       lastOrders: z.array(LastOrderRefSchema).max(20).optional(),
       activeDraft: z.unknown().nullable().optional(),
       pageContext: AiPageContextSchema.nullable().optional(),
+      pendingPlan: z.unknown().nullable().optional(),
+      pendingPlanText: z.string().max(20_000).nullable().optional(),
     })
     .nullable()
     .optional(),
@@ -72,6 +74,9 @@ export async function POST(req: NextRequest) {
             }
           : null,
         lastOrders: parsed.data.context.lastOrders,
+        // 待澄清计划原样透传，服务端用 AiPlanSchema+防编造重新校验，不信任客户端
+        pendingPlan: (parsed.data.context.pendingPlan ?? null) as never,
+        pendingPlanText: parsed.data.context.pendingPlanText ?? null,
         // 页面上下文按 pathname 服务端重推导，不信任客户端 kind/label
         pageContext: parsed.data.context.pageContext
           ? {

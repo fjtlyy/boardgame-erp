@@ -113,6 +113,8 @@ export function GlobalAssistant({ isAdmin }: { isAdmin: boolean }) {
             lastOrderFilter: lastFilterRef.current,
             lastOrders,
             pageContext,
+            pendingPlan: lastReply?.clarification?.plan ?? null,
+            pendingPlanText: lastReply?.clarification?.originalText ?? null,
           },
         }),
       })

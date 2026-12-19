@@ -46,6 +46,17 @@ import { loadTaxRebateAlerts } from './tax-rebate'
 import { matchCardDies } from './card-dies'
 import { buildBatch2Reply } from './ai-control-batch2'
 import { parseBulkComponentQuantity } from '@/lib/ai-bulk-component-quantity'
+import {
+  applyClarificationAnswer,
+  describePlan,
+  parsePlanLocally,
+  planClarification,
+  planToBulkRequest,
+  validateAiPlan,
+  type AiPlan,
+  type AiPlanQuestion,
+} from '@/lib/ai-plan'
+import { parseTargetDate, type OrderModification } from '@/lib/ai-control'
 import { buildBulkQuantityPreview } from './ai-bulk-component-quantity'
 import {
   AUDIT_ACTION_LABELS,
@@ -122,6 +133,8 @@ export type AssistantReply = {
   contextLabels: string[]
   /** 刀线生成预览（面板渲染成品/出血/安全区与参数表） */
   dieline: DielinePreview | null
+  /** 歧义澄清：计划已解析但需用户选一项，答复后凭上下文续接 */
+  clarification?: { plan: AiPlan; originalText: string; questions: AiPlanQuestion[] } | null
 }
 
 export type DielinePreview = {
@@ -158,6 +171,7 @@ function emptyReply(partial: Partial<AssistantReply>): AssistantReply {
     warnings: [],
     contextLabels: [],
     dieline: null,
+    clarification: null,
     ...partial,
   }
 }
@@ -247,8 +261,10 @@ async function buildOrderUpdateReply(input: {
   lastOrders?: Array<{ id: string; code: string; title: string; customerName: string }>
   contextLabels: string[]
   warnings: string[]
+  modOverride?: OrderModification | null
+  orderCodeHint?: string | null
 }): Promise<AssistantReply> {
-  const mod = parseOrderModification(input.text, input.today)
+  const mod = input.modOverride ?? parseOrderModification(input.text, input.today)
   if (!mod) {
     return emptyReply({
       intent: 'update_order',
@@ -260,7 +276,9 @@ async function buildOrderUpdateReply(input: {
   const ref = parseOrderReference(input.text, input.lastOrders ?? [])
   const hit = input.contextOrderId
     ? { id: input.contextOrderId, code: '' }
-    : await resolveTargetOrderId(ref)
+    : await resolveTargetOrderId(
+        ref ?? (input.orderCodeHint ? { kind: 'code', code: input.orderCodeHint } : null),
+      )
   if (!hit) {
     return emptyReply({
       intent: 'update_order',
@@ -470,6 +488,266 @@ async function buildDielineReply(input: {
   })
 }
 
+/**
+ * AI 理解力升级：模型把笼统话解析成严格 JSON 计划（脱敏后发送），
+ * 服务端校验防编造，再映射到已有动作的命中清单/确认卡。
+ * 模型不可用或校验不过时本地口语兜底；都接不住才明说做不到。
+ */
+async function llmPlanIntent(text: string): Promise<AiPlan | null> {
+  const baseUrl = process.env.LLM_API_BASE_URL?.trim()
+  const model = process.env.LLM_MODEL?.trim()
+  if (!baseUrl || !model) return null
+  const apiKey = process.env.LLM_API_KEY?.trim() ?? ''
+  const customers = (
+    await query<{ id: string; code: string; name: string }>(
+      `SELECT id, code, name FROM erp.customers WHERE active = true`,
+    )
+  ).rows
+  const { text: safeText, replacements } = desensitizeForLlm(text, {
+    customers,
+    aliases: [],
+    sendAmounts: process.env.LLM_SEND_AMOUNTS === '1',
+  })
+  const res = await fetch(`${baseUrl.replace(/\/+$/, '')}/chat/completions`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+    },
+    body: JSON.stringify({
+      model,
+      temperature: 0,
+      response_format: { type: 'json_object' },
+      messages: [
+        {
+          role: 'system',
+          content:
+            '你是桌游印刷 ERP 助手的计划解析器。把用户笼统话解析成严格 JSON 计划，只输出 JSON，不要解释。结构：{"intent":"bulk_update_component_quantity|update_order|query_orders|generate_paper_order|create_subcontract|unsupported|clarify","scope":{"customerName":string|null,"orderCode":string|null,"includeCancelled":boolean|null,"includeShipped":boolean|null},"filters":[{"field":"cardsPerSet|sets|status|unshipped|overdue|keyword","op":"eq|gt|gte|lt|lte","value":string|number|boolean}],"changes":[{"kind":"component_quantity|component_spec|order_field","componentKind":"card|box|manual"|null,"field":string|null,"oldValue":string|number|null,"newValue":string|number|null}],"questions":[{"id":"include_cancelled|include_shipped|per_set_or_total|customer|scope","question":string,"options":[string,string]}],"confidence":0到1,"unsupportedReason":string|null,"nearestEntry":{"href":string,"label":string}|null}。规则：客户名可能已脱敏为「客户A」原样返回；数值只能抄原文，绝不编造；批量改每套数量用 bulk_update_component_quantity，changes[0] 给 componentKind/oldValue/newValue；改单订单套数交期备注用 update_order，field 用 totalSets/expectedShipDate/notes/title；查询统计用 query_orders；生成订纸草稿 generate_paper_order；拆子订单 create_subcontract；做不到的操作 intent=unsupported 并写 unsupportedReason 和最接近页面 nearestEntry；范围或每套/总数有歧义时 intent=clarify 并在 questions 里带选项提问，不要猜。',
+        },
+        { role: 'user', content: safeText },
+      ],
+    }),
+    signal: AbortSignal.timeout(30_000),
+  })
+  if (!res.ok) throw new Error(`LLM HTTP ${res.status}`)
+  const j = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> }
+  const content = (j.choices?.[0]?.message?.content ?? '')
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/, '')
+    .trim()
+  const validated = validateAiPlan(JSON.parse(content), text, replacements)
+  if (!validated.ok) {
+    logServerError('llmPlanIntent validation', new Error(validated.reason))
+    return null
+  }
+  return validated.plan
+}
+
+type PlanReplyInput = {
+  plan: AiPlan
+  text: string
+  today: string
+  isAdmin: boolean
+  engine: 'rule' | 'llm'
+  contextOrderId: string | null
+  lastOrders?: Array<{ id: string; code: string; title: string; customerName: string }>
+  contextLabels: string[]
+  warnings: string[]
+}
+
+/** 计划 → 命中清单/确认卡/查询结果；写操作一律确认卡，确认前不落库 */
+async function buildPlanReply(input: PlanReplyInput): Promise<AssistantReply> {
+  const { plan, text } = input
+  const questions = planClarification(plan, text)
+  if (questions.length > 0 || plan.intent === 'clarify') {
+    const qs = questions.length > 0 ? questions : plan.questions
+    return emptyReply({
+      intent: 'update_order',
+      engine: input.engine,
+      message: `${describePlan(plan)}先确认一下：${qs.map((q) => q.question).join(' ')}点下面选项或直接回复即可。`,
+      summaryLines: qs.flatMap((q) => q.options.map((o) => `选项：${o}`)),
+      clarification: { plan, originalText: text, questions: qs },
+      contextLabels: input.contextLabels,
+      warnings: input.warnings,
+    })
+  }
+  if (plan.intent === 'unsupported') {
+    return emptyReply({
+      intent: 'unknown',
+      engine: input.engine,
+      message: `${describePlan(plan)}${plan.nearestEntry ? `最接近的入口是「${plan.nearestEntry.label}」，可以在页面里操作。` : '可以换个说法，或告诉我想改/查哪张订单。'}`,
+      links: plan.nearestEntry ? [plan.nearestEntry] : [],
+      contextLabels: input.contextLabels,
+      warnings: input.warnings,
+    })
+  }
+  if (plan.intent === 'bulk_update_component_quantity') {
+    const req = planToBulkRequest(plan)
+    if (!req) {
+      return emptyReply({
+        intent: 'update_order',
+        engine: input.engine,
+        message: '批量改数量还缺部件类型或旧值→新值，请补一句，例如「卡牌 150 张的全部改成 151 张」。',
+        contextLabels: input.contextLabels,
+        warnings: input.warnings,
+      })
+    }
+    const preview = await buildBulkQuantityPreview({
+      req,
+      text,
+      isAdmin: input.isAdmin,
+      contextOrderId: input.contextOrderId,
+    })
+    return emptyReply({
+      intent: 'update_order',
+      engine: input.engine,
+      message: `${describePlan(plan)}${preview.message}`,
+      summaryLines: preview.lines,
+      actionProposal: preview.kind === 'proposal' ? preview.proposal : null,
+      contextLabels: input.contextLabels,
+      warnings: input.warnings,
+    })
+  }
+  if (plan.intent === 'update_order') {
+    const mod: OrderModification = {}
+    for (const c of plan.changes) {
+      if (c.field === 'totalSets' && typeof c.newValue === 'number') mod.totalSets = c.newValue
+      if (c.field === 'notes' && typeof c.newValue === 'string') mod.notes = c.newValue
+      if (c.field === 'title' && typeof c.newValue === 'string') mod.title = c.newValue
+      if (c.field === 'expectedShipDate') {
+        // 日期不信模型/口语解析，服务端按原话复核
+        const date = parseTargetDate(text, input.today)
+        if (date) mod.expectedShipDate = date
+      }
+      if (c.kind === 'component_spec' && c.componentKind && typeof c.newValue === 'string') {
+        mod.componentSpec = {
+          componentType: c.componentKind === 'box' ? 'box' : 'card',
+          sizeMm: c.newValue,
+        }
+      }
+    }
+    if (Object.keys(mod).length === 0) {
+      return emptyReply({
+        intent: 'update_order',
+        engine: input.engine,
+        message: '没识别到要改的字段。可以说「把预计出货改到下周五」「套数改成 3500」「示例客户所有订单旗下，卡牌 150 张的全部改成 151 张」。',
+        contextLabels: input.contextLabels,
+        warnings: input.warnings,
+      })
+    }
+    const reply = await buildOrderUpdateReply({
+      text,
+      today: input.today,
+      contextOrderId: input.contextOrderId,
+      lastOrders: input.lastOrders,
+      contextLabels: input.contextLabels,
+      warnings: input.warnings,
+      modOverride: mod,
+      orderCodeHint: plan.scope.orderCode,
+    })
+    return { ...reply, engine: input.engine, message: `${describePlan(plan)}${reply.message}` }
+  }
+  if (plan.intent === 'query_orders') {
+    const cards = plan.filters.find((f) => f.field === 'cardsPerSet')
+    const sets = plan.filters.find((f) => f.field === 'sets')
+    const orders = await listOrders({
+      keyword: plan.scope.customerName || plan.scope.orderCode || undefined,
+      unshipped: plan.filters.some((f) => f.field === 'unshipped' && f.value === true) || undefined,
+      deliveryOverdue: plan.filters.some((f) => f.field === 'overdue' && f.value === true) || undefined,
+      minCardsPerSet:
+        cards && typeof cards.value === 'number'
+          ? cards.op === 'gt'
+            ? cards.value + 1
+            : cards.value
+          : undefined,
+      maxCardsPerSet:
+        cards && typeof cards.value === 'number' && (cards.op === 'lt' || cards.op === 'lte')
+          ? cards.op === 'lt'
+            ? cards.value - 1
+            : cards.value
+          : undefined,
+      minSets:
+        sets && typeof sets.value === 'number' ? (sets.op === 'gt' ? sets.value + 1 : sets.value) : undefined,
+      maxSets:
+        sets && typeof sets.value === 'number' && (sets.op === 'lt' || sets.op === 'lte')
+          ? sets.op === 'lt'
+            ? sets.value - 1
+            : sets.value
+          : undefined,
+    })
+    const active = orders.filter((o) => o.status !== 'cancelled')
+    return emptyReply({
+      intent: 'query_orders',
+      engine: input.engine,
+      message: `${describePlan(plan)}共 ${active.length} 单（不含已取消）。`,
+      filterLabels: plan.filters.map((f) => `${f.field} ${f.op} ${String(f.value)}`),
+      orders: active.slice(0, 20).map((o) => ({
+        id: o.id,
+        code: o.code,
+        title: o.title,
+        customerName: o.customerName,
+        status: o.status,
+        statusLabel: ORDER_STATUS_LABELS[o.status] ?? o.status,
+        expectedShipDate: o.expectedShipDate,
+        totalSets: o.totalSets,
+        shippedSets: o.shippedSets,
+        href: `/orders/${o.id}`,
+      })),
+      orderTotal: active.length,
+      contextLabels: input.contextLabels,
+      warnings: input.warnings,
+    })
+  }
+  // generate_paper_order / create_subcontract：映射到已有确认卡生成器
+  const targetOrderId =
+    input.contextOrderId ??
+    (plan.scope.orderCode
+      ? (await resolveTargetOrderId({ kind: 'code', code: plan.scope.orderCode }))?.id ?? null
+      : null)
+  const ctx = {
+    text:
+      plan.intent === 'generate_paper_order'
+        ? '给这个订单生成订纸工单'
+        : '给这个订单拆单',
+    today: input.today,
+    isAdmin: input.isAdmin,
+    contextOrderId: targetOrderId,
+    lastOrders: input.lastOrders,
+    contextLabels: input.contextLabels,
+  }
+  const reply =
+    plan.intent === 'generate_paper_order' ? await buildBatch3Reply(ctx) : await buildBatch2Reply(ctx)
+  if (reply) return { ...reply, engine: input.engine, message: `${describePlan(plan)}${reply.message}` }
+  return emptyReply({
+    intent: 'unknown',
+    engine: input.engine,
+    message: `${describePlan(plan)}但没找到要操作的订单，请打开订单详情再说，或带上订单号。`,
+    contextLabels: input.contextLabels,
+    warnings: input.warnings,
+  })
+}
+
+/** 规则没接住时走计划层：模型计划优先，本地口语兜底，都没有返回 null */
+async function tryPlanReply(
+  input: Omit<PlanReplyInput, 'plan' | 'engine'>,
+): Promise<AssistantReply | null> {
+  let plan: AiPlan | null = null
+  let engine: 'rule' | 'llm' = 'rule'
+  try {
+    plan = await llmPlanIntent(input.text)
+    if (plan) engine = 'llm'
+  } catch (e) {
+    logServerError('tryPlanReply LLM plan', e)
+  }
+  if (!plan) plan = parsePlanLocally(input.text)
+  if (!plan) return null
+  const warnings = [...input.warnings]
+  if (engine === 'rule' && (!process.env.LLM_API_BASE_URL || !process.env.LLM_MODEL)) {
+    warnings.push('未配置大模型（LLM_API_BASE_URL/LLM_MODEL），当前为本地口语规则兜底')
+  }
+  return buildPlanReply({ ...input, plan, engine, warnings })
+}
+
 async function runDashboardAssistantInner(input: {
   text: string
   context?: AssistantContext | null
@@ -488,6 +766,24 @@ async function runDashboardAssistantInner(input: {
   emit('intent', '正在理解你的需求…')
   const pageContext = input.context?.pageContext ?? null
   const contextLabels = await resolveContextLabels(pageContext)
+  // 歧义澄清续接：上一轮计划 + 本轮选项答复，服务端重新校验计划防客户端篡改
+  if (input.context?.pendingPlan && input.context.pendingPlanText) {
+    const validated = validateAiPlan(input.context.pendingPlan, input.context.pendingPlanText)
+    if (validated.ok) {
+      const resumed = applyClarificationAnswer(validated.plan, text)
+      return buildPlanReply({
+        plan: resumed,
+        text: input.context.pendingPlanText,
+        today,
+        isAdmin,
+        engine: 'rule',
+        contextOrderId: pageContext?.orderId ?? null,
+        lastOrders: input.context?.lastOrders,
+        contextLabels,
+        warnings: [],
+      })
+    }
+  }
   // 全覆盖总控第一批：覆盖清单 / 刀线生成 / 订单修改走确定性规则，不依赖模型
   if (isCoverageQuestion(text)) {
     const lines = aiCoverage().map(
@@ -602,6 +898,18 @@ async function runDashboardAssistantInner(input: {
     !(input.activeDraft && !pageContext?.orderId && !parseOrderReference(text, input.context?.lastOrders ?? []))
   ) {
     emit('plan_update', '正在核对订单现状并生成差异确认卡…')
+    if (!parseOrderModification(text, today)) {
+      const planned = await tryPlanReply({
+        text,
+        today,
+        isAdmin,
+        contextOrderId: pageContext?.orderId ?? null,
+        lastOrders: input.context?.lastOrders,
+        contextLabels,
+        warnings: [],
+      })
+      if (planned) return planned
+    }
     return buildOrderUpdateReply({
       text,
       today,
@@ -633,6 +941,20 @@ async function runDashboardAssistantInner(input: {
       logServerError('runDashboardAssistant LLM intent', e)
       warnings.push(result.needsLlm ? 'AI 解析调用失败，复杂数量条件已用规则解析降级，请核对筛选标签' : 'AI 意图识别调用失败，已降级为规则识别')
     }
+  }
+
+  if (result.intent === 'unknown') {
+    emit('llm', '正在把这句话解析成操作计划…')
+    const planned = await tryPlanReply({
+      text,
+      today,
+      isAdmin,
+      contextOrderId: pageContext?.orderId ?? null,
+      lastOrders: input.context?.lastOrders,
+      contextLabels,
+      warnings,
+    })
+    if (planned) return planned
   }
 
   const denial = assistantPermissionDenial(result.intent, result.financeKind, isAdmin)

@@ -442,6 +442,9 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
             lastOrders: (turnsRef.current[turnsRef.current.length - 1]?.reply.orders ?? []).map(
               (o) => ({ id: o.id, code: o.code, title: o.title, customerName: o.customerName }),
             ),
+            pendingPlan: turnsRef.current[turnsRef.current.length - 1]?.reply.clarification?.plan ?? null,
+            pendingPlanText:
+              turnsRef.current[turnsRef.current.length - 1]?.reply.clarification?.originalText ?? null,
           },
         }),
       })
@@ -806,6 +809,7 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
                 reply={turn.reply}
                 draftDismissed={dismissedDraftAt === i}
                 onConfirmDraft={() => confirmDraft(turn.reply)}
+                onAsk={(q) => void ask(q)}
               />
             </div>
           ))}
@@ -819,10 +823,12 @@ function ReplyCard({
   reply,
   draftDismissed,
   onConfirmDraft,
+  onAsk,
 }: {
   reply: AssistantReply
   draftDismissed?: boolean
   onConfirmDraft: () => void
+  onAsk?: (question: string) => void
 }) {
   const [ordersView, setOrdersView] = useState<'list' | 'mindmap'>('list')
   const mindmapOrders = useMemo(
@@ -954,7 +960,23 @@ function ReplyCard({
         <p className="text-xs text-muted-foreground">已取消确认，草稿未保存。</p>
       ) : null}
 
-      {reply.actionProposal ? <ActionProposalCard proposal={reply.actionProposal} /> : null}
+      {reply.clarification ? (
+            <div className="flex flex-wrap gap-2">
+              {reply.clarification.questions.flatMap((q) =>
+                q.options.map((option) => (
+                  <button
+                    key={`${q.id}-${option}`}
+                    type="button"
+                    className="rounded-full border px-3 py-1 text-sm hover:bg-accent"
+                    onClick={() => onAsk?.(option)}
+                  >
+                    {option}
+                  </button>
+                )),
+              )}
+            </div>
+          ) : null}
+          {reply.actionProposal ? <ActionProposalCard proposal={reply.actionProposal} /> : null}
       {reply.dieline ? <DielinePreviewCard dieline={reply.dieline} /> : null}
 
       {reply.examples.length > 0 ? (

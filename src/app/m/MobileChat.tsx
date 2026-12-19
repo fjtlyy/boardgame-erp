@@ -503,6 +503,9 @@ export function MobileChat({
             lastOrderFilter: lastFilterRef.current,
             lastOrders: lastOrdersRef.current,
             activeDraft: activeDraftRef.current,
+            pendingPlan: turnsRef.current[turnsRef.current.length - 1]?.reply.clarification?.plan ?? null,
+            pendingPlanText:
+              turnsRef.current[turnsRef.current.length - 1]?.reply.clarification?.originalText ?? null,
           },
         }),
       })

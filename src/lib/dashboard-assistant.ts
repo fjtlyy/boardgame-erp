@@ -7,6 +7,7 @@ import {
 } from './ai-actions'
 import { isDraftPatchIntent } from './mobile-draft-patch'
 import type { AiPageContext } from './ai-control'
+import type { AiPlan } from './ai-plan'
 import type { OrderStatus } from './order-status-workflow'
 
 /**
@@ -105,6 +106,9 @@ export type AssistantContext = {
   hasActiveDraft?: boolean
   /** 全局入口的当前页面上下文（服务端复核订单对象，不只信客户端） */
   pageContext?: AiPageContext | null
+  /** 待澄清的结构化计划（用户答复选项后服务端校验续接，不信任客户端字段） */
+  pendingPlan?: AiPlan | null
+  pendingPlanText?: string | null
 }
 
 export type IntentResult = {
