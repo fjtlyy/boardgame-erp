@@ -1,4 +1,5 @@
 import type { CustomsHeader, CustomsLine, CustomsTotals } from '@/lib/customs-declaration'
+import { formatCardQuantity } from '@/lib/contract-card-quantity'
 import { toCnUpperMoney } from '@/lib/money-cn'
 
 /**
@@ -286,7 +287,7 @@ export function ContractDoc(props: Props) {
       <table className="w-full border-collapse">
         <thead>
           <tr>
-            {['设备内容及型号', '数量', '单价', `总价(${header.currency})`].map((h) => (
+            {['设备内容及型号', '数量', '卡牌数量（张/套）', '卡牌总数量（张）', '单价', `总价(${header.currency})`].map((h) => (
               <th key={h} className={th}>{h}</th>
             ))}
           </tr>
@@ -296,12 +297,14 @@ export function ContractDoc(props: Props) {
             <tr key={i}>
               <td className={td}>{desc(l)}</td>
               <td className={tdR}>{l.quantity}{l.unit}</td>
+              <td className={tdR}>{formatCardQuantity(l.cardsPerSet)}</td>
+              <td className={tdR}>{formatCardQuantity(l.cardTotal)}</td>
               <td className={tdR}>{l.unitPrice === null ? '—' : l.unitPrice}</td>
               <td className={tdR}>{money(l.totalAmountCents)}</td>
             </tr>
           ))}
           <tr>
-            <td className={td} colSpan={3}>合计</td>
+            <td className={td} colSpan={5}>合计</td>
             <td className={tdR}>{header.currency}{money(totals.totalAmountCents)}</td>
           </tr>
         </tbody>

@@ -223,6 +223,14 @@ export function CustomsEditor({ shipmentId, initialView, isAdmin }: Props) {
               ? null
               : Math.round((next.totalAmountCents / 100 / next.quantity) * 10000) / 10000
         }
+        // 卡牌数量联动：改套数或每套张数自动重算总张数；手动改总张数以手动为准
+        if (
+          (patch.quantity !== undefined || patch.cardsPerSet !== undefined) &&
+          patch.cardTotal === undefined
+        ) {
+          next.cardTotal =
+            next.cardsPerSet === null ? null : next.quantity * next.cardsPerSet
+        }
         if (patch.unitPrice !== undefined) {
           next.totalAmountCents =
             next.unitPrice === null
@@ -541,6 +549,14 @@ export function CustomsEditor({ shipmentId, initialView, isAdmin }: Props) {
                       className="h-8 w-16"
                     />
                   </div>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">卡牌数量（张/套）</Label>
+                  {numInput(l.cardsPerSet, (v) => patchLine(i, { cardsPerSet: v }), { disabled: !isAdmin, step: '1' })}
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">卡牌总数量（张）</Label>
+                  {numInput(l.cardTotal, (v) => patchLine(i, { cardTotal: v }), { disabled: !isAdmin, step: '1' })}
                 </div>
                 <div className="space-y-1">
                   <Label className="text-xs">单价（{header.currency}）</Label>

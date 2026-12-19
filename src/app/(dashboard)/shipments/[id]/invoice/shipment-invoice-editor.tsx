@@ -24,6 +24,8 @@ type InvoiceApiLine = {
   unitPrice: number
   lineSubtotal: number
   remark: string | null
+  cardsPerSet?: number | null
+  cardTotal?: number | null
 }
 
 type InvoiceApi = {
@@ -45,6 +47,8 @@ type Line = {
   remark: string
   contractSpec: string
   contractProductName: string
+  cardsPerSet: number | null
+  cardTotal: number | null
 }
 
 const BUYER_NAME_FIXED = '宁波皓驰进出口贸易有限公司'
@@ -83,6 +87,8 @@ export function ShipmentInvoiceEditor({
       remark: '',
       contractSpec: '',
       contractProductName: '',
+      cardsPerSet: null,
+      cardTotal: null,
     },
   ])
   const [contractNo, setContractNo] = useState<string>('')
@@ -128,6 +134,8 @@ export function ShipmentInvoiceEditor({
               remark: String(ln.remark ?? ''),
               contractSpec: String(ln.itemName ?? ''),
               contractProductName: String(ln.itemName ?? ''),
+              cardsPerSet: typeof ln.cardsPerSet === 'number' ? ln.cardsPerSet : null,
+              cardTotal: typeof ln.cardTotal === 'number' ? ln.cardTotal : null,
             })) || [],
           )
         } else {
@@ -146,6 +154,8 @@ export function ShipmentInvoiceEditor({
               remark: '',
               contractSpec: '',
               contractProductName: '',
+              cardsPerSet: null,
+              cardTotal: null,
             },
           ])
           setContractNo('')
@@ -214,6 +224,8 @@ export function ShipmentInvoiceEditor({
         remark: '',
         contractSpec: '',
         contractProductName: '',
+        cardsPerSet: null,
+        cardTotal: null,
       },
     ])
   }
@@ -583,12 +595,14 @@ export function ShipmentInvoiceEditor({
           <table className="w-full text-sm">
             <thead className="bg-muted/40">
               <tr>
-                <th className="text-left p-2 w-[32%]">产品名称、种类、规格</th>
+                <th className="text-left p-2 w-[24%]">产品名称、种类、规格</th>
                 <th className="text-center p-2 w-[10%]">图片</th>
-                <th className="text-left p-2 w-[18%]">产品名称</th>
-                <th className="text-right p-2 w-[10%]">数量</th>
-                <th className="text-center p-2 w-[8%]">单位</th>
-                <th className="text-right p-2 w-[12%]">单价（含税）</th>
+                <th className="text-left p-2 w-[12%]">产品名称</th>
+                <th className="text-right p-2 w-[8%]">数量</th>
+                <th className="text-center p-2 w-[6%]">单位</th>
+                <th className="text-right p-2 w-[10%]">卡牌数量（张/套）</th>
+                <th className="text-right p-2 w-[10%]">卡牌总数量（张）</th>
+                <th className="text-right p-2 w-[10%]">单价（含税）</th>
                 <th className="text-right p-2 w-[10%]">总金额</th>
               </tr>
             </thead>
@@ -611,13 +625,21 @@ export function ShipmentInvoiceEditor({
                     </td>
                     <td className="p-2 text-right tabular-nums">{qty}</td>
                     <td className="p-2 text-center">{l.unit.trim() || '件'}</td>
+                    <td className="p-2 text-right tabular-nums">{l.cardsPerSet ?? '—'}</td>
+                    <td className="p-2 text-right tabular-nums">
+                      {l.cardsPerSet === null
+                        ? '—'
+                        : l.unit.trim() === '张'
+                          ? qty
+                          : qty * l.cardsPerSet}
+                    </td>
                     <td className="p-2 text-right tabular-nums">{up.toFixed(2)}</td>
                     <td className="p-2 text-right tabular-nums">{total.toFixed(2)}</td>
                   </tr>
                 )
               })}
               <tr className="border-t">
-                <td className="p-2 text-center font-medium" colSpan={6}>
+                <td className="p-2 text-center font-medium" colSpan={8}>
                   总计：
                 </td>
                 <td className="p-2 text-right tabular-nums font-medium">{totals.amountIncTax.toFixed(2)}</td>

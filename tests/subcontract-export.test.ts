@@ -418,6 +418,8 @@ describe('子合同页眉页脚与 DOCX 导出', () => {
         imageCandidates: [],
         unitPriceIncTax: 12,
         lineTotalIncTax: 12000,
+        cardsPerSet: 54,
+        cardTotal: 54000,
       },
     ],
   }
@@ -547,6 +549,8 @@ describe('子合同 Excel 合同导出', () => {
     imageCandidates: [],
     unitPriceIncTax: 6.2,
     lineTotalIncTax: 6200,
+    cardsPerSet: 54,
+    cardTotal: 54000,
   }
   const model: SubContractPrintModel = {
     id: 'sc-xlsx',
@@ -598,6 +602,8 @@ describe('子合同 Excel 合同导出', () => {
         },
         unitPriceIncTax: 4.9,
         lineTotalIncTax: 4900,
+        cardsPerSet: 25,
+        cardTotal: 25000,
       },
       {
         ...baseLine,
@@ -609,6 +615,8 @@ describe('子合同 Excel 合同导出', () => {
         imageNote: 'WebP图片暂不支持嵌入，请转PNG/JPG',
         unitPriceIncTax: null,
         lineTotalIncTax: null,
+        cardsPerSet: null,
+        cardTotal: null,
       },
     ],
   }
@@ -626,8 +634,16 @@ describe('子合同 Excel 合同导出', () => {
     // 数量/单价数值型，总金额公式带缓存值，合计 SUM 公式
     expect(sheet).toContain('<v>1000</v>')
     expect(sheet).toContain('<v>6.2</v>')
-    expect(sheet).toMatch(/<f>ROUND\(D\d+\*F\d+,2\)<\/f><v>6200<\/v>/)
-    expect(sheet).toMatch(/<f>SUM\(G\d+:G\d+\)<\/f><v>11100<\/v>/)
+    expect(sheet).toMatch(/<f>ROUND\(D\d+\*H\d+,2\)<\/f><v>6200<\/v>/)
+    expect(sheet).toMatch(/<f>SUM\(I\d+:I\d+\)<\/f><v>11100<\/v>/)
+    // 卡牌数量两列：数值型 + 总张数公式 D*F，无卡牌显示 —
+    expect(sheet).toContain('卡牌数量（张/套）')
+    expect(sheet).toContain('卡牌总数量（张）')
+    expect(sheet).toContain('<v>54</v>')
+    expect(sheet).toContain('<v>25</v>')
+    expect(sheet).toMatch(/<f>D\d+\*F\d+<\/f><v>54000<\/v>/)
+    expect(sheet).toMatch(/<f>D\d+\*F\d+<\/f><v>25000<\/v>/)
+    expect(sheet).toContain('—')
     // 签订时间与预计交付为日期序列号（2026-12-19 / 2026-12-30）
     const serial = (y: number, m: number, d: number) =>
       Math.round(Date.UTC(y, m - 1, d) / 86400000) + 25569

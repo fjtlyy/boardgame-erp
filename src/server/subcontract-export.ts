@@ -38,6 +38,13 @@ import {
 } from '@/lib/accessory-spec-summary'
 import { resolveComponentKind } from '@/lib/component-kind'
 import {
+  cardQuantityForScope,
+  formatCardQuantity,
+  isCardComponent,
+  NO_CARD_QUANTITY,
+  type ContractCardQuantity,
+} from '@/lib/contract-card-quantity'
+import {
   fitImageInBox,
   inspectDocxImage,
   isWebpImage,
@@ -93,6 +100,10 @@ export type SubContractPrintLine = {
   imageCandidates: SubContractImageCandidate[]
   unitPriceIncTax: number | null
   lineTotalIncTax: number | null
+  /** 卡牌数量（张/套）：本行范围内卡牌部件每套张数，无卡牌为 null 显示 — */
+  cardsPerSet: number | null
+  /** 卡牌总数量（张）：套数×每套张数（实际分配张数优先） */
+  cardTotal: number | null
 }
 
 export type SubContractPartyBlock = {
@@ -424,11 +435,21 @@ function collapseFullProductGroupPrintLines(
           ? Math.round((lineTotalIncTax / allocatedSets) * 100) / 100
           : null
 
+      const groupCardQty = cardQuantityForScope(
+        bomItemsInProductGroup(bom, group),
+        allocatedSets,
+        groupLines.reduce(
+          (sum, l) => sum + (isCardComponent(findBomItem(bom, l.componentId) ?? {}) ? l.allocatedPieces : 0),
+          0,
+        ) || null,
+      )
       out.push({
         ...first,
         allocatedSets,
         unitPriceIncTax,
         lineTotalIncTax,
+        cardsPerSet: groupCardQty.cardsPerSet,
+        cardTotal: groupCardQty.cardTotal,
       })
     } else {
       out.push(ln)
@@ -663,6 +684,19 @@ export async function getSubContractPrintModel(id: string): Promise<SubContractP
       imageNote: null,
       imageCandidates: meta.imageCandidates,
       storedUnitPrice: storedUnit !== null && Number.isFinite(storedUnit) ? storedUnit : null,
+      cardQuantity: ((): ContractCardQuantity => {
+        const it = findBomItem(bom, r.component_id)
+        if (!it) return { ...NO_CARD_QUANTITY }
+        const group = productGroupKey(it)
+        const fullGroup =
+          group !== null && isFullProductGroupAllocated(bom, group, subComponentIds)
+        // 整套合并行在 collapse 时按整组重算；部分拆分只看本行部件，不借同游戏未外发卡牌
+        return cardQuantityForScope(
+          fullGroup ? bomItemsInProductGroup(bom, group) : [it],
+          sets,
+          isCardComponent(it) ? r.allocated_quantity : null,
+        )
+      })(),
     }
   })
 
@@ -713,11 +747,13 @@ export async function getSubContractPrintModel(id: string): Promise<SubContractP
     }
     // storedUnitPrice 仅用于排除字段，不参与下游展开
     // eslint-disable-next-line @typescript-eslint/no-unused-vars -- omit from spread
-    const { storedUnitPrice, ...rest } = ln
+    const { storedUnitPrice, cardQuantity, ...rest } = ln
     return {
       ...rest,
       unitPriceIncTax,
       lineTotalIncTax,
+      cardsPerSet: cardQuantity.cardsPerSet,
+      cardTotal: cardQuantity.cardTotal,
     }
   })
 
@@ -793,13 +829,13 @@ function cellPara(
 function imageCell(ln: SubContractPrintLine) {
   if (!ln.image) {
     return cellPara(ln.imageNote ?? '无图片', false, {
-      widthPct: 16,
+      widthPct: 14,
       align: AlignmentType.CENTER,
     })
   }
   const size = fitImageInBox(ln.image.widthPx, ln.image.heightPx)
   return new TableCell({
-    width: { size: 16, type: WidthType.PERCENTAGE },
+    width: { size: 14, type: WidthType.PERCENTAGE },
     verticalAlign: VerticalAlign.CENTER,
     children: [
       new Paragraph({
@@ -1085,11 +1121,11 @@ export async function buildSubContractDocxBuffer(model: SubContractPrintModel): 
           )
         : '—'
 
-  const colWidthsPct = [24, 16, 12, 9, 7, 14, 18]
+  const colWidthsPct = [20, 14, 10, 7, 5, 9, 10, 12, 13]
   const headerRow = new TableRow({
     tableHeader: true,
     cantSplit: true,
-    children: ['产品名称、规格', '图片', '产品名称', '数量', '单位', '单价（含税）', '总金额'].map(
+    children: ['产品名称、规格', '图片', '产品名称', '数量', '单位', '卡牌数量（张/套）', '卡牌总数量（张）', '单价（含税）', '总金额'].map(
       (t, i) =>
         cellPara(t, true, {
           widthPct: colWidthsPct[i],
@@ -1108,11 +1144,19 @@ export async function buildSubContractDocxBuffer(model: SubContractPrintModel): 
           cellPara(ln.productLabel, false, { widthPct: colWidthsPct[2] }),
           cellPara(String(ln.allocatedSets), false, { widthPct: colWidthsPct[3] }),
           cellPara('套', false, { widthPct: colWidthsPct[4] }),
-          cellPara(formatContractMoney(model.currency, ln.unitPriceIncTax), false, {
+          cellPara(formatCardQuantity(ln.cardsPerSet), false, {
             widthPct: colWidthsPct[5],
+            align: AlignmentType.RIGHT,
+          }),
+          cellPara(formatCardQuantity(ln.cardTotal), false, {
+            widthPct: colWidthsPct[6],
+            align: AlignmentType.RIGHT,
+          }),
+          cellPara(formatContractMoney(model.currency, ln.unitPriceIncTax), false, {
+            widthPct: colWidthsPct[7],
           }),
           cellPara(formatContractMoney(model.currency, ln.lineTotalIncTax), false, {
-            widthPct: colWidthsPct[6],
+            widthPct: colWidthsPct[8],
           }),
         ],
       }),
@@ -1127,7 +1171,9 @@ export async function buildSubContractDocxBuffer(model: SubContractPrintModel): 
       cellPara('\u00a0', false, { widthPct: colWidthsPct[3] }),
       cellPara('\u00a0', false, { widthPct: colWidthsPct[4] }),
       cellPara('\u00a0', false, { widthPct: colWidthsPct[5] }),
-      cellPara(totalLine, true, { widthPct: colWidthsPct[6] }),
+      cellPara('\u00a0', false, { widthPct: colWidthsPct[6] }),
+      cellPara('\u00a0', false, { widthPct: colWidthsPct[7] }),
+      cellPara(totalLine, true, { widthPct: colWidthsPct[8] }),
     ],
   })
 
@@ -1208,7 +1254,7 @@ export async function buildSubContractDocxBuffer(model: SubContractPrintModel): 
           new Paragraph({ children: [new TextRun({ text: '一、产品明细', bold: true })] }),
           new Table({
             width: { size: 100, type: WidthType.PERCENTAGE },
-            // A4 内容宽约 9638 twips，按百分比给固定列宽，图片列 16% 容纳 24mm 框
+            // A4 内容宽约 9638 twips，按百分比给固定列宽，图片列 14% 容纳 24mm 框
             columnWidths: colWidthsPct.map((pct) => Math.round((9638 * pct) / 100)),
             rows: [headerRow, ...dataRows, totalRow],
           }),
@@ -1292,8 +1338,8 @@ function wrappedHeight(text: string, widthUnits: number, minHeight = 16): number
  */
 export function buildSubContractXlsxBuffer(model: SubContractPrintModel): Buffer {
   const S = XLSX_STYLE
-  // 列宽与 Word 百分比对应：规格/图片/产品/数量/单位/单价/总金额
-  const colWidths = [44, 15, 17, 12, 8, 16, 19]
+  // 列宽与 Word 对应：规格/图片/产品/数量/单位/卡牌张每套/卡牌总张数/单价/总金额
+  const colWidths = [38, 15, 15, 10, 7, 14, 15, 15, 18]
   const totalWidthUnits = colWidths.reduce((a, b) => a + b, 0)
   const rows: XlsxRow[] = []
   const merges: string[] = []
@@ -1304,7 +1350,7 @@ export function buildSubContractXlsxBuffer(model: SubContractPrintModel): Buffer
     return rows.length // 1 基行号
   }
 
-  push({ height: 30, cells: { 0: { value: EXPORT_SUPPLY_CONTRACT_TITLE, style: S.title } } }, 'A{r}:G{r}')
+  push({ height: 30, cells: { 0: { value: EXPORT_SUPPLY_CONTRACT_TITLE, style: S.title } } }, 'A{r}:I{r}')
   push(
     {
       height: 18,
@@ -1315,7 +1361,7 @@ export function buildSubContractXlsxBuffer(model: SubContractPrintModel): Buffer
     },
     'A{r}:D{r}',
   )
-  merges.push(`E${rows.length}:G${rows.length}`)
+  merges.push(`E${rows.length}:I${rows.length}`)
   const signedSerial = excelDateSerial(model.signedAt)
   push(
     {
@@ -1331,16 +1377,16 @@ export function buildSubContractXlsxBuffer(model: SubContractPrintModel): Buffer
     },
     'A{r}:D{r}',
   )
-  merges.push(`F${rows.length}:G${rows.length}`)
+  merges.push(`F${rows.length}:I${rows.length}`)
   push(
     { height: wrappedHeight(EXPORT_SUPPLY_CONTRACT_INTRO, totalWidthUnits), cells: { 0: { value: EXPORT_SUPPLY_CONTRACT_INTRO, style: S.wrapTop } } },
-    'A{r}:G{r}',
+    'A{r}:I{r}',
   )
-  push({ height: 20, cells: { 0: { value: '一、产品明细', style: S.bold } } }, 'A{r}:G{r}')
+  push({ height: 20, cells: { 0: { value: '一、产品明细', style: S.bold } } }, 'A{r}:I{r}')
   const headerRow = push({
     height: 24,
     cells: Object.fromEntries(
-      ['产品名称、规格', '图片', '产品名称', '数量', '单位', '单价（含税）', '总金额'].map(
+      ['产品名称、规格', '图片', '产品名称', '数量', '单位', '卡牌数量（张/套）', '卡牌总数量（张）', '单价（含税）', '总金额'].map(
         (t, i) => [i, { value: t, style: S.header }],
       ),
     ),
@@ -1367,13 +1413,29 @@ export function buildSubContractXlsxBuffer(model: SubContractPrintModel): Buffer
         2: { value: ln.productLabel, style: S.borderCenter },
         3: { value: ln.allocatedSets, style: S.qty },
         4: { value: '套', style: S.borderCenter },
+        // 卡牌数量数值型可求和；无卡牌显示 —（文本）
         5:
+          ln.cardsPerSet !== null
+            ? { value: ln.cardsPerSet, style: S.qty }
+            : { value: '—', style: S.borderCenter },
+        6:
+          ln.cardTotal !== null
+            ? {
+                formula:
+                  ln.cardsPerSet !== null && ln.cardTotal === ln.allocatedSets * ln.cardsPerSet
+                    ? `D${r}*F${r}`
+                    : undefined,
+                value: ln.cardTotal,
+                style: S.qty,
+              }
+            : { value: '—', style: S.borderCenter },
+        7:
           ln.unitPriceIncTax !== null
             ? { value: ln.unitPriceIncTax, style: S.money }
             : { style: S.money },
-        6:
+        8:
           ln.unitPriceIncTax !== null
-            ? { formula: `ROUND(D${r}*F${r},2)`, value: lineTotal ?? 0, style: S.money }
+            ? { formula: `ROUND(D${r}*H${r},2)`, value: lineTotal ?? 0, style: S.money }
             : lineTotal !== null
               ? { value: lineTotal, style: S.money }
               : { style: S.money },
@@ -1405,13 +1467,13 @@ export function buildSubContractXlsxBuffer(model: SubContractPrintModel): Buffer
       height: 22,
       cells: {
         0: { value: '合计', style: S.totalLabel },
-        6:
+        8:
           model.lines.length > 0
-            ? { formula: `SUM(G${firstDataRow}:G${lastDataRow})`, value: linesSum, style: S.totalMoney }
+            ? { formula: `SUM(I${firstDataRow}:I${lastDataRow})`, value: linesSum, style: S.totalMoney }
             : { value: model.amount, style: S.totalMoney },
       },
     },
-    'A{r}:F{r}',
+    'A{r}:H{r}',
   )
   if (model.amount !== null && Math.abs(model.amount - linesSum) > 0.005) {
     push(
@@ -1424,19 +1486,19 @@ export function buildSubContractXlsxBuffer(model: SubContractPrintModel): Buffer
           },
         },
       },
-      'A{r}:G{r}',
+      'A{r}:I{r}',
     )
   }
   push({ height: 8, cells: {} })
   for (const clause of EXPORT_SUPPLY_CONTRACT_CLAUSES) {
     push(
       { height: wrappedHeight(clause, totalWidthUnits), cells: { 0: { value: clause, style: S.wrapTop } } },
-      'A{r}:G{r}',
+      'A{r}:I{r}',
     )
   }
   if (model.notes?.trim()) {
     const note = `补充备注：${model.notes}`
-    push({ height: wrappedHeight(note, totalWidthUnits), cells: { 0: { value: note, style: S.wrapTop } } }, 'A{r}:G{r}')
+    push({ height: wrappedHeight(note, totalWidthUnits), cells: { 0: { value: note, style: S.wrapTop } } }, 'A{r}:I{r}')
   }
   push(
     {
@@ -1445,7 +1507,7 @@ export function buildSubContractXlsxBuffer(model: SubContractPrintModel): Buffer
         0: { value: `关联主订单：${model.orderCode} ${model.orderTitle} · 状态 ${model.status}`, style: S.wrapTop },
       },
     },
-    'A{r}:G{r}',
+    'A{r}:I{r}',
   )
   if (model.expectedDelivery) {
     const serial = excelDateSerial(model.expectedDelivery)
@@ -1461,7 +1523,7 @@ export function buildSubContractXlsxBuffer(model: SubContractPrintModel): Buffer
     )
   }
   push({ height: 8, cells: {} })
-  push({ height: 20, cells: { 0: { value: '（以下为签章栏）', style: S.center } } }, 'A{r}:G{r}')
+  push({ height: 20, cells: { 0: { value: '（以下为签章栏）', style: S.center } } }, 'A{r}:I{r}')
 
   const partyLines = (label: string, p: SubContractPartyBlock) => [
     `${label}：${p.name}（${p.code}）`,
@@ -1485,7 +1547,7 @@ export function buildSubContractXlsxBuffer(model: SubContractPrintModel): Buffer
       },
       'A{r}:C{r}',
     )
-    merges.push(`D${rows.length}:G${rows.length}`)
+    merges.push(`D${rows.length}:I${rows.length}`)
   }
 
   return buildXlsxBuffer({

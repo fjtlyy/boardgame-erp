@@ -20,6 +20,10 @@ export type CustomsLine = {
   hsCode: string | null
   quantity: number
   unit: string
+  /** 卡牌数量（张/套）：本行游戏卡牌部件每套张数之和，无卡牌为 null */
+  cardsPerSet: number | null
+  /** 卡牌总数量（张）：套数×每套张数（本批实际发货张数优先），无卡牌为 null */
+  cardTotal: number | null
   legalQuantity: number | null
   legalUnit: string | null
   finalDestination: string | null

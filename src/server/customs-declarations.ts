@@ -4,6 +4,7 @@ import { z } from 'zod'
 
 import type { ComponentItem } from '@/config/accessory-types'
 import { accessorySpecPlainText } from '@/lib/accessory-spec-summary'
+import { cardQuantityForScope, isCardComponent } from '@/lib/contract-card-quantity'
 import { currencyCodeSchema } from '@/lib/db-audit-batch1'
 import {
   allocateBatchAmountCents,
@@ -398,6 +399,17 @@ export async function buildCustomsDraft(
       g.group.components.map((c) => c.type),
     )
     const brand = profile?.brand ?? settings?.brand ?? '无品牌'
+    // 卡牌数量只看本批实际发货的本游戏卡牌部件，不串其他游戏；
+    // 本批没发卡牌（如只发盒子）则为 null，合同显示 —
+    const shippedByComponent = new Map(batchItems.map((i) => [i.componentId, i.quantity]))
+    const shippedCardComponents = g.group.components.filter(
+      (c) => isCardComponent(c) && (shippedByComponent.get(c.id) ?? 0) > 0,
+    )
+    const cardQty = cardQuantityForScope(
+      shippedCardComponents,
+      g.units,
+      shippedCardComponents.reduce((sum, c) => sum + (shippedByComponent.get(c.id) ?? 0), 0) || null,
+    )
     return {
       productKey,
       itemName: g.group.name,
@@ -414,6 +426,8 @@ export async function buildCustomsDraft(
       hsCode: profile?.hs_code ?? hsSuggestion,
       quantity: g.units,
       unit: profile?.unit ?? (g.group.isSolo ? '件' : '套'),
+      cardsPerSet: cardQty.cardsPerSet,
+      cardTotal: cardQty.cardTotal,
       legalQuantity: g.units,
       legalUnit: profile?.legal_unit ?? '副',
       finalDestination: shipCountry || null,
@@ -618,6 +632,8 @@ type LineRow = {
   hs_code: string | null
   quantity: string
   unit: string
+  cards_per_set: string | null
+  card_total: string | null
   legal_quantity: string | null
   legal_unit: string | null
   final_destination: string | null
@@ -759,7 +775,8 @@ export async function getCustomsDeclaration(
   if (!row) return null
   const lineRows = await query<LineRow>(
     `SELECT product_key, item_name, english_name, brand, declaration_elements,
-            spec, hs_code, quantity::text, unit, legal_quantity::text, legal_unit,
+            spec, hs_code, quantity::text, unit, cards_per_set::text, card_total::text,
+            legal_quantity::text, legal_unit,
             final_destination, domestic_source_place,
             unit_price::text, total_amount_cents::text, origin_country, exemption,
             sets_per_carton, carton_count, tail_quantity,
@@ -782,6 +799,8 @@ export async function getCustomsDeclaration(
     hsCode: l.hs_code,
     quantity: Number(l.quantity),
     unit: l.unit,
+    cardsPerSet: num(l.cards_per_set),
+    cardTotal: num(l.card_total),
     legalQuantity: num(l.legal_quantity),
     legalUnit: l.legal_unit,
     finalDestination: l.final_destination,
@@ -901,6 +920,8 @@ export const saveCustomsSchema = z.object({
         hsCode: nullableText,
         quantity: z.number().positive(),
         unit: z.string().trim().min(1).max(20),
+        cardsPerSet: z.number().positive().nullable().optional(),
+        cardTotal: z.number().min(0).nullable().optional(),
         legalQuantity: nullableNumber,
         legalUnit: nullableText,
         finalDestination: nullableText,
@@ -1011,6 +1032,12 @@ export async function saveCustomsDeclaration(
     hsCode: l.hsCode ?? null,
     quantity: l.quantity,
     unit: l.unit,
+    cardsPerSet: l.cardsPerSet ?? null,
+    cardTotal:
+      l.cardTotal ??
+      (l.cardsPerSet !== null && l.cardsPerSet !== undefined
+        ? l.quantity * l.cardsPerSet
+        : null),
     legalQuantity: l.legalQuantity ?? null,
     legalUnit: l.legalUnit ?? null,
     finalDestination: l.finalDestination ?? null,
@@ -1079,17 +1106,19 @@ export async function saveCustomsDeclaration(
       await client.query(
         `INSERT INTO erp.customs_declaration_lines
            (declaration_id, line_no, product_key, item_name, english_name, brand,
-            declaration_elements, spec, hs_code, quantity, unit, legal_quantity,
+            declaration_elements, spec, hs_code, quantity, unit, cards_per_set, card_total,
+            legal_quantity,
             legal_unit, final_destination, domestic_source_place, unit_price,
             total_amount_cents, origin_country, exemption, sets_per_carton,
             carton_count, tail_quantity, carton_gross_kg, carton_net_kg,
             carton_length_cm, carton_width_cm, carton_height_cm,
             total_gross_kg, total_net_kg, total_volume_cbm, source, notes)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,
-                 $18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32)`,
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,
+                 $19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34)`,
         [
           declarationId, i + 1, l.productKey, l.itemName, l.englishName, l.brand,
           l.declarationElements, l.spec, l.hsCode, l.quantity, l.unit,
+          l.cardsPerSet, l.cardTotal,
           l.legalQuantity, l.legalUnit, l.finalDestination, l.domesticSourcePlace,
           l.unitPrice, l.totalAmountCents, l.originCountry, l.exemption,
           l.setsPerCarton, l.cartonCount, l.tailQuantity,

@@ -4,6 +4,12 @@ import 'server-only'
 
 import { z } from 'zod'
 
+import type { ComponentItem } from '@/config/accessory-types'
+import {
+  cardQuantityForScope,
+  NO_CARD_QUANTITY,
+  type ContractCardQuantity,
+} from '@/lib/contract-card-quantity'
 import { EXPORT_SUPPLY_CONTRACT_DEMAND_SIDE_NAME } from '@/lib/export-supply-contract-boilerplate'
 import { currencyCodeSchema } from '@/lib/db-audit-batch1'
 import {
@@ -68,8 +74,110 @@ export type InvoiceModel = {
     unitPrice: number
     lineSubtotal: number
     remark: string | null
+    cardsPerSet: number | null
+    cardTotal: number | null
   }>
   contract: { contentJson: Record<string, unknown>; contentHtml: string | null } | null
+}
+
+
+type QueryExecutor = {
+  query: <T extends Record<string, unknown>>(
+    text: string,
+    params?: unknown[],
+  ) => Promise<{ rows: T[] }>
+}
+
+function normalizeMatchName(name: string): string {
+  return name.trim().toLowerCase().replace(/\s+/g, '')
+}
+
+/**
+ * 订单发票合同卡牌数量推导：范围 = 本发货批次发货部件 ∩ 本供应商拆单分配部件，
+ * 按游戏分组汇总卡牌每套张数；发票行按品名匹配游戏（精确优先，包含匹配须唯一），
+ * 匹配不上显示 —，不借其他游戏。客户端传入的卡牌数量一律不采用。
+ */
+async function loadCardQuantityResolver(
+  exec: QueryExecutor,
+  shipmentId: string,
+  supplierId: string,
+): Promise<
+  (line: { itemName: string; unit: string | null; quantity: number }) => ContractCardQuantity
+> {
+  const fallback = () => ({ ...NO_CARD_QUANTITY })
+  try {
+    const head = await exec.query<{ components: { items?: ComponentItem[] }; order_id: string }>(
+      `SELECT o.id AS order_id, o.components
+       FROM erp.shipments s JOIN erp.orders o ON o.id = s.order_id
+       WHERE s.id = $1`,
+      [shipmentId],
+    )
+    const row = head.rows[0]
+    if (!row) return fallback
+    const [shipped, allocated] = await Promise.all([
+      exec.query<{ component_id: string }>(
+        'SELECT component_id FROM erp.shipment_items WHERE shipment_id = $1',
+        [shipmentId],
+      ),
+      exec.query<{ component_id: string }>(
+        `SELECT DISTINCT sci.component_id
+         FROM erp.sub_contract_items sci
+         JOIN erp.sub_contracts sc ON sc.id = sci.sub_contract_id
+         WHERE sci.order_id = $1 AND sc.supplier_id = $2`,
+        [row.order_id, supplierId],
+      ),
+    ])
+    const shippedIds = new Set(shipped.rows.map((r) => r.component_id))
+    const allocatedIds = new Set(allocated.rows.map((r) => r.component_id))
+    const items = Array.isArray(row.components?.items) ? row.components.items : []
+    const scope = items.filter((it) => shippedIds.has(it.id) && allocatedIds.has(it.id))
+
+    type Group = { names: Set<string>; components: ComponentItem[] }
+    const groups = new Map<string, Group>()
+    for (const it of scope) {
+      const key = it.productGroup?.trim() || `solo:${it.id}`
+      const group = groups.get(key) ?? { names: new Set<string>(), components: [] }
+      group.components.push(it)
+      if (it.productName?.trim()) group.names.add(normalizeMatchName(it.productName))
+      if (it.alias?.trim()) group.names.add(normalizeMatchName(it.alias))
+      const valueAlias = (it.values as Record<string, unknown> | undefined)?.alias
+      if (typeof valueAlias === 'string' && valueAlias.trim()) {
+        group.names.add(normalizeMatchName(valueAlias))
+      }
+      groups.set(key, group)
+    }
+    const groupList = [...groups.values()]
+      .map((g) => ({
+        names: [...g.names],
+        cardsPerSet: cardQuantityForScope(g.components, 1).cardsPerSet,
+      }))
+      .filter((g) => g.cardsPerSet !== null && g.names.length > 0)
+
+    return (line) => {
+      const name = normalizeMatchName(line.itemName)
+      if (!name) return { ...NO_CARD_QUANTITY }
+      const exact = groupList.filter((g) => g.names.includes(name))
+      const matched =
+        exact.length === 1
+          ? exact[0]
+          : exact.length === 0
+            ? (() => {
+                const contains = groupList.filter((g) =>
+                  g.names.some((n) => n.includes(name) || name.includes(n)),
+                )
+                return contains.length === 1 ? contains[0] : null
+              })()
+            : null
+      if (!matched || matched.cardsPerSet === null) return { ...NO_CARD_QUANTITY }
+      const unit = (line.unit ?? '').trim()
+      return {
+        cardsPerSet: matched.cardsPerSet,
+        cardTotal: unit === '张' ? line.quantity : line.quantity * matched.cardsPerSet,
+      }
+    }
+  } catch {
+    return fallback
+  }
 }
 
 function computeTotals(lines: InvoiceLineInput[]) {
@@ -93,7 +201,14 @@ function toContractModel(
     supplierName: string
     supplierCode: string
     invoiceDate: string
-    lines: Array<{ itemName: string; unit: string | null; quantity: number; unitPrice: number }>
+    lines: Array<{
+      itemName: string
+      unit: string | null
+      quantity: number
+      unitPrice: number
+      cardsPerSet?: number | null
+      cardTotal?: number | null
+    }>
     total: number
   },
 ): InvoiceModel['contract'] {
@@ -187,9 +302,15 @@ export async function getInvoiceByShipmentSupplier(input: {
 
   // 行小计与总计一律按整数分口径由数量/单价重算，不信任库里存的
   // totals / line_subtotal（旧数据可能是浮点口径，行合计与总计会差几分）
+  const resolveCardQty = await loadCardQuantityResolver(
+    { query: (text, params) => query(text, params as never[]) },
+    h.shipment_id,
+    h.supplier_id,
+  )
   const modelLines = lines.rows.map((r) => {
     const quantity = Number(r.quantity)
     const unitPrice = Number(r.unit_price)
+    const cardQty = resolveCardQty({ itemName: r.item_name, unit: r.unit, quantity })
     return {
       lineNo: r.line_no,
       itemName: r.item_name,
@@ -198,6 +319,8 @@ export async function getInvoiceByShipmentSupplier(input: {
       unitPrice,
       lineSubtotal: invoiceLineCents(quantity, unitPrice) / 100,
       remark: r.remark,
+      cardsPerSet: cardQty.cardsPerSet,
+      cardTotal: cardQty.cardTotal,
     }
   })
   const amountIncTax = invoiceTotalAmount(modelLines)
@@ -294,9 +417,15 @@ export async function getInvoiceById(id: string): Promise<InvoiceModel | null> {
 
   // 行小计与总计一律按整数分口径由数量/单价重算，不信任库里存的
   // totals / line_subtotal（旧数据可能是浮点口径，行合计与总计会差几分）
+  const resolveCardQty = await loadCardQuantityResolver(
+    { query: (text, params) => query(text, params as never[]) },
+    h.shipment_id,
+    h.supplier_id,
+  )
   const modelLines = lines.rows.map((r) => {
     const quantity = Number(r.quantity)
     const unitPrice = Number(r.unit_price)
+    const cardQty = resolveCardQty({ itemName: r.item_name, unit: r.unit, quantity })
     return {
       lineNo: r.line_no,
       itemName: r.item_name,
@@ -305,6 +434,8 @@ export async function getInvoiceById(id: string): Promise<InvoiceModel | null> {
       unitPrice,
       lineSubtotal: invoiceLineCents(quantity, unitPrice) / 100,
       remark: r.remark,
+      cardsPerSet: cardQty.cardsPerSet,
+      cardTotal: cardQty.cardTotal,
     }
   })
   const amountIncTax = invoiceTotalAmount(modelLines)
@@ -435,18 +566,32 @@ export async function upsertInvoice(input: UpsertInvoiceInput): Promise<InvoiceR
         )
       ).rows[0]
       const clientConfirmed = !!data.contractJson?.confirmedAt
+      const resolveCardQty = await loadCardQuantityResolver(
+        client as unknown as QueryExecutor,
+        data.shipmentId,
+        data.supplierId,
+      )
       const contractJson = normalizeContractJson({
         client: data.contractJson,
         buyerName: EXPORT_SUPPLY_CONTRACT_DEMAND_SIDE_NAME,
         supplierName: supRow?.name ?? '',
         supplierCode: supRow?.code ?? '',
         signedAtFallback: data.invoiceDate ?? new Date().toISOString().slice(0, 10),
-        lines: data.lines.map((ln) => ({
-          itemName: ln.itemName.trim(),
-          unit: ln.unit ?? null,
-          quantity: ln.quantity,
-          unitPrice: ln.unitPrice,
-        })),
+        lines: data.lines.map((ln) => {
+          const cardQty = resolveCardQty({
+            itemName: ln.itemName.trim(),
+            unit: ln.unit ?? null,
+            quantity: ln.quantity,
+          })
+          return {
+            itemName: ln.itemName.trim(),
+            unit: ln.unit ?? null,
+            quantity: ln.quantity,
+            unitPrice: ln.unitPrice,
+            cardsPerSet: cardQty.cardsPerSet,
+            cardTotal: cardQty.cardTotal,
+          }
+        }),
         total: totals.amountIncTax,
         confirmedAt: clientConfirmed ? new Date().toISOString() : null,
         confirmedBy: clientConfirmed ? user.username : null,

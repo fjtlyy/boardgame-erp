@@ -61,6 +61,10 @@ type ContractLine = {
   productName: string
   quantity: number
   unit: string
+  /** 卡牌数量（张/套），服务端按订单 BOM 推导，无卡牌为 null 显示 — */
+  cardsPerSet: number | null
+  /** 卡牌总数量（张） */
+  cardTotal: number | null
   unitPriceIncTax: number
   lineTotal: number
 }
@@ -97,12 +101,22 @@ export function renderContractHtml(contract: Record<string, unknown>): string {
       const productName = esc(String(ln.productName ?? ''))
       const qty = esc(String(ln.quantity ?? ''))
       const unit = esc(String(ln.unit ?? ''))
+      const cardsPerSet =
+        typeof ln.cardsPerSet === 'number' && Number.isFinite(ln.cardsPerSet)
+          ? esc(String(ln.cardsPerSet))
+          : '—'
+      const cardTotal =
+        typeof ln.cardTotal === 'number' && Number.isFinite(ln.cardTotal)
+          ? esc(String(ln.cardTotal))
+          : '—'
       const up = esc(String(ln.unitPriceIncTax ?? ''))
       const lt = esc(String(ln.lineTotal ?? ''))
       return `<tr>
   <td>${spec}</td><td></td><td>${productName}</td>
   <td style="text-align:right">${qty}</td>
   <td>${unit}</td>
+  <td style="text-align:right">${cardsPerSet}</td>
+  <td style="text-align:right">${cardTotal}</td>
   <td style="text-align:right">${up}</td>
   <td style="text-align:right">${lt}</td>
 </tr>`
@@ -134,6 +148,8 @@ export function renderContractHtml(contract: Record<string, unknown>): string {
           <th style="border-bottom:1px solid #333;border-right:1px solid #333;padding:6px;text-align:left">产品名称</th>
           <th style="border-bottom:1px solid #333;border-right:1px solid #333;padding:6px;text-align:right">数量</th>
           <th style="border-bottom:1px solid #333;border-right:1px solid #333;padding:6px">单位</th>
+          <th style="border-bottom:1px solid #333;border-right:1px solid #333;padding:6px;text-align:right">卡牌数量（张/套）</th>
+          <th style="border-bottom:1px solid #333;border-right:1px solid #333;padding:6px;text-align:right">卡牌总数量（张）</th>
           <th style="border-bottom:1px solid #333;border-right:1px solid #333;padding:6px;text-align:right">单价（含税）</th>
           <th style="border-bottom:1px solid #333;padding:6px;text-align:right">总金额</th>
         </tr>
@@ -141,7 +157,7 @@ export function renderContractHtml(contract: Record<string, unknown>): string {
       <tbody>
         ${rows}
         <tr>
-          <td colspan="6" style="border-top:1px solid #333;border-right:1px solid #333;padding:6px;text-align:center">总计：</td>
+          <td colspan="8" style="border-top:1px solid #333;border-right:1px solid #333;padding:6px;text-align:center">总计：</td>
           <td style="border-top:1px solid #333;padding:6px;text-align:right">${esc(total.toFixed(2))}</td>
         </tr>
       </tbody>
@@ -165,7 +181,14 @@ export function normalizeContractJson(input: {
   supplierName: string
   supplierCode: string
   signedAtFallback: string
-  lines: Array<{ itemName: string; unit: string | null; quantity: number; unitPrice: number }>
+  lines: Array<{
+    itemName: string
+    unit: string | null
+    quantity: number
+    unitPrice: number
+    cardsPerSet?: number | null
+    cardTotal?: number | null
+  }>
   total: number
   confirmedAt: string | null
   confirmedBy: string | null
@@ -183,6 +206,15 @@ export function normalizeContractJson(input: {
       productName: text(cl.productName, 200, ln.itemName),
       quantity: ln.quantity,
       unit: (ln.unit ?? '').trim() || '件',
+      // 卡牌数量只认服务端推导值，客户端合同 JSON 里的同名字段忽略
+      cardsPerSet:
+        typeof ln.cardsPerSet === 'number' && Number.isFinite(ln.cardsPerSet) && ln.cardsPerSet > 0
+          ? ln.cardsPerSet
+          : null,
+      cardTotal:
+        typeof ln.cardTotal === 'number' && Number.isFinite(ln.cardTotal) && ln.cardTotal >= 0
+          ? ln.cardTotal
+          : null,
       unitPriceIncTax: ln.unitPrice,
       lineTotal: invoiceLineCents(ln.quantity, ln.unitPrice) / 100,
     }
