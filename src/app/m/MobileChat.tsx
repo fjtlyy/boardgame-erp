@@ -35,6 +35,7 @@ import {
   type LastOrderRef,
 } from '@/lib/ai-actions'
 import { IMPORT_ACCEPT } from '@/lib/assistant-file-import'
+import { generateClientId } from '@/lib/client-id'
 import type { OrderQueryFilter } from '@/lib/dashboard-assistant'
 import {
   INVOICE_IMAGE_PRIVACY_NOTICE,
@@ -114,14 +115,7 @@ function speechCtor(): (new () => SpeechRecognitionLike) | null {
   return typeof ctor === 'function' ? (ctor as new () => SpeechRecognitionLike) : null
 }
 
-function newKey(): string {
-  return typeof crypto !== 'undefined' && 'randomUUID' in crypto
-    ? crypto.randomUUID()
-    : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-        const r = (Math.random() * 16) | 0
-        return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16)
-      })
-}
+const newKey = generateClientId
 
 const TONE_CLASS: Record<MobileBriefing['items'][number]['tone'], string> = {
   danger: 'border-destructive/40 bg-destructive/10 text-destructive',

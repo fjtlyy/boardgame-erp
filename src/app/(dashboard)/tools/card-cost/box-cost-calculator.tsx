@@ -8,6 +8,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { calcBoxCost, type BoxCostInput, type BoxCostResult, type BoxKind } from '@/lib/box-cost-calc'
+import { generateClientId } from '@/lib/client-id'
 
 const DEFAULTS: BoxCostInput = {
   kind: 'lid-base',
@@ -85,7 +86,7 @@ function finishLabel(foil: boolean, uv: boolean) {
 
 function recordFrom(input: BoxCostInput, result: BoxCostResult): BoxCostRecord {
   return {
-    id: crypto.randomUUID(),
+    id: generateClientId(),
     at: new Date().toLocaleString('zh-CN', { hour12: false }),
     kind: input.kind,
     lengthCm: input.lengthCm,

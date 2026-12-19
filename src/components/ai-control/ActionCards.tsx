@@ -11,12 +11,11 @@ import { dielineDocToPdf } from '@/lib/dieline/pdf-v2'
 import { sheetToSvg } from '@/lib/dieline/svg-dxf'
 import type { DielinePreview } from '@/server/dashboard-assistant'
 import { executeMobileAction } from '@/server/mobile-actions'
+import { generateClientId } from '@/lib/client-id'
 
-function newKey(): string {
-  return typeof crypto !== 'undefined' && 'randomUUID' in crypto
-    ? crypto.randomUUID()
-    : `ai-${Date.now()}-${Math.random().toString(16).slice(2)}`
-}
+// 确认标识必须是 UUID：LAN http 非安全上下文没有 crypto.randomUUID，
+// 旧 fallback 生成 ai-时间戳 格式会被服务端 isValidIdempotencyKey 拒绝（确认卡点允许报错）。
+const newKey = generateClientId
 
 /** 统一差异确认卡：旧→新逐行展示，点允许才执行，防重复提交 */
 export function ActionProposalCard({
