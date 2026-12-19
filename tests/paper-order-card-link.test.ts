@@ -67,17 +67,24 @@ describe('历史优先带入', () => {
     expect(matched).toHaveLength(1)
     const c = historyCandidate(spec(), matched[0])
     expect(c.source).toBe('history')
-    expect(c.goodSheets).toBe(4000)
-    expect(c.productionWasteSheets).toBe(200)
-    expect(c.debugSheets).toBe(600)
-    expect(c.printSheets).toBe(4000)
-    expect(c.wasteSheets).toBe(800)
-    expect(c.totalSheets).toBe(4800)
-    expect(c.paperTotal).toBe(4800)
-    expect(c.paperWeightKg).toBe(721.67)
-    expect(c.paperReams).toBe(9.6)
-    expect(c.orderQuantitySheets).toBe(5000)
-    expect(c.estimatedCostCents).toBe(817833)
+    // 历史只带备纸/裁切尺寸：680×737 上按当前 63×88 重排 8×10=80 张/印，
+    // 54 张/套只需 1 版（不沿用历史 2 版/54 容量）
+    expect(c.imposition).toBe(80)
+    expect(c.frontPlates).toBe(1)
+    expect(c.goodSheets).toBe(2000)
+    expect(c.productionWasteSheets).toBe(100)
+    expect(c.debugSheets).toBe(300)
+    expect(c.printSheets).toBe(2000)
+    expect(c.wasteSheets).toBe(400)
+    expect(c.totalSheets).toBe(2400)
+    expect(c.paperTotal).toBe(2400)
+    expect(c.paperWeightKg).toBe(360.84)
+    expect(c.paperReams).toBe(4.8)
+    expect(c.orderQuantitySheets).toBe(2500)
+    expect(c.estimatedCostCents).toBe(408917)
+    expect(c.sheetSize).toBe('680×737')
+    expect(c.cutSize).toBe('63×88')
+    expect(c.supplierId).toBeNull()
     expect(c.basis).toContain('20260101-1')
   })
 
@@ -118,8 +125,8 @@ describe('历史优先带入', () => {
     expect(rc.imposition).toBe(80)
     expect(rc.impositionCols).toBe(8)
     expect(rc.impositionRows).toBe(10)
-    expect(rc.warnings.join('')).toContain('卡牌尺寸不同')
-    expect(rc.warnings.join('')).toContain('重算拼版')
+    expect(rc.basis).toContain('只带入备纸尺寸')
+    expect(rc.basis).toContain('重算')
     expect(rc.matchDifferences?.join('')).toContain('卡牌尺寸不同')
 
     const qtyDiffCross = matchHistoryPaperOrders(spec(), 'cust-1', [
@@ -264,12 +271,13 @@ describe('订纸匹配优先级：同一游戏名 > 相同尺寸及数量 > 成�
     )
     expect(built.selected?.id).toBe('history:same-game')
     expect(built.selected?.matchPriorityLabel).toBe('第一优先·同一游戏名')
-    // 历史 2 版 × 54 容量装不下 120 张，重算为 3 版；成品 3×2000 套
-    expect(built.selected?.frontPlates).toBe(3)
-    expect(built.selected?.goodSheets).toBe(6000)
+    // 历史纸规 680×737 按当前尺寸重排容量 80，120 张/套重算为 2 版
+    expect(built.selected?.imposition).toBe(80)
+    expect(built.selected?.frontPlates).toBe(2)
+    expect(built.selected?.goodSheets).toBe(4000)
     expect(built.selected?.debugSheets).toBeGreaterThan(0)
     expect(built.selected?.warnings.join('')).toContain('卡牌数量不同（历史 54 张/套，当前 120 张/套）')
-    expect(built.selected?.warnings.join('')).toContain('版数已重算为 3 版')
+    expect(built.selected?.basis).toContain('正面 2 版')
     expect(built.selected?.matchDifferences?.join('')).toContain('卡牌数量不同')
     expect(built.selected?.basis).toContain('第一优先·同一游戏名')
     // 第二优先标来源、供应商价格待确认
@@ -428,5 +436,63 @@ describe('订纸匹配优先级：同一游戏名 > 相同尺寸及数量 > 成�
     expect(w).toContain('专色数量与历史不同')
     expect(c.matchDifferences?.join('')).toContain('克重不同')
     expect(c.matchDifferences?.join('')).toContain('背面模式不同')
+  })
+})
+
+describe('历史只带尺寸、其余按当前订单重算（2026-12-19）', () => {
+  it('11008 套 × 151 张同背面：版数容量量级，不带历史 151 版', () => {
+    const s = spec({
+      sets: 11008,
+      perSetQuantity: 151,
+      values: {
+        sizeMm: '63 x 88', paperType: '300g铜版纸', paperWeight: 300,
+        colorMode: '4c-4c', finish: '卡牌专用油', shape: 'rect',
+        cardBackMode: 'same',
+      },
+    })
+    const matched = matchHistoryPaperOrders(s, 'cust-1', [
+      history({
+        frontPlates: 151, backPlates: 151, imposition: 1,
+        printQuantity: '999999', paperTotal: 999999,
+        cardSnapshot: { cardsPerSet: 151, cardWidthMm: 63, cardHeightMm: 88 },
+      }),
+    ])
+    const c = historyCandidate(s, matched[0])
+    // 680×737 重排 8×10=80 张/印，151 张/套 → 正面 2 版、背面 1 版
+    expect(c.imposition).toBe(80)
+    expect(c.frontPlates).toBe(2)
+    expect(c.backPlates).toBe(1)
+    expect(c.goodSheets).toBe(22016)
+    expect(c.productionWasteSheets).toBe(600)
+    // 跑纸：正面 2 版×11308 印各 250 + 背面 22616 印 350 = 850
+    expect(c.debugSheets).toBe(850)
+    expect(c.totalSheets).toBe(23466)
+    expect(c.estimatedCostCents).toBeLessThan(10000000)
+    // 依据汇总不逐版枚举
+    expect(c.basis).toContain('正面 2 版×每版 11308 印')
+    expect(c.basis).not.toContain('版151')
+    expect(c.basis.length).toBeLessThan(600)
+  })
+
+  it('克重/纸名/表面处理当前订单优先，缺失才历史补齐并标来源', () => {
+    const withCurrent = historyCandidate(spec(), matchHistoryPaperOrders(spec(), 'cust-1', [
+      history({ paperName: '历史纸', paperWeightGsm: 350, surfaceTreatment: '历史膜' }),
+    ])[0])
+    expect(withCurrent.paperName).toBe('300g黑芯纸')
+    expect(withCurrent.paperWeightGsm).toBe(300)
+    expect(withCurrent.surfaceTreatment).toBe('哑膜')
+    expect((withCurrent.params.sources as Record<string, string>).paperName).toBe('当前订单')
+
+    const bare = spec({
+      values: { sizeMm: '63 x 88', colorMode: '4c-4c', shape: 'rect' },
+    })
+    const filled = historyCandidate(bare, matchHistoryPaperOrders(bare, 'cust-1', [
+      history({ paperName: '历史纸', paperWeightGsm: 350, surfaceTreatment: '历史膜' }),
+    ])[0])
+    expect(filled.paperName).toBe('历史纸')
+    expect(filled.paperWeightGsm).toBe(350)
+    expect(filled.surfaceTreatment).toBe('历史膜')
+    expect(filled.warnings.join('')).toContain('由历史工单补齐')
+    expect(filled.basis).toContain('历史补齐')
   })
 })

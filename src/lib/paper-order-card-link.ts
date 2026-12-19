@@ -607,115 +607,112 @@ export function matchHistoryPaperOrders(
     .map((x) => x.h)
 }
 
+/** 跑纸依据汇总（不逐版枚举）：正面 X 版×每版 Y 印、背面 …。 */
+export function summarizeMakereadyFaces(faces: MakereadyFace[]): string {
+  if (!faces.length) return '待确认'
+  const front = faces.filter((f) => f.label.includes('正面'))
+  const back = faces.filter((f) => f.label.includes('背面'))
+  const part = (label: string, list: MakereadyFace[]) => {
+    if (!list.length) return null
+    const per = list[0]
+    const uniform = list.every(
+      (f) => f.impressions === per.impressions && f.sheets === per.sheets &&
+        f.spotColorCount === per.spotColorCount,
+    )
+    const total = list.reduce((s, f) => s + f.sheets, 0)
+    return uniform
+      ? `${label} ${list.length} 版×每版 ${per.impressions} 印${per.spotColorCount ? `+${per.spotColorCount} 专色` : ''}，跑纸 ${per.sheets} 张/版共 ${total} 张`
+      : `${label} ${list.length} 版，跑纸共 ${total} 张`
+  }
+  return [part('正面', front), part('背面', back)].filter(Boolean).join('；')
+}
+
 /**
- * 历史候选：只带入纸规/供应商等参数，拼版版数/上机纸/跑纸/成本一律
- * 按当前套数、每套张数与卡牌尺寸重算（固定上机费、调机纸不按比例
- * 缩放），不直接套旧数量。同一游戏名但数量/尺寸有变化时：在历史纸规
- * 上按当前尺寸重排拼版行列与容量，版数按当前张数重算（只增不擅自
- * 减版，减版待人工核对）；差异逐项警告。历史数量文本只作单位解析
- * 核对；参数不足时数量/金额留空并警告，不整单比例缩放。
+ * 历史候选（用户 2026-12-19 规则）：引用历史数据只使用历史的备纸
+ * 尺寸与裁切尺寸，其余参数（拼版容量/行列、正面/背面版数、印数、
+ * 成品/放数/跑纸、纸量、成本）一律按当前订单套数、每套张数、卡牌
+ * 尺寸与背面模式重新计算，历史版数/印数/数量/金额/供应商一律不带入。
+ * 纸张克重、纸张名称、表面处理以当前订单为准，当前缺失才用历史补齐
+ * 并标注来源。历史纸规放不下当前卡牌时数量留空并警告改选成本推荐。
  */
 export function historyCandidate(
   spec: CardComponentSpec,
   h: HistoryPaperOrderLike,
 ): PaperCandidate {
   const warnings: string[] = []
-  const selectedHistoryCandidate = (h.candidateOptions ?? []).find(
-    (c) => c.id === h.selectedCandidateId,
-  ) ?? (h.candidateOptions ?? [])[0]
-  const sheet = parseSheetSize(h.sheetSize)
-  const reelWidthMm = selectedHistoryCandidate?.reelWidthMm ?? sheet?.reelWidthMm ?? null
-  const cutLengthMm = selectedHistoryCandidate?.cutLengthMm ?? sheet?.cutLengthMm ?? null
-  const historyCapacity = h.imposition ?? selectedHistoryCandidate?.imposition ?? null
-  let capacity = historyCapacity
-  const paperWeightGsm = spec.paperWeightGsm ?? h.paperWeightGsm
-  const historyFrontPlates = h.frontPlates ?? selectedHistoryCandidate?.frontPlates ?? null
-  const historyBackPlates = h.backPlates ?? selectedHistoryCandidate?.backPlates ?? null
   const tier = h.matchTier ?? 1
   const facts = historyCardFacts(h)
-  const quantityDiff =
-    facts.cardsPerSet !== null && spec.cardsPerSet > 0 &&
-    facts.cardsPerSet !== spec.cardsPerSet
-  const sizeDiff =
-    facts.cardWidthMm !== null && facts.cardHeightMm !== null &&
-    spec.cardWidthMm !== null && spec.cardHeightMm !== null &&
-    (facts.cardWidthMm !== spec.cardWidthMm ||
-      facts.cardHeightMm !== spec.cardHeightMm)
-  let gridCols = selectedHistoryCandidate?.impositionCols ?? null
-  let gridRows = selectedHistoryCandidate?.impositionRows ?? null
-  let rotate90 = selectedHistoryCandidate?.rotate90 ?? null
-  if (sizeDiff) {
-    // 尺寸变了：历史拼版容量不能套用，在历史纸规上按当前尺寸重排
-    if (reelWidthMm && cutLengthMm && spec.cardWidthMm && spec.cardHeightMm) {
-      const bleed = CARD_COST_DEFAULTS.bleedPerSideMm
-      const grid = (cardW: number, cardH: number) => ({
-        cols: Math.floor((cutLengthMm - 9) / (cardH + 2 * bleed)),
-        rows: Math.floor((reelWidthMm - 10) / (cardW + 2 * bleed)),
-      })
-      const normal = grid(spec.cardWidthMm, spec.cardHeightMm)
-      const rotated = grid(spec.cardHeightMm, spec.cardWidthMm)
-      const pick =
-        rotated.cols * rotated.rows > normal.cols * normal.rows
-          ? { ...rotated, rotated: true }
-          : { ...normal, rotated: false }
-      if (pick.cols > 0 && pick.rows > 0) {
-        capacity = pick.cols * pick.rows
-        gridCols = pick.cols
-        gridRows = pick.rows
-        rotate90 = pick.rotated
-        warnings.push(
-          `卡牌尺寸不同（历史 ${facts.cardWidthMm}×${facts.cardHeightMm}mm，当前 ${spec.cardWidthMm}×${spec.cardHeightMm}mm），已在历史纸规 ${reelWidthMm}×${cutLengthMm}mm 上按当前尺寸重算拼版 ${pick.cols}×${pick.rows}=${capacity} 张/印${pick.rotated ? '（旋转90°）' : ''}${historyCapacity ? `（历史 ${historyCapacity} 张/印）` : ''}，纸规是否仍最优请核对成本计算推荐`,
-        )
-      } else {
-        capacity = null
-        gridCols = null
-        gridRows = null
-        warnings.push(
-          `卡牌尺寸不同（历史 ${facts.cardWidthMm}×${facts.cardHeightMm}mm，当前 ${spec.cardWidthMm}×${spec.cardHeightMm}mm），历史纸规 ${reelWidthMm}×${cutLengthMm}mm 放不下当前尺寸，拼版数量未套用，请改选成本计算推荐或手工输入`,
-        )
-      }
+
+  // —— 历史只带两个尺寸：备纸尺寸（sheetSize）与裁切尺寸（cutSize）——
+  const stock = parseSheetSize(h.sheetSize)
+  const cut = parseSheetSize(h.cutSize)
+  // 裁切尺寸为大尺寸时是裁切后上机纸规；小尺寸是卡牌成品裁切尺寸，
+  // 拼版上机纸规用备纸尺寸。两者原样保留在候选 sheetSize/cutSize。
+  const printSheet = cut && (cut.reelWidthMm > 250 || cut.cutLengthMm > 250) ? cut : stock
+  const reelWidthMm = printSheet?.reelWidthMm ?? null
+  const cutLengthMm = printSheet?.cutLengthMm ?? null
+  const stockSizeLabel = stock ? `${stock.reelWidthMm}×${stock.cutLengthMm}` : h.sheetSize
+  const cutSizeLabel = h.cutSize
+
+  // —— 克重/纸名/表面处理：当前订单优先，缺失历史补齐，标来源 ——
+  const paperWeightGsm = spec.paperWeightGsm ?? h.paperWeightGsm
+  const paperName = spec.paperName ?? h.paperName
+  const surfaceTreatment = spec.finish ?? h.surfaceTreatment
+  const sources = {
+    paperWeightGsm: spec.paperWeightGsm ? '当前订单' : h.paperWeightGsm ? '历史补齐' : '待确认',
+    paperName: spec.paperName ? '当前订单' : h.paperName ? '历史补齐' : '待确认',
+    surfaceTreatment: spec.finish ? '当前订单' : h.surfaceTreatment ? '历史补齐' : '待确认',
+  }
+  if (sources.paperWeightGsm === '历史补齐') warnings.push(`当前订单未填克重，克重 ${h.paperWeightGsm}g 由历史工单补齐待确认`)
+  if (sources.paperName === '历史补齐') warnings.push(`当前订单未填纸张名称，纸名「${h.paperName}」由历史工单补齐待确认`)
+  if (sources.surfaceTreatment === '历史补齐') warnings.push(`当前订单未填表面处理，「${h.surfaceTreatment}」由历史工单补齐待确认`)
+
+  // —— 拼版容量：历史纸规 + 当前卡牌尺寸重排，不套历史容量/版数 ——
+  let capacity: number | null = null
+  let cols: number | null = null
+  let rows: number | null = null
+  let rotate90: boolean | null = null
+  if (reelWidthMm && cutLengthMm && spec.cardWidthMm && spec.cardHeightMm) {
+    const bleed = CARD_COST_DEFAULTS.bleedPerSideMm
+    const grid = (cardW: number, cardH: number) => ({
+      cols: Math.floor((cutLengthMm - 9) / (cardH + 2 * bleed)),
+      rows: Math.floor((reelWidthMm - 10) / (cardW + 2 * bleed)),
+    })
+    const normal = grid(spec.cardWidthMm, spec.cardHeightMm)
+    const rotated = grid(spec.cardHeightMm, spec.cardWidthMm)
+    const pick =
+      rotated.cols * rotated.rows > normal.cols * normal.rows
+        ? { ...rotated, rotated: true }
+        : { ...normal, rotated: false }
+    if (pick.cols > 0 && pick.rows > 0) {
+      capacity = pick.cols * pick.rows
+      cols = pick.cols
+      rows = pick.rows
+      rotate90 = pick.rotated
     } else {
       warnings.push(
-        `卡牌尺寸不同（历史 ${facts.cardWidthMm}×${facts.cardHeightMm}mm，当前 ${spec.cardWidthMm ?? '?'}×${spec.cardHeightMm ?? '?'}mm），历史缺纸规无法重算拼版，请核对后再选用`,
+        `历史纸规 ${reelWidthMm}×${cutLengthMm}mm 放不下当前卡牌 ${spec.cardWidthMm}×${spec.cardHeightMm}mm，数量未套用历史，请改选成本计算推荐或手工输入`,
       )
     }
+  } else if (!reelWidthMm || !cutLengthMm) {
+    warnings.push('历史工单缺备纸/裁切尺寸，无法按当前订单重算拼版，请改选成本计算推荐或手工输入')
+  } else {
+    warnings.push('当前卡牌尺寸缺失，无法按历史纸规重算拼版，待手工输入')
   }
-  // 版数按当前张数重算：当前张数超出历史版数容量时增版；张数减少时
-  // 暂沿用历史版数（可能含分版原因）并警告待核对，不擅自减版。
-  const neededPlates =
+
+  // —— 版数/印数/放数/跑纸/纸量/成本：全部按当前订单重算 ——
+  const frontPlates =
     capacity && capacity > 0 && spec.cardsPerSet > 0
       ? Math.ceil(spec.cardsPerSet / capacity)
       : null
-  const frontPlates =
-    historyFrontPlates && historyFrontPlates > 0
-      ? Math.max(historyFrontPlates, neededPlates ?? 0)
-      : neededPlates
-  if (
-    historyFrontPlates && frontPlates && frontPlates > historyFrontPlates
-  ) {
-    warnings.push(
-      `当前 ${spec.cardsPerSet} 张/套超出历史 ${historyFrontPlates} 版容量，版数已重算为 ${frontPlates} 版，上机纸与跑纸按新版数重算`,
-    )
-  }
-  if (quantityDiff) {
-    warnings.push(
-      `卡牌数量不同（历史 ${facts.cardsPerSet} 张/套，当前 ${spec.cardsPerSet} 张/套），已按当前数量重算拼版版数/上机纸/跑纸，不套用历史数量${neededPlates !== null && historyFrontPlates && neededPlates < historyFrontPlates ? `；按容量 ${neededPlates} 版即可，暂沿用历史 ${historyFrontPlates} 版，请核对是否可减版` : ''}`,
-    )
-  }
-  // 当前订单背面模式为准：同一背面只出一个背面版，不同背面逐版对应
   const backPlates =
-    spec.cardBackMode === 'same'
-      ? 1
-      : spec.cardBackMode === 'different'
-        ? frontPlates
-        : historyBackPlates
-
-  // 旧数量文本带单位解析仅作核对，解析不了明确警告且不参与缩放。
-  for (const raw of [h.printQuantity, h.wasteQuantity]) {
-    const parsed = parsePaperQuantityToSheets(raw, {
-      reelWidthMm, cutLengthMm, paperWeightGsm,
-    })
-    warnings.push(...parsed.warnings)
+    frontPlates === null
+      ? null
+      : spec.cardBackMode === 'same'
+        ? 1
+        : frontPlates
+  if (frontPlates !== null && !spec.cardBackMode) {
+    warnings.push('卡牌背面未补选（同一背面/不同背面待确认），背面暂按不同背面逐版估算，请补选后重新生成')
   }
 
   let goodSheets: number | null = null
@@ -723,31 +720,27 @@ export function historyCandidate(
   let debugSheets: number | null = null
   let estimatedCostCents: number | null = null
   let paperCostCents: number | null = null
-  let cols = gridCols
-  let rows = gridRows
   let makereadyFaces: MakereadyFace[] = []
   let actualCardsPerImpression: number | null = null
   let blankCardsPerImpression: number | null = null
+  let backImpressions: number | null = null
 
-  if (capacity && capacity > 0 && spec.sets > 0 && spec.cardsPerSet > 0) {
-    const plates = frontPlates && frontPlates > 0
-      ? frontPlates
-      : Math.ceil(spec.cardsPerSet / capacity)
-    const setsPerImpression = plates === 1 && capacity >= spec.cardsPerSet
-      ? Math.max(1, Math.floor(capacity / spec.cardsPerSet))
-      : 1
+  if (capacity && frontPlates && spec.sets > 0 && spec.cardsPerSet > 0) {
+    const setsPerImpression =
+      frontPlates === 1 && capacity >= spec.cardsPerSet
+        ? Math.max(1, Math.floor(capacity / spec.cardsPerSet))
+        : 1
     const wasteSets = calcWasteSheets(spec.sets)
-    goodSheets = plates * Math.ceil(spec.sets / setsPerImpression)
-    const orderSheets = plates * Math.ceil((spec.sets + wasteSets) / setsPerImpression)
-    productionWasteSheets = Math.max(0, orderSheets - goodSheets)
-    const printRuns = plates + (backPlates && backPlates > 0 ? backPlates : plates)
-    void printRuns
-    // 跑纸新规则逐上机面计：同一背面只计一次（按背面总印数）
     const impPerFace = Math.ceil((spec.sets + wasteSets) / setsPerImpression)
+    goodSheets = frontPlates * Math.ceil(spec.sets / setsPerImpression)
+    const orderSheets = frontPlates * impPerFace
+    productionWasteSheets = Math.max(0, orderSheets - goodSheets)
     const frontSpot = spec.spotColors.front ?? 0
     const backSpot = spec.spotColors.back ?? 0
+    backImpressions =
+      spec.cardBackMode === 'same' ? frontPlates * impPerFace : impPerFace
     makereadyFaces = [
-      ...Array.from({ length: plates }, (_, i) => ({
+      ...Array.from({ length: frontPlates }, (_, i) => ({
         label: `版${i + 1}正面`,
         impressions: impPerFace,
         spotColorCount: frontSpot,
@@ -756,41 +749,35 @@ export function historyCandidate(
       ...(spec.cardBackMode === 'same'
         ? [{
             label: '背面',
-            impressions: plates * impPerFace,
+            impressions: backImpressions,
             spotColorCount: backSpot,
-            sheets: calcMakereadySheets(plates * impPerFace, backSpot),
+            sheets: calcMakereadySheets(backImpressions, backSpot),
           }]
-        : Array.from(
-            { length: backPlates && backPlates > 0 ? backPlates : plates },
-            (_, i) => ({
-              label: `版${i + 1}背面`,
-              impressions: impPerFace,
-              spotColorCount: backSpot,
-              sheets: calcMakereadySheets(impPerFace, backSpot),
-            }),
-          )),
+        : Array.from({ length: backPlates ?? frontPlates }, (_, i) => ({
+            label: `版${i + 1}背面`,
+            impressions: impPerFace,
+            spotColorCount: backSpot,
+            sheets: calcMakereadySheets(impPerFace, backSpot),
+          }))),
     ]
     debugSheets = makereadyFaces.reduce((sum, f) => sum + f.sheets, 0)
-    actualCardsPerImpression = setsPerImpression > 1
-      ? spec.cardsPerSet * setsPerImpression
-      : Math.min(capacity, Math.ceil(spec.cardsPerSet / plates))
+    actualCardsPerImpression =
+      setsPerImpression > 1
+        ? spec.cardsPerSet * setsPerImpression
+        : Math.min(capacity, Math.ceil(spec.cardsPerSet / frontPlates))
     blankCardsPerImpression = Math.max(0, capacity - actualCardsPerImpression)
 
     if (reelWidthMm && cutLengthMm && paperWeightGsm) {
       const areaSqm = (reelWidthMm / 1000) * (cutLengthMm / 1000)
-      const sheetPrice = areaSqm * paperWeightGsm / 1000 * (CARD_COST_DEFAULTS.paperTonPrice / 1000)
+      const sheetPrice =
+        areaSqm * paperWeightGsm / 1000 * (CARD_COST_DEFAULTS.paperTonPrice / 1000)
       const total = goodSheets + productionWasteSheets + debugSheets
       const paperCost = total * sheetPrice
-      const impressionsPerFace = Math.ceil((spec.sets + wasteSets) / setsPerImpression)
-      // 同一背面：背面一个版、印数=各正面之和；不同背面：逐版各印一份
       const faceImpressions = [
-        ...Array.from({ length: plates }, () => impressionsPerFace),
+        ...Array.from({ length: frontPlates }, () => impPerFace),
         ...(spec.cardBackMode === 'same'
-          ? [plates * impressionsPerFace]
-          : Array.from(
-              { length: backPlates && backPlates > 0 ? backPlates : plates },
-              () => impressionsPerFace,
-            )),
+          ? [backImpressions]
+          : Array.from({ length: backPlates ?? frontPlates }, () => impPerFace)),
       ]
       const printCost = faceImpressions
         .map((imp) =>
@@ -802,41 +789,32 @@ export function historyCandidate(
           ),
         )
         .reduce((a, b) => a + b, 0)
-      const noFinish = /^(无|不覆膜|不上油|none)$/i.test((spec.finish ?? h.surfaceTreatment ?? '').trim())
+      const noFinish = /^(无|不覆膜|不上油|none)$/i.test((surfaceTreatment ?? '').trim())
       const finishCost = noFinish
         ? 0
         : orderSheets * areaSqm * CARD_COST_DEFAULTS.surfacePricePerSqm
       const slitCost = orderSheets * CARD_COST_DEFAULTS.slitPricePerSheet
       paperCostCents = Math.round(paperCost * 100)
       estimatedCostCents = Math.round((paperCost + printCost + finishCost + slitCost) * 100)
-      warnings.push('历史参数带入后按当前数量重算；吨价/上机费/上油/分切为默认值待确认')
+      warnings.push('历史只带备纸/裁切尺寸，其余按当前订单重算；吨价/上机费/上油/分切为默认值待确认')
     } else {
-      warnings.push('历史工单缺纸规或克重，金额无法重算待确认')
+      warnings.push('缺纸规或克重，金额无法重算待确认')
     }
-    if (cols === null && reelWidthMm && cutLengthMm && spec.cardWidthMm && spec.cardHeightMm) {
-      const bleed = CARD_COST_DEFAULTS.bleedPerSideMm
-      cols = Math.floor((cutLengthMm - 9) / (spec.cardHeightMm + 2 * bleed))
-      rows = Math.floor((reelWidthMm - 10) / (spec.cardWidthMm + 2 * bleed))
-      if (cols <= 0 || rows <= 0 || cols * rows !== capacity) {
-        warnings.push('历史拼版行列无法由纸规与卡牌尺寸可靠反推，行列待核对')
-        cols = null
-        rows = null
-      }
-    }
-  } else {
-    warnings.push('历史工单缺拼版容量或当前套数/张数不完整，数量未比例缩放，待手工输入')
+  } else if (capacity) {
+    warnings.push('当前套数/每套张数不完整，数量待手工输入')
   }
+
   if (spec.spotColors.pending) warnings.push(`专色数量待确认（${spec.spotColors.basis}），跑纸暂按 0 个专色估算`)
-  if (tier === 2) warnings.push('不同游戏共用（相同尺寸及数量），供应商与价格待确认（带入的是来源工单供应商，不冒充当前报价）')
-  if (tier === 1 && h.sameCustomer === false) warnings.push('跨客户同一游戏名，供应商与价格待确认（带入的是来源工单供应商，不冒充当前报价）')
+  if (tier === 2) warnings.push('不同游戏共用（相同尺寸及数量），供应商与价格待确认（历史供应商不带入）')
+  if (tier === 1 && h.sameCustomer === false) warnings.push('跨客户同一游戏名，供应商与价格待确认（历史供应商不带入）')
   for (const d of h.matchDifferences ?? []) {
     if (d.includes('未知')) warnings.push(`${d}，请核对后再确认工单`)
   }
   if (h.paperWeightGsm && spec.paperWeightGsm && h.paperWeightGsm !== spec.paperWeightGsm) {
-    warnings.push(`克重不同（历史 ${h.paperWeightGsm}g，当前 ${spec.paperWeightGsm}g），纸规可参考，金额已按当前克重重算`)
+    warnings.push(`克重不同（历史 ${h.paperWeightGsm}g，当前 ${spec.paperWeightGsm}g），已按当前订单克重重算`)
   }
   if (facts.cardBackMode && spec.cardBackMode && facts.cardBackMode !== spec.cardBackMode) {
-    warnings.push(`背面模式不同（历史${CARD_BACK_MODE_LABELS[facts.cardBackMode]}，当前${CARD_BACK_MODE_LABELS[spec.cardBackMode]}），拼版版数与跑纸已按当前背面模式重算`)
+    warnings.push(`背面模式不同（历史${CARD_BACK_MODE_LABELS[facts.cardBackMode]}，当前${CARD_BACK_MODE_LABELS[spec.cardBackMode]}），版数与跑纸已按当前背面模式重算`)
   }
   const histSnap = (h.cardSnapshot ?? {}) as Record<string, unknown>
   const histSpotKnown = ['spotColorCount','spotColorCountFront','spotColorCountBack','colorMode'].some((k) => k in histSnap)
@@ -847,9 +825,7 @@ export function historyCandidate(
   ) {
     warnings.push('专色数量与历史不同，跑纸已按当前专色重算')
   }
-  if (h.estimatedCostCents === null && estimatedCostCents === null) {
-    warnings.push('历史工单无金额，价格待确认')
-  }
+  if (estimatedCostCents === null) warnings.push('价格待确认')
 
   const qty = paperQuantityFields({
     goodSheets, productionWasteSheets, debugSheets,
@@ -879,19 +855,18 @@ export function historyCandidate(
     referenceOnly: false,
     matchBasis: h.matchBasis ?? [],
     matchDifferences: differences,
-    plateName: h.plateName,
+    plateName: spec.productName
+      ? `${spec.productName}${spec.alias ? `-${spec.alias}` : ''}`
+      : spec.alias,
     frontPlates,
     backPlates,
     cardBackMode: spec.cardBackMode,
     makereadyFaces,
-    backImpressions:
-      spec.cardBackMode === 'same' && frontPlates
-        ? frontPlates * Math.ceil((spec.sets + calcWasteSheets(spec.sets)) / (frontPlates === 1 && capacity && capacity >= spec.cardsPerSet ? Math.max(1, Math.floor(capacity / spec.cardsPerSet)) : 1))
-        : null,
-    paperName: h.paperName ?? spec.paperName,
+    backImpressions,
+    paperName,
     paperWeightGsm,
-    sheetSize: reelWidthMm && cutLengthMm ? `${reelWidthMm}×${cutLengthMm}` : h.sheetSize,
-    cutSize: reelWidthMm && cutLengthMm ? `${reelWidthMm}×${cutLengthMm}` : h.cutSize,
+    sheetSize: stockSizeLabel,
+    cutSize: cutSizeLabel,
     imposition: capacity,
     impositionCols: cols,
     impositionRows: rows,
@@ -899,19 +874,19 @@ export function historyCandidate(
     blankCardsPerImpression,
     reelWidthMm,
     cutLengthMm,
-    grainDirection: selectedHistoryCandidate?.grainDirection ?? (reelWidthMm ? 'along_cut_length' : null),
+    grainDirection: reelWidthMm ? 'along_cut_length' : null,
     rotate90,
     goodSheets,
     productionWasteSheets,
     debugSheets,
     ...qty,
-    colorCount: h.colorCount,
-    surfaceTreatment: h.surfaceTreatment ?? spec.finish,
-    supplierId: h.supplierId ?? spec.supplierId,
+    colorCount: spec.colorMode?.startsWith('1c') ? 1 : 4,
+    surfaceTreatment,
+    supplierId: spec.supplierId,
     estimatedCostCents,
     paperCostCents,
-    basis: `${PAPER_MATCH_PRIORITY_LABELS[tier]}：历史订纸工单 ${h.code} 带入纸规/供应商，拼版版数/背面口径/跑纸按当前 ${spec.sets} 套 × ${spec.cardsPerSet} 张/套重算${differences.length ? `；差异：${differences.join('、')}` : ''}；匹配依据：${(h.matchBasis ?? []).join('、')}；跑纸 ${debugSheets ?? '待确认'} 张（${makereadyFaces.map((f) => `${f.label} ${f.impressions}印${f.spotColorCount ? `+${f.spotColorCount}专色` : ''}=${f.sheets}`).join('、')}）`,
-    warnings: [...new Set(warnings)],
+    basis: `${PAPER_MATCH_PRIORITY_LABELS[tier]}：历史订纸工单 ${h.code} 只带入备纸尺寸 ${stockSizeLabel ?? '待确认'}${cutSizeLabel ? `、裁切尺寸 ${cutSizeLabel}` : ''}，其余按当前订单 ${spec.sets} 套 × ${spec.cardsPerSet} 张/套、卡牌 ${spec.cardWidthMm ?? '?'}×${spec.cardHeightMm ?? '?'}mm 重算：拼版 ${cols && rows ? `${cols}×${rows}=${capacity} 张/印` : '待确认'}、正面 ${frontPlates ?? '待确认'} 版、背面 ${backPlates ?? '待确认'} 版（${spec.cardBackMode ? CARD_BACK_MODE_LABELS[spec.cardBackMode] : '背面待确认'}）；克重 ${paperWeightGsm ?? '待确认'}g（${sources.paperWeightGsm}）、纸名 ${paperName ?? '待确认'}（${sources.paperName}）、表面处理 ${surfaceTreatment ?? '待确认'}（${sources.surfaceTreatment}）${differences.length ? `；差异：${differences.join('、')}` : ''}；匹配依据：${(h.matchBasis ?? []).join('、')}；跑纸 ${debugSheets ?? '待确认'} 张（${summarizeMakereadyFaces(makereadyFaces)}）`,
+    warnings: [...new Set([...differences, ...warnings])],
     params: {
       historyPaperOrderId: h.id,
       match: {
@@ -929,8 +904,9 @@ export function historyCandidate(
         sourceProductName: h.productName ?? h.plateName,
       },
       pricePendingConfirmation: tier === 2 || h.sameCustomer === false,
-      carried: { reelWidthMm, cutLengthMm, supplierId: h.supplierId },
-      recalculated: { capacity, historyCapacity, frontPlates, historyFrontPlates, backPlates },
+      carried: { stockSize: stockSizeLabel, cutSize: cutSizeLabel, reelWidthMm, cutLengthMm },
+      sources,
+      recalculated: { capacity, frontPlates, backPlates, backImpressions },
       recalculatedFor: { sets: spec.sets, cardsPerSet: spec.cardsPerSet, cardWidthMm: spec.cardWidthMm, cardHeightMm: spec.cardHeightMm },
       defaultsUsed: { ...CARD_COST_DEFAULTS },
     },
@@ -1046,7 +1022,7 @@ export function costCalcCandidates(
       supplierId: spec.supplierId,
       estimatedCostCents: Math.round(r.totalCost * 100),
       paperCostCents: Math.round(r.paperCost * 100),
-      basis: `${PAPER_MATCH_PRIORITY_LABELS[3]}：成本计算拼版方案「${s.label}」（${spec.cardBackMode ? CARD_BACK_MODE_LABELS[spec.cardBackMode] : '背面待确认'}，正面 ${r.frontPlates} 版/背面 ${r.backPlates} 版/背面印数 ${r.backImpressions}，纸规与正面一致，跑纸 ${r.debugSheets} 张（${r.makereadyFaces.map((f) => `${f.label} ${f.impressions}印${f.spotColorCount ? `+${f.spotColorCount}专色` : ''}=${f.sheets}`).join('、')}）：门幅 ${s.reelWidthMm}×裁切长 ${s.cutLengthMm}mm、${s.cols}×${s.rows}、实卡 ${actualCardsPerImpression}/印、白牌 ${s.blankCardsPerImpression}/印、${s.numPlates} 版、利用率 ${(s.paperUtilization * 100).toFixed(1)}%${s.tunedPreferred ? '、调优纸规' : ''}`,
+      basis: `${PAPER_MATCH_PRIORITY_LABELS[3]}：成本计算拼版方案「${s.label}」（${spec.cardBackMode ? CARD_BACK_MODE_LABELS[spec.cardBackMode] : '背面待确认'}，正面 ${r.frontPlates} 版/背面 ${r.backPlates} 版/背面印数 ${r.backImpressions}，纸规与正面一致，跑纸 ${r.debugSheets} 张（${summarizeMakereadyFaces(r.makereadyFaces)}）：门幅 ${s.reelWidthMm}×裁切长 ${s.cutLengthMm}mm、${s.cols}×${s.rows}、实卡 ${actualCardsPerImpression}/印、白牌 ${s.blankCardsPerImpression}/印、${s.numPlates} 版、利用率 ${(s.paperUtilization * 100).toFixed(1)}%${s.tunedPreferred ? '、调优纸规' : ''}`,
       warnings: [
         '吨价/上机费/上油/分切为成本计算器现行默认值，无主数据维护，确认前请核对实价',
         ...r.warnings,
