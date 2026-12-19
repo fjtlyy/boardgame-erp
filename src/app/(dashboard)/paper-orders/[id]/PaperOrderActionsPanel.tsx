@@ -15,7 +15,15 @@ import {
   type PaperOrderStatus,
 } from '@/lib/paper-order-card-link'
 import { Checkbox } from '@/components/ui/checkbox'
-import { unlinkPaperOrder } from '@/server/paper-order-manual-link'
+import {
+  unlinkPaperOrder,
+  unlinkPaperOrderCard,
+} from '@/server/paper-order-manual-link'
+import {
+  previewRegeneratePaperOrder,
+  regeneratePaperOrder,
+} from '@/server/paper-order-actions'
+import type { PaperRegeneratePreview } from '@/server/paper-order-generation'
 import { PaperOrderManualLinkDialog } from '../PaperOrderManualLinkDialog'
 import {
   selectPaperOrderCandidate,
@@ -28,6 +36,8 @@ export function PaperOrderActionsPanel({ order, isAdmin }: { order: PaperOrder; 
   const [busy, setBusy] = useState(false)
   const [linkOpen, setLinkOpen] = useState(false)
   const [confirmUnlinkOrdered, setConfirmUnlinkOrdered] = useState(false)
+  const [regenPreview, setRegenPreview] = useState<PaperRegeneratePreview | null>(null)
+  const [confirmOverwriteManual, setConfirmOverwriteManual] = useState(false)
 
   async function run(fn: () => Promise<{ ok: boolean; errors?: Array<{ message: string }>; error?: string }>, okMsg: string) {
     setBusy(true)
@@ -149,17 +159,141 @@ export function PaperOrderActionsPanel({ order, isAdmin }: { order: PaperOrder; 
             </p>
           </div>
         )}
+        {order.cardLinks.length > 0 && (
+          <div className="space-y-2 border-t pt-3">
+            <p className="font-medium">关联卡牌（{order.cardLinks.length} 张）</p>
+            {order.cardLinks.map((l) => (
+              <div
+                key={`${l.orderId}:${l.componentId}`}
+                className="flex flex-wrap items-center gap-2 text-xs"
+              >
+                <Link href={`/orders/${l.orderId}`} className="underline">
+                  {l.orderCode}
+                </Link>
+                <span>{l.productName ?? '未命名游戏'}</span>
+                {l.isPrimary && <Badge variant="outline">主关联</Badge>}
+                {isAdmin && order.status !== 'cancelled' && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-6"
+                    disabled={busy || (order.status === 'ordered' && !confirmUnlinkOrdered)}
+                    onClick={() =>
+                      run(
+                        () =>
+                          unlinkPaperOrderCard({
+                            paperOrderId: order.id,
+                            orderId: l.orderId,
+                            componentId: l.componentId,
+                            confirmOrdered: confirmUnlinkOrdered,
+                          }),
+                        '已解除该卡牌关联',
+                      )
+                    }
+                  >
+                    解除此关联
+                  </Button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+        {isAdmin && order.orderId && (
+          <div className="space-y-2 border-t pt-3">
+            <p className="font-medium">按新规则重新生成</p>
+            {order.status === 'draft' ? (
+              <>
+                <p className="text-xs text-muted-foreground">
+                  保留工单号和全部关联，原地按当前规则重算版数、跑纸和成本。
+                  先预览新旧差异，确认后才覆盖；手工改过的草稿需勾选确认覆盖。
+                  多卡同规格按套数汇总，规格不一致不混算。
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={async () => {
+                      setBusy(true)
+                      try {
+                        const r = await previewRegeneratePaperOrder(order.id)
+                        if (!r.ok) { toast.error(r.error); return }
+                        setRegenPreview(r.preview)
+                      } finally { setBusy(false) }
+                    }}
+                  >
+                    预览重新生成差异
+                  </Button>
+                  {regenPreview && (
+                    <Button
+                      size="sm"
+                      disabled={
+                        busy ||
+                        (regenPreview.manualEdited && !confirmOverwriteManual)
+                      }
+                      onClick={() =>
+                        run(
+                          () =>
+                            regeneratePaperOrder({
+                              paperOrderId: order.id,
+                              confirmOverwriteManual,
+                            }),
+                          '已按新规则重新生成草稿',
+                        )
+                      }
+                    >
+                      确认重新生成
+                    </Button>
+                  )}
+                </div>
+                {regenPreview && (
+                  <div className="border rounded-md p-3 space-y-1 text-xs">
+                    {regenPreview.warnings.map((w) => (
+                      <p key={w} className="text-amber-600">{w}</p>
+                    ))}
+                    {regenPreview.diffs.map((d) => (
+                      <div key={d.paperOrderId}>
+                        {d.anomalyReasons.map((r) => (
+                          <p key={r} className="text-destructive">异常：{r}</p>
+                        ))}
+                        {d.changed ? (
+                          d.changes.map((c) => <p key={c}>{c}</p>)
+                        ) : (
+                          <p>新旧无差异，已是当前规则结果</p>
+                        )}
+                      </div>
+                    ))}
+                    {regenPreview.manualEdited && (
+                      <label className="flex items-center gap-2 pt-1">
+                        <Checkbox
+                          checked={confirmOverwriteManual}
+                          onCheckedChange={(v) => setConfirmOverwriteManual(v === true)}
+                        />
+                        这张草稿手工改过，我确认覆盖手工内容
+                      </label>
+                    )}
+                  </div>
+                )}
+              </>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                已确认/已下单工单不能原地重新生成：请先退回草稿再重新生成，
+                或新建工单；规则更新会标过期提示核对。
+              </p>
+            )}
+          </div>
+        )}
         {isAdmin && order.status !== 'cancelled' && (
           <div className="space-y-2 border-t pt-3">
-            <p className="font-medium">手动关联订单</p>
+            <p className="font-medium">手动关联订单（可多选卡牌）</p>
             <p className="text-xs text-muted-foreground">
               {order.orderId
-                ? `已关联 ${order.orderCode ?? ''}${order.productName ? ` · ${order.productName}` : ''}。改关联/解除只动关联指针，不改数量金额纸规，历史保留在审计。`
-                : '尚未关联订单。搜索订单号/客户/游戏名，逐游戏选卡牌部件，人工确认后关联。'}
+                ? `已关联 ${order.cardLinks.length} 张卡牌，主关联 ${order.orderCode ?? ''}${order.productName ? ` · ${order.productName}` : ''}。追加/解除只动关联指针，不改数量金额纸规，历史保留在审计。`
+                : '尚未关联订单。搜索订单号/客户/游戏名，可勾选多张卡牌（跨订单/多游戏）一次关联。'}
             </p>
             <div className="flex flex-wrap items-center gap-2">
               <Button size="sm" variant="outline" disabled={busy} onClick={() => setLinkOpen(true)}>
-                {order.orderId ? '改关联订单' : '手动关联订单'}
+                {order.orderId ? '追加关联卡牌' : '手动关联订单'}
               </Button>
               {order.orderId && (
                 <Button

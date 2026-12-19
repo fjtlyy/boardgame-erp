@@ -12,9 +12,16 @@ import {
   type PaperCandidate,
   type ProductAliasLike,
 } from '@/lib/paper-order-card-link'
+import {
+  PAPER_GENERATION_RULE_VERSION,
+  diffPaperDraftSummary,
+  paperDraftAnomalyReasons,
+  paperRegenerateDecision,
+  type PaperDraftSummary,
+} from '@/lib/paper-order-regenerate'
 import { logServerError } from '@/lib/server-errors'
 
-import { requireUser } from './auth'
+import { getAdminUser, requireUser } from './auth'
 import { withTransaction } from '@/lib/db'
 import { recordEntityAudit } from './entity-audit'
 
@@ -26,6 +33,21 @@ import { recordEntityAudit } from './entity-audit'
  * 0055 未迁移时干净跳过，不阻断建单（部署仍应迁移先于代码）。
  */
 
+export type PaperRegenerateDiff = {
+  paperOrderId: string
+  code: string
+  componentId: string
+  productName: string | null
+  status: string
+  source: string
+  manualEdited: boolean
+  changed: boolean
+  changes: string[]
+  anomalyReasons: string[]
+  before: PaperDraftSummary
+  after: PaperDraftSummary
+}
+
 export type PaperGenerationSummary = {
   created: number
   updated: number
@@ -33,10 +55,12 @@ export type PaperGenerationSummary = {
   unchanged: number
   skipped: number
   paperOrderIds: string[]
+  diffs: PaperRegenerateDiff[]
 }
 
 const EMPTY: PaperGenerationSummary = {
-  created: 0, updated: 0, stale: 0, unchanged: 0, skipped: 0, paperOrderIds: [],
+  created: 0, updated: 0, stale: 0, unchanged: 0, skipped: 0,
+  paperOrderIds: [], diffs: [],
 }
 
 async function paperLinkAvailable(client: PoolClient): Promise<boolean> {
@@ -73,6 +97,14 @@ type ExistingRow = {
   source: string
   spec_fingerprint: string | null
   is_stale: boolean
+  front_plates: number | null
+  back_plates: number | null
+  debug_sheets: number | null
+  good_sheets: number | null
+  total_sheets: number | null
+  paper_total: number | null
+  estimated_cost_cents: string | number | null
+  cards_per_set: number | null
 }
 
 function candidateColumns(c: PaperCandidate | null, spec: CardComponentSpec) {
@@ -218,7 +250,21 @@ async function loadProductAliases(
 
 export async function generatePaperOrdersForOrderInTx(
   client: PoolClient,
-  input: { orderId: string; actorId: string; source?: 'manual' | 'ai' | 'system' },
+  input: {
+    orderId: string
+    actorId: string
+    source?: 'manual' | 'ai' | 'system'
+    /** 按新规则强制重算已有草稿，绕过规格指纹未变跳过。 */
+    force?: boolean
+    /** 只计算差异不写库（重新生成预览）。 */
+    dryRun?: boolean
+    onlyComponentId?: string
+    /** 手工改过的草稿确认覆盖后才允许强制重算。 */
+    confirmOverwriteManual?: boolean
+    /** 多卡关联同规格汇总：按全部关联套数合计重算主关联部件。 */
+    aggregateSets?: number
+    aggregateLinkSummary?: string
+  },
 ): Promise<PaperGenerationSummary> {
   if (!(await paperLinkAvailable(client))) return { ...EMPTY, skipped: 1 }
   const cards = await client.query<CardRow>(
@@ -235,7 +281,7 @@ export async function generatePaperOrdersForOrderInTx(
     [input.orderId],
   )
   if (cards.rows.length === 0) return { ...EMPTY }
-  const summary: PaperGenerationSummary = { ...EMPTY, paperOrderIds: [] }
+  const summary: PaperGenerationSummary = { ...EMPTY, paperOrderIds: [], diffs: [] }
   const history = await loadHistory(
     client,
     cards.rows[0].customer_id,
@@ -246,6 +292,7 @@ export async function generatePaperOrdersForOrderInTx(
   const datePrefix = today.replace(/-/g, '')
 
   for (const row of cards.rows) {
+    if (input.onlyComponentId && row.component_id !== input.onlyComponentId) continue
     const spec = cardSpecFromComponent({
       componentId: row.component_id,
       alias: row.alias,
@@ -256,6 +303,9 @@ export async function generatePaperOrdersForOrderInTx(
       supplierId: row.supplier_id,
       values: row.values ?? {},
     })
+    if (input.aggregateSets && input.onlyComponentId === row.component_id) {
+      spec.sets = input.aggregateSets
+    }
     const fingerprint = cardSpecFingerprint(spec)
     // 优先级：①同一游戏名历史 ②相同尺寸及数量共用 ③成本计算推荐；
     // 默认选中最高层级第一条，差异在候选警告中醒目标注不静默。
@@ -265,6 +315,8 @@ export async function generatePaperOrdersForOrderInTx(
     const cols = candidateColumns(selected, spec)
     const basis = {
       generatedAt: new Date().toISOString(),
+      ruleVersion: PAPER_GENERATION_RULE_VERSION,
+      ...(input.force ? { regeneratedAt: new Date().toISOString() } : {}),
       matchPriorityRule: '同一游戏名 > 相同尺寸及数量 > 成本计算推荐',
       sameGameHistoryCount: built.sameGameCount,
       sharedSizeQuantityHistoryCount: built.sharedSizeQuantityCount,
@@ -275,6 +327,9 @@ export async function generatePaperOrdersForOrderInTx(
       selectedPriorityLabel: selected?.matchPriorityLabel ?? null,
       selectedDifferences: selected?.matchDifferences ?? [],
       selectedBasis: selected?.basis ?? '无历史且成本计算缺参数，待手工输入',
+      ...(input.aggregateLinkSummary
+        ? { aggregateLinkSummary: input.aggregateLinkSummary }
+        : {}),
       warnings: selected?.warnings ?? [],
     }
     const snapshot = {
@@ -290,14 +345,78 @@ export async function generatePaperOrdersForOrderInTx(
       finish: spec.finish, shape: spec.shape,
     }
 
-    const existingR = await client.query<ExistingRow>(
-      `SELECT id, code, status, source, spec_fingerprint, is_stale
-       FROM erp.paper_orders
-       WHERE order_id = $1 AND component_id = $2 AND status <> 'cancelled'
-       FOR UPDATE`,
+    const linksTable = await client.query<{ ok: boolean }>(
+      `SELECT to_regclass('erp.paper_order_card_links') IS NOT NULL AS ok`,
+    )
+    const hasLinks = linksTable.rows[0]?.ok === true
+    const existingR = await client.query<ExistingRow & { link_count: string }>(
+      `SELECT po.id, po.code, po.status, po.source, po.spec_fingerprint, po.is_stale,
+              po.front_plates, po.back_plates, po.debug_sheets, po.good_sheets,
+              po.total_sheets, po.paper_total, po.estimated_cost_cents, po.cards_per_set,
+              ${hasLinks ? `(SELECT count(*)::text FROM erp.paper_order_card_links l WHERE l.paper_order_id = po.id)` : `'0'::text`} AS link_count
+       FROM erp.paper_orders po
+       WHERE po.status <> 'cancelled' AND (
+         (po.order_id = $1 AND po.component_id = $2)
+         ${hasLinks ? `OR EXISTS (SELECT 1 FROM erp.paper_order_card_links l
+           WHERE l.paper_order_id = po.id AND l.order_id = $1 AND l.component_id = $2)` : ''}
+       )
+       ORDER BY (po.order_id = $1 AND po.component_id = $2) DESC
+       LIMIT 1
+       FOR UPDATE OF po`,
       [input.orderId, row.component_id],
     )
     const existing = existingR.rows[0]
+
+    if (existing) {
+      const before: PaperDraftSummary = {
+        frontPlates: existing.front_plates,
+        backPlates: existing.back_plates,
+        debugSheets: existing.debug_sheets,
+        totalSheets: existing.total_sheets ?? existing.paper_total,
+        estimatedCostCents:
+          existing.estimated_cost_cents === null
+            ? null
+            : Number(existing.estimated_cost_cents),
+        source: existing.source,
+      }
+      const after: PaperDraftSummary = {
+        frontPlates: cols.frontPlates,
+        backPlates: cols.backPlates,
+        debugSheets: cols.debugSheets,
+        totalSheets: cols.totalSheets ?? cols.paperTotal,
+        estimatedCostCents: cols.estimatedCostCents,
+        source: selected?.source ?? 'manual',
+      }
+      const diff = diffPaperDraftSummary(before, after)
+      summary.diffs.push({
+        paperOrderId: existing.id,
+        code: existing.code,
+        componentId: row.component_id,
+        productName: row.product_name,
+        status: existing.status,
+        source: existing.source,
+        manualEdited: existing.source === 'manual',
+        changed: diff.changed,
+        changes: diff.changes,
+        anomalyReasons: paperDraftAnomalyReasons({
+          frontPlates: before.frontPlates,
+          backPlates: before.backPlates,
+          debugSheets: before.debugSheets,
+          goodSheets: existing.good_sheets,
+          totalSheets: before.totalSheets,
+          estimatedCostCents: before.estimatedCostCents,
+          cardsPerSet: existing.cards_per_set ?? spec.cardsPerSet,
+        }),
+        before,
+        after,
+      })
+      if (input.dryRun) {
+        summary.paperOrderIds.push(existing.id)
+        continue
+      }
+    } else if (input.dryRun) {
+      continue
+    }
 
     if (!existing) {
       await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [
@@ -340,6 +459,17 @@ export async function generatePaperOrdersForOrderInTx(
           cols.paperCostCents, cols.goodSheets, cols.productionWasteSheets, cols.debugSheets, cols.totalSheets, cols.paperWeightKg, cols.paperReams, cols.orderQuantitySheets, cols.orderReams, cols.impositionCols, cols.impositionRows, cols.actualCardsPerImpression, cols.blankCardsPerImpression, cols.reelWidthMm, cols.cutLengthMm, cols.grainDirection, cols.rotate90,
         ],
       )
+      if (hasLinks) {
+        await client.query(
+          `INSERT INTO erp.paper_order_card_links
+             (paper_order_id, order_id, order_line_id, product_id, component_id,
+              customer_id, is_primary, created_by)
+           VALUES ($1,$2,$3,$4,$5,$6,true,$7)
+           ON CONFLICT DO NOTHING`,
+          [ins.rows[0].id, input.orderId, row.order_line_id, row.product_id,
+           row.component_id, row.customer_id, input.actorId],
+        )
+      }
       summary.created++
       summary.paperOrderIds.push(ins.rows[0].id)
       await recordEntityAudit(client, {
@@ -355,11 +485,22 @@ export async function generatePaperOrdersForOrderInTx(
     }
 
     summary.paperOrderIds.push(existing.id)
-    if (existing.spec_fingerprint === fingerprint && !existing.is_stale) {
+    if (!input.force && existing.spec_fingerprint === fingerprint && !existing.is_stale) {
       summary.unchanged++
       continue
     }
-    if (existing.status === 'draft' && existing.source !== 'manual') {
+    const multiLinked = Number(existing.link_count ?? 0) > 1
+    if (multiLinked && !input.aggregateSets) {
+      // 多卡关联工单不能按单个部件重算缩水；等详情页按全部关联汇总重新生成
+      summary.stale++
+      continue
+    }
+    if (
+      existing.status === 'draft' &&
+      (!multiLinked || input.aggregateSets) &&
+      (existing.source !== 'manual' ||
+        (input.force && input.confirmOverwriteManual))
+    ) {
       await client.query(
         `UPDATE erp.paper_orders SET
            plate_name=$2, front_plates=$3, back_plates=$4, paper_name=$5,
@@ -399,8 +540,19 @@ export async function generatePaperOrdersForOrderInTx(
         entityLabel: existing.code, action: 'update',
         actorId: input.actorId, source: input.source ?? 'system',
         orderId: input.orderId, customerId: row.customer_id,
-        before: { specFingerprint: existing.spec_fingerprint },
-        after: { specFingerprint: fingerprint, basis: basis.selectedBasis, paperTotal: cols.paperTotal },
+        before: {
+          specFingerprint: existing.spec_fingerprint,
+          summary: summary.diffs.find((d) => d.paperOrderId === existing.id)?.before,
+        },
+        after: {
+          specFingerprint: fingerprint,
+          basis: basis.selectedBasis,
+          paperTotal: cols.paperTotal,
+          regenerated: Boolean(input.force),
+          ruleVersion: PAPER_GENERATION_RULE_VERSION,
+          summary: summary.diffs.find((d) => d.paperOrderId === existing.id)?.after,
+          changes: summary.diffs.find((d) => d.paperOrderId === existing.id)?.changes,
+        },
       })
     } else {
       // 手工改过的草稿 / 已确认 / 已下单：不静默覆盖，标过期待人工处理
@@ -461,7 +613,7 @@ export async function backfillPaperOrdersForOpenOrders() {
            )
          ORDER BY o.created_at DESC LIMIT 200`,
       )
-      const total: PaperGenerationSummary = { ...EMPTY, paperOrderIds: [] }
+      const total: PaperGenerationSummary = { ...EMPTY, paperOrderIds: [], diffs: [] }
       for (const o of orders.rows) {
         const s = await generatePaperOrdersForOrderInTx(client, {
           orderId: o.id, actorId: user.id, source: 'manual',
@@ -476,5 +628,315 @@ export async function backfillPaperOrdersForOpenOrders() {
   } catch (e) {
     logServerError('backfillPaperOrdersForOpenOrders', e)
     return { ok: false as const, error: '批量补生成失败，请稍后重试' }
+  }
+}
+
+type PaperLinkInfo = {
+  id: string
+  code: string
+  status: string
+  source: string
+  order_id: string | null
+  component_id: string | null
+}
+
+type LinkedCard = {
+  orderId: string
+  orderCode: string
+  productName: string | null
+  componentId: string
+  sets: number
+  cardsPerSet: number
+  sizeMm: string | null
+  cardBackMode: string | null
+  paperWeightGsm: number | null
+  isPrimary: boolean
+}
+
+async function loadPaperLinkInfo(paperOrderId: string) {
+  const { query } = await import('@/lib/db')
+  const r = await query<PaperLinkInfo>(
+    `SELECT id, code, status, source, order_id, component_id
+     FROM erp.paper_orders WHERE id = $1`,
+    [paperOrderId],
+  )
+  return r.rows[0] ?? null
+}
+
+/** 全部关联卡牌（0061 关联表；未迁移时退回主关联单条）。 */
+export async function loadLinkedCards(paperOrderId: string): Promise<LinkedCard[]> {
+  const { query } = await import('@/lib/db')
+  const t = await query<{ ok: boolean }>(
+    `SELECT to_regclass('erp.paper_order_card_links') IS NOT NULL AS ok`,
+  )
+  if (t.rows[0]?.ok) {
+    const r = await query<Record<string, unknown>>(
+      `SELECT l.order_id, o.code AS order_code, ol.product_name, l.component_id,
+              l.is_primary, ol.sets, oc.per_set_quantity::text AS per_set_quantity,
+              oc.values
+       FROM erp.paper_order_card_links l
+       JOIN erp.orders o ON o.id = l.order_id
+       JOIN erp.order_lines ol ON ol.id = l.order_line_id
+       JOIN erp.order_components oc
+         ON oc.order_id = l.order_id AND oc.component_id = l.component_id
+       WHERE l.paper_order_id = $1
+       ORDER BY l.is_primary DESC, l.created_at`,
+      [paperOrderId],
+    )
+    if (r.rows.length > 0) {
+      return r.rows.map((row) => {
+        const values = (row.values as Record<string, unknown>) ?? {}
+        return {
+          orderId: String(row.order_id),
+          orderCode: String(row.order_code),
+          productName: (row.product_name as string) ?? null,
+          componentId: String(row.component_id),
+          sets: Number(row.sets),
+          cardsPerSet: Number(row.per_set_quantity),
+          sizeMm: typeof values.sizeMm === 'string' ? values.sizeMm : null,
+          cardBackMode:
+            typeof values.cardBackMode === 'string' ? values.cardBackMode : null,
+          paperWeightGsm:
+            typeof values.paperWeightGsm === 'number' ? values.paperWeightGsm : null,
+          isPrimary: row.is_primary === true,
+        }
+      })
+    }
+  }
+  const paper = await loadPaperLinkInfo(paperOrderId)
+  if (!paper?.order_id || !paper.component_id) return []
+  const r = await query<Record<string, unknown>>(
+    `SELECT o.code AS order_code, ol.product_name, ol.sets,
+            oc.per_set_quantity::text AS per_set_quantity, oc.values
+     FROM erp.orders o
+     JOIN erp.order_components oc ON oc.order_id = o.id AND oc.component_id = $2
+     JOIN erp.order_lines ol ON ol.id = oc.order_line_id
+     WHERE o.id = $1`,
+    [paper.order_id, paper.component_id],
+  )
+  const row = r.rows[0]
+  if (!row) return []
+  const values = (row.values as Record<string, unknown>) ?? {}
+  return [{
+    orderId: paper.order_id,
+    orderCode: String(row.order_code),
+    productName: (row.product_name as string) ?? null,
+    componentId: paper.component_id,
+    sets: Number(row.sets),
+    cardsPerSet: Number(row.per_set_quantity),
+    sizeMm: typeof values.sizeMm === 'string' ? values.sizeMm : null,
+    cardBackMode: typeof values.cardBackMode === 'string' ? values.cardBackMode : null,
+    paperWeightGsm:
+      typeof values.paperWeightGsm === 'number' ? values.paperWeightGsm : null,
+    isPrimary: true,
+  }]
+}
+
+function linkedSpecKey(c: LinkedCard): string {
+  return [c.cardsPerSet, c.sizeMm ?? '', c.cardBackMode ?? '', c.paperWeightGsm ?? ''].join('|')
+}
+
+export type PaperRegeneratePreview = {
+  diffs: PaperRegenerateDiff[]
+  linkedCards: LinkedCard[]
+  warnings: string[]
+  manualEdited: boolean
+  aggregateSets: number | null
+}
+
+/** 重新生成预览：只算差异不写库。多卡同规格按套数汇总，规格不一致分组警告不混算。 */
+export async function previewRegeneratePaperOrder(paperOrderId: string) {
+  const admin = await getAdminUser()
+  if (!admin) return { ok: false as const, error: '按新规则重新生成仅管理员可执行' }
+  try {
+    const paper = await loadPaperLinkInfo(paperOrderId)
+    if (!paper) return { ok: false as const, error: '工单不存在' }
+    const decision = paperRegenerateDecision({
+      status: paper.status, source: paper.source,
+      orderId: paper.order_id, componentId: paper.component_id,
+    })
+    if (!decision.allowed) return { ok: false as const, error: decision.reason }
+    const linkedCards = await loadLinkedCards(paperOrderId)
+    if (linkedCards.length === 0) {
+      return { ok: false as const, error: '工单尚未关联订单卡牌部件，请先手动关联订单再重新生成' }
+    }
+    const warnings: string[] = []
+    const groups = new Map<string, LinkedCard[]>()
+    for (const c of linkedCards) {
+      const key = linkedSpecKey(c)
+      groups.set(key, [...(groups.get(key) ?? []), c])
+    }
+    const primary = linkedCards.find((c) => c.isPrimary) ?? linkedCards[0]
+    let aggregateSets: number | null = null
+    let aggregateLinkSummary: string | undefined
+    if (linkedCards.length > 1) {
+      if (groups.size === 1) {
+        aggregateSets = linkedCards.reduce((sum, c) => sum + c.sets, 0)
+        aggregateLinkSummary =
+          `多卡关联汇总：${linkedCards.map((c) => `${c.orderCode} ${c.productName ?? ''} ${c.sets}套`).join(' + ')} = ${aggregateSets} 套 × ${primary.cardsPerSet} 张/套同规格合并计算`
+        warnings.push(aggregateLinkSummary)
+      } else {
+        warnings.push(
+          `关联的 ${linkedCards.length} 张卡牌规格不一致（分 ${groups.size} 组：${[...groups.values()].map((g) => g.map((c) => `${c.orderCode} ${c.productName ?? ''} ${c.cardsPerSet}张/套 ${c.sizeMm ?? '尺寸未知'}`).join('、')).join('；')}），不混算；请拆分工单或解除不一致关联后再重新生成`,
+        )
+      }
+    }
+    const summary = await withTransaction((client) =>
+      generatePaperOrdersForOrderInTx(client, {
+        orderId: primary.orderId, actorId: admin.id, source: 'manual',
+        force: true, dryRun: true, onlyComponentId: primary.componentId,
+        aggregateSets: aggregateSets ?? undefined,
+        aggregateLinkSummary,
+      }),
+    )
+    const preview: PaperRegeneratePreview = {
+      diffs: summary.diffs,
+      linkedCards,
+      warnings,
+      manualEdited: paper.source === 'manual',
+      aggregateSets,
+    }
+    return { ok: true as const, preview }
+  } catch (e) {
+    logServerError('previewRegeneratePaperOrder', e)
+    return { ok: false as const, error: '重新生成预览失败，请稍后重试' }
+  }
+}
+
+/** 原地重新生成草稿：保留工单号与全部关联，手工草稿确认后才覆盖。 */
+export async function regeneratePaperOrder(input: {
+  paperOrderId: string
+  confirmOverwriteManual?: boolean
+}) {
+  const admin = await getAdminUser()
+  if (!admin) return { ok: false as const, error: '按新规则重新生成仅管理员可执行' }
+  try {
+    const paper = await loadPaperLinkInfo(input.paperOrderId)
+    if (!paper) return { ok: false as const, error: '工单不存在' }
+    const decision = paperRegenerateDecision({
+      status: paper.status, source: paper.source,
+      orderId: paper.order_id, componentId: paper.component_id,
+    })
+    if (!decision.allowed) {
+      // 已确认/已下单标过期提示，不原地改
+      if (paper.status === 'confirmed' || paper.status === 'ordered') {
+        const { query } = await import('@/lib/db')
+        await query(
+          `UPDATE erp.paper_orders SET is_stale = true,
+             stale_reason = '计算规则已更新，已确认/已下单工单未原地修改，请退回草稿重新生成或新建工单'
+           WHERE id = $1`,
+          [paper.id],
+        )
+      }
+      return { ok: false as const, error: decision.reason }
+    }
+    if (decision.needsManualConfirm && !input.confirmOverwriteManual) {
+      return {
+        ok: false as const,
+        error: '这张草稿手工改过，重新生成会覆盖手工内容，请先预览差异并勾选确认覆盖',
+        needsManualConfirm: true as const,
+      }
+    }
+    const previewR = await previewRegeneratePaperOrder(input.paperOrderId)
+    if (!previewR.ok) return previewR
+    const { preview } = previewR
+    if (preview.linkedCards.length > 1 && preview.aggregateSets === null) {
+      return {
+        ok: false as const,
+        error: preview.warnings[0] ?? '关联卡牌规格不一致，不能混算重新生成',
+      }
+    }
+    const primary = preview.linkedCards.find((c) => c.isPrimary) ?? preview.linkedCards[0]
+    const summary = await withTransaction((client) =>
+      generatePaperOrdersForOrderInTx(client, {
+        orderId: primary.orderId, actorId: admin.id, source: 'manual',
+        force: true, onlyComponentId: primary.componentId,
+        confirmOverwriteManual: input.confirmOverwriteManual,
+        aggregateSets: preview.aggregateSets ?? undefined,
+        aggregateLinkSummary: preview.warnings.find((w) => w.startsWith('多卡关联汇总')),
+      }),
+    )
+    if (summary.updated === 0) {
+      return { ok: false as const, error: '重新生成未更新工单，请刷新后重试' }
+    }
+    return { ok: true as const, summary, diffs: preview.diffs }
+  } catch (e) {
+    logServerError('regeneratePaperOrder', e)
+    return { ok: false as const, error: '重新生成失败，请稍后重试' }
+  }
+}
+
+/** 订单详情按新规则重新生成该订单全部草稿（手工草稿不覆盖，标过期提示）。 */
+export async function regeneratePaperOrdersForOrder(orderId: string) {
+  const user = await requireUser()
+  try {
+    const summary = await withTransaction((client) =>
+      generatePaperOrdersForOrderInTx(client, {
+        orderId, actorId: user.id, source: 'manual', force: true,
+      }),
+    )
+    return { ok: true as const, summary }
+  } catch (e) {
+    logServerError('regeneratePaperOrdersForOrder', e)
+    return { ok: false as const, error: '重新生成订纸草稿失败，请稍后重试' }
+  }
+}
+
+/** 批量刷新预览：草稿待确认逐条新旧差异与异常标记，不写库。 */
+export async function previewBatchRegeneratePaperDrafts() {
+  const admin = await getAdminUser()
+  if (!admin) return { ok: false as const, error: '批量刷新草稿仅管理员可执行' }
+  try {
+    const { query } = await import('@/lib/db')
+    const r = await query<{ id: string }>(
+      `SELECT id FROM erp.paper_orders
+       WHERE status = 'draft' AND order_id IS NOT NULL AND component_id IS NOT NULL
+       ORDER BY created_at DESC LIMIT 200`,
+    )
+    const items: Array<{
+      paperOrderId: string
+      preview?: PaperRegeneratePreview
+      error?: string
+    }> = []
+    for (const row of r.rows) {
+      const p = await previewRegeneratePaperOrder(row.id)
+      items.push(
+        p.ok
+          ? { paperOrderId: row.id, preview: p.preview }
+          : { paperOrderId: row.id, error: p.error },
+      )
+    }
+    return { ok: true as const, items }
+  } catch (e) {
+    logServerError('previewBatchRegeneratePaperDrafts', e)
+    return { ok: false as const, error: '批量刷新预览失败，请稍后重试' }
+  }
+}
+
+/** 批量刷新执行：逐条独立事务，失败逐条报告，不整批回滚。 */
+export async function regeneratePaperDraftBatch(input: {
+  paperOrderIds: string[]
+  confirmManualIds?: string[]
+}) {
+  const admin = await getAdminUser()
+  if (!admin) return { ok: false as const, error: '批量刷新草稿仅管理员可执行' }
+  const confirmManual = new Set(input.confirmManualIds ?? [])
+  const results: Array<{ paperOrderId: string; ok: boolean; error?: string }> = []
+  for (const id of input.paperOrderIds.slice(0, 200)) {
+    const r = await regeneratePaperOrder({
+      paperOrderId: id,
+      confirmOverwriteManual: confirmManual.has(id),
+    })
+    results.push(
+      r.ok
+        ? { paperOrderId: id, ok: true }
+        : { paperOrderId: id, ok: false, error: r.error },
+    )
+  }
+  return {
+    ok: true as const,
+    results,
+    succeeded: results.filter((r) => r.ok).length,
+    failed: results.filter((r) => !r.ok).length,
   }
 }

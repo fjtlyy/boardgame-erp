@@ -21,6 +21,14 @@ export type PaperType = {
   thicknessMm: number | null
 }
 
+export type PaperCardLinkSummary = {
+  orderId: string
+  orderCode: string
+  productName: string | null
+  componentId: string
+  isPrimary: boolean
+}
+
 export type PaperOrder = {
   id: string
   code: string
@@ -85,6 +93,8 @@ export type PaperOrder = {
   /** 估算成本（分）；非管理员脱敏为 null */
   estimatedCostCents: number | null
   paperCostCents: number | null
+  /** 全部关联卡牌（0061 一对多；主关联在第一条） */
+  cardLinks: PaperCardLinkSummary[]
 }
 
 export type PaperCustomerPrefixRule = {
@@ -227,6 +237,7 @@ type PaperOrderRow = {
   rotate90: boolean | null
   estimated_cost_cents: string | null
   paper_cost_cents: string | null
+  card_links?: PaperCardLinkSummary[] | null
 }
 
 const LIST_COLS = `
@@ -249,7 +260,16 @@ const LIST_COLS = `
   po.reel_width_mm::text AS reel_width_mm,
   po.cut_length_mm::text AS cut_length_mm, po.grain_direction, po.rotate90,
   po.estimated_cost_cents::text AS estimated_cost_cents,
-  po.paper_cost_cents::text AS paper_cost_cents
+  po.paper_cost_cents::text AS paper_cost_cents,
+  (SELECT COALESCE(jsonb_agg(jsonb_build_object(
+      'orderId', l.order_id, 'orderCode', lo.code,
+      'productName', ll.product_name, 'componentId', l.component_id,
+      'isPrimary', l.is_primary
+    ) ORDER BY l.is_primary DESC, l.created_at), '[]'::jsonb)
+   FROM erp.paper_order_card_links l
+   JOIN erp.orders lo ON lo.id = l.order_id
+   JOIN erp.order_lines ll ON ll.id = l.order_line_id
+   WHERE l.paper_order_id = po.id) AS card_links
 `
 
 function stripCandidateCosts(c: PaperCandidate): PaperCandidate {
@@ -324,6 +344,15 @@ function rowToPaperOrder(row: PaperOrderRow, isAdmin = true): PaperOrder {
     rotate90: row.rotate90 ?? null,
     estimatedCostCents: !isAdmin || row.estimated_cost_cents == null ? null : Number(row.estimated_cost_cents),
     paperCostCents: !isAdmin || row.paper_cost_cents == null ? null : Number(row.paper_cost_cents),
+    cardLinks: row.card_links ?? (row.order_id && row.component_id
+      ? [{
+          orderId: row.order_id,
+          orderCode: row.order_code ?? '',
+          productName: row.product_name ?? null,
+          componentId: row.component_id,
+          isPrimary: true,
+        }]
+      : []),
   }
 }
 
@@ -726,6 +755,12 @@ export async function transitionPaperOrder(input: {
            paper_cost_cents::text AS paper_cost_cents`,
         [input.id, input.to, user.id],
       )
+      if (input.to === 'cancelled') {
+        await client.query(
+          `DELETE FROM erp.paper_order_card_links WHERE paper_order_id = $1`,
+          [input.id],
+        )
+      }
       await recordEntityAudit(client, {
         entityType: 'paper_order', entityId: input.id,
         entityLabel: before.code,

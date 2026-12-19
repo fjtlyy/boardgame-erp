@@ -12,7 +12,10 @@ import {
   PAPER_ORDER_SOURCE_LABELS,
   PAPER_ORDER_STATUS_LABELS,
 } from '@/lib/paper-order-card-link'
-import { generatePaperOrdersForOrder } from '@/server/paper-order-actions'
+import {
+  generatePaperOrdersForOrder,
+  regeneratePaperOrdersForOrder,
+} from '@/server/paper-order-actions'
 import type { PaperOrder } from '@/server/paper-orders'
 
 export function OrderPaperOrdersPanel({
@@ -31,13 +34,15 @@ export function OrderPaperOrdersPanel({
   async function generate() {
     setBusy(true)
     try {
-      const r = await generatePaperOrdersForOrder(orderId)
+      const r = paperOrders.length
+        ? await regeneratePaperOrdersForOrder(orderId)
+        : await generatePaperOrdersForOrder(orderId)
       if (!r.ok) {
         toast.error(r.error)
         return
       }
       toast.success(
-        `订纸工单：新建 ${r.summary.created}、更新草稿 ${r.summary.updated}、过期提示 ${r.summary.stale}、无变化 ${r.summary.unchanged}`,
+        `订纸工单：新建 ${r.summary.created}、按新规则刷新草稿 ${r.summary.updated}、过期/手工未覆盖 ${r.summary.stale}、无变化 ${r.summary.unchanged}`,
       )
       startTransition(() => router.refresh())
     } finally {
@@ -51,12 +56,12 @@ export function OrderPaperOrdersPanel({
         <div>
           <CardTitle className="text-base">卡牌订纸工单</CardTitle>
           <CardDescription>
-            每个卡牌部件自动生成一张草稿（匹配优先同一游戏名历史，其次相同尺寸及数量共用，最后成本计算推荐），确认后才生效。
+            每个卡牌部件自动生成一张草稿（匹配优先同一游戏名历史，其次相同尺寸及数量共用，最后成本计算推荐），确认后才生效。已有草稿点「按新规则重新生成草稿」原地刷新，手工改过的草稿不覆盖、只标过期。
           </CardDescription>
         </div>
         {cardCount > 0 && (
           <Button size="sm" variant="outline" onClick={generate} disabled={busy || pending}>
-            {paperOrders.length ? '重新生成/补生成' : '生成订纸工单'}
+            {paperOrders.length ? '按新规则重新生成草稿' : '生成订纸工单'}
           </Button>
         )}
       </CardHeader>

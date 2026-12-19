@@ -19,7 +19,7 @@ import {
 import { Input } from '@/components/ui/input'
 import type { PaperLinkSuggestion } from '@/lib/paper-order-manual-link'
 import {
-  linkPaperOrderToOrder,
+  linkPaperOrderToCards,
   searchPaperLinkTargets,
 } from '@/server/paper-order-manual-link'
 import type { PaperOrder } from '@/server/paper-orders'
@@ -61,7 +61,7 @@ export function PaperOrderManualLinkDialog({
   const [q, setQ] = useState('')
   const [busy, setBusy] = useState(false)
   const [suggestions, setSuggestions] = useState<PaperLinkSuggestion[]>([])
-  const [selected, setSelected] = useState<PaperLinkSuggestion | null>(null)
+  const [selected, setSelected] = useState<PaperLinkSuggestion[]>([])
   const [confirmOrdered, setConfirmOrdered] = useState(false)
   const [existingId, setExistingId] = useState<string | null>(null)
 
@@ -86,7 +86,7 @@ export function PaperOrderManualLinkDialog({
   if (open !== prevOpen) {
     setPrevOpen(open)
     if (open) {
-      setSelected(initialSuggestion ?? null)
+      setSelected(initialSuggestion ? [initialSuggestion] : [])
       setConfirmOrdered(false)
       setExistingId(null)
     }
@@ -96,15 +96,25 @@ export function PaperOrderManualLinkDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, paperOrder.id])
 
+  function toggle(s: PaperLinkSuggestion) {
+    setSelected((prev) =>
+      prev.some((x) => x.orderId === s.orderId && x.componentId === s.componentId)
+        ? prev.filter((x) => !(x.orderId === s.orderId && x.componentId === s.componentId))
+        : [...prev, s],
+    )
+  }
+
   async function confirm() {
-    if (!selected) return
+    if (selected.length === 0) return
     setBusy(true)
     setExistingId(null)
     try {
-      const r = await linkPaperOrderToOrder({
+      const r = await linkPaperOrderToCards({
         paperOrderId: paperOrder.id,
-        orderId: selected.orderId,
-        componentId: selected.componentId,
+        targets: selected.map((s) => ({
+          orderId: s.orderId,
+          componentId: s.componentId,
+        })),
         confirmOrdered,
       })
       if (!r.ok) {
@@ -114,8 +124,8 @@ export function PaperOrderManualLinkDialog({
       }
       toast.success(
         r.warnings.length > 0
-          ? '已关联，规格不一致请核对后重新生成候选'
-          : '已手动关联订单',
+          ? `已关联 ${r.linked ?? selected.length} 张卡牌，规格不一致请核对后重新生成候选`
+          : `已手动关联 ${r.linked ?? selected.length} 张卡牌`,
       )
       onOpenChange(false)
       router.refresh()
@@ -142,10 +152,10 @@ export function PaperOrderManualLinkDialog({
             {paperOrder.plateName ? `（${paperOrder.plateName}）` : ''}
           </DialogTitle>
           <DialogDescription>
-            只补关联，不改数量/金额/纸规。建议按同一游戏名、尺寸及数量一致排序，
-            必须人工确认；多游戏订单逐个选卡牌部件。
+            一张工单可关联多张卡牌（可跨订单/多游戏），勾选多项后一次确认；
+            换关键词搜索已选保留。只补关联，不改数量/金额/纸规。
             {paperOrder.orderCode
-              ? ` 当前已关联 ${paperOrder.orderCode}${paperOrder.productName ? ` · ${paperOrder.productName}` : ''}，重新选择即改关联。`
+              ? ` 当前主关联 ${paperOrder.orderCode}${paperOrder.productName ? ` · ${paperOrder.productName}` : ''}，再选即追加关联。`
               : ''}
           </DialogDescription>
         </DialogHeader>
@@ -177,15 +187,15 @@ export function PaperOrderManualLinkDialog({
             )}
             {suggestions.map((s) => {
               const key = `${s.orderId}:${s.componentId}`
-              const isSelected =
-                selected?.orderId === s.orderId &&
-                selected?.componentId === s.componentId
+              const isSelected = selected.some(
+                (x) => x.orderId === s.orderId && x.componentId === s.componentId,
+              )
               return (
                 <button
                   key={key}
                   type="button"
                   disabled={Boolean(s.existingPaperOrderCode)}
-                  onClick={() => setSelected(s)}
+                  onClick={() => toggle(s)}
                   className={`w-full text-left border rounded-md p-3 space-y-1 ${
                     isSelected ? 'border-primary ring-1 ring-primary' : ''
                   } ${s.existingPaperOrderCode ? 'opacity-60' : 'hover:bg-muted/50'}`}
@@ -241,16 +251,21 @@ export function PaperOrderManualLinkDialog({
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
             取消
           </Button>
+          <span className="text-xs text-muted-foreground self-center">
+            已选 {selected.length} 张卡牌
+            {selected.length > 0
+              ? `：${selected.map((s) => `${s.orderCode} ${s.productName ?? ''}`).join('、')}`
+              : ''}
+          </span>
           <Button
             onClick={() => void confirm()}
             disabled={
               busy ||
-              !selected ||
-              Boolean(selected.existingPaperOrderCode) ||
+              selected.length === 0 ||
               (paperOrder.status === 'ordered' && !confirmOrdered)
             }
           >
-            确认关联
+            确认关联 {selected.length > 0 ? `${selected.length} 张` : ''}
           </Button>
         </DialogFooter>
       </DialogContent>

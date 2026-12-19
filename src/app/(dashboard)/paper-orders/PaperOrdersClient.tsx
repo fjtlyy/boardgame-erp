@@ -33,6 +33,12 @@ import {
   type UnlinkedPaperSuggestion,
 } from '@/server/paper-order-manual-link'
 import { PaperOrderManualLinkDialog } from './PaperOrderManualLinkDialog'
+import {
+  previewBatchRegeneratePaperDrafts,
+  regeneratePaperDraftBatch,
+} from '@/server/paper-order-actions'
+import type { PaperRegeneratePreview } from '@/server/paper-order-generation'
+import { Checkbox } from '@/components/ui/checkbox'
 import type { PaperOrder } from '@/server/paper-orders'
 import { PAPER_ORDER_SOURCE_LABELS, PAPER_ORDER_STATUS_LABELS } from '@/lib/paper-order-card-link'
 
@@ -72,6 +78,12 @@ export function PaperOrdersClient({
   const [linkTarget, setLinkTarget] = useState<PaperOrder | null>(null)
   const [linkSuggestion, setLinkSuggestion] = useState<UnlinkedPaperSuggestion['suggestion']>(null)
   const [suggestionItems, setSuggestionItems] = useState<UnlinkedPaperSuggestion[] | null>(null)
+  const [batchItems, setBatchItems] = useState<
+    Array<{ paperOrderId: string; preview?: PaperRegeneratePreview; error?: string }> | null
+  >(null)
+  const [batchSelected, setBatchSelected] = useState<Set<string>>(new Set())
+  const [batchConfirmManual, setBatchConfirmManual] = useState<Set<string>>(new Set())
+  const [batchBusy, setBatchBusy] = useState(false)
 
   const unmatchedCount = useMemo(
     () => orders.filter((o) => !o.customerId).length,
@@ -124,6 +136,30 @@ export function PaperOrdersClient({
                 }}
               >
                 {unlinkedCount} 张未关联订单{initialUnlinked ? '（查看全部）' : '，点此筛选'}
+              </Button>
+            )}
+            {isAdmin && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="ml-2 h-7"
+                disabled={pending || batchBusy}
+                onClick={async () => {
+                  setBatchBusy(true)
+                  try {
+                    const r = await previewBatchRegeneratePaperDrafts()
+                    if (!r.ok) { toast.error(r.error); return }
+                    setBatchItems(r.items)
+                    setBatchSelected(new Set(
+                      r.items
+                        .filter((i) => i.preview?.diffs.some((d) => d.changed) && !i.preview.manualEdited)
+                        .map((i) => i.paperOrderId),
+                    ))
+                    setBatchConfirmManual(new Set())
+                  } finally { setBatchBusy(false) }
+                }}
+              >
+                批量刷新草稿预览
               </Button>
             )}
             {isAdmin && unlinkedCount > 0 && (
@@ -215,6 +251,96 @@ export function PaperOrdersClient({
           </Button>
         </div>
       </CardHeader>
+      {batchItems !== null && (
+        <CardContent className="space-y-2 border-b pb-4">
+          <p className="text-sm font-medium">
+            草稿批量刷新预览（按新规则重算，先看差异再确认；手工草稿默认不选）
+            <Button size="sm" variant="ghost" className="ml-2 h-7" onClick={() => setBatchItems(null)}>收起</Button>
+            <Button
+              size="sm"
+              className="ml-2 h-7"
+              disabled={batchBusy || batchSelected.size === 0}
+              onClick={async () => {
+                setBatchBusy(true)
+                try {
+                  const r = await regeneratePaperDraftBatch({
+                    paperOrderIds: [...batchSelected],
+                    confirmManualIds: [...batchConfirmManual],
+                  })
+                  if (!r.ok) { toast.error(r.error); return }
+                  const failed = r.results.filter((x) => !x.ok)
+                  toast.success(`批量刷新完成：成功 ${r.succeeded} 张，失败 ${r.failed} 张`)
+                  failed.forEach((f) => toast.error(f.error ?? '刷新失败'))
+                  setBatchItems(null)
+                  router.refresh()
+                } finally { setBatchBusy(false) }
+              }}
+            >
+              整批确认刷新已选 {batchSelected.size} 张
+            </Button>
+          </p>
+          {batchItems.length === 0 && (
+            <p className="text-sm text-muted-foreground">没有已关联订单的草稿待确认工单</p>
+          )}
+          {batchItems.map((item) => {
+            const diff = item.preview?.diffs[0]
+            const paper = orders.find((o) => o.id === item.paperOrderId)
+            return (
+              <div key={item.paperOrderId} className="border rounded-md p-3 text-sm space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Checkbox
+                    checked={batchSelected.has(item.paperOrderId)}
+                    disabled={!item.preview || !diff?.changed}
+                    onCheckedChange={(v) =>
+                      setBatchSelected((prev) => {
+                        const next = new Set(prev)
+                        if (v === true) next.add(item.paperOrderId)
+                        else next.delete(item.paperOrderId)
+                        return next
+                      })
+                    }
+                  />
+                  <Link href={`/paper-orders/${item.paperOrderId}`} className="underline font-mono text-xs">
+                    {diff?.code ?? paper?.code ?? item.paperOrderId}
+                  </Link>
+                  <span>{diff?.productName ?? paper?.productName ?? ''}</span>
+                  {diff?.anomalyReasons.map((r) => (
+                    <Badge key={r} variant="destructive">{r}</Badge>
+                  ))}
+                  {item.preview?.manualEdited && <Badge variant="outline">手工改过</Badge>}
+                </div>
+                {item.error && <p className="text-xs text-destructive">{item.error}</p>}
+                {item.preview?.warnings.map((w) => (
+                  <p key={w} className="text-xs text-amber-600">{w}</p>
+                ))}
+                {diff && (diff.changed ? (
+                  <p className="text-xs text-muted-foreground">{diff.changes.join('；')}</p>
+                ) : (
+                  <p className="text-xs text-muted-foreground">新旧无差异</p>
+                ))}
+                {item.preview?.manualEdited && diff?.changed && (
+                  <label className="flex items-center gap-2 text-xs">
+                    <Checkbox
+                      checked={batchConfirmManual.has(item.paperOrderId)}
+                      onCheckedChange={(v) =>
+                        setBatchConfirmManual((prev) => {
+                          const next = new Set(prev)
+                          if (v === true) {
+                            next.add(item.paperOrderId)
+                            setBatchSelected((sel) => new Set(sel).add(item.paperOrderId))
+                          } else next.delete(item.paperOrderId)
+                          return next
+                        })
+                      }
+                    />
+                    确认覆盖这张手工草稿
+                  </label>
+                )}
+              </div>
+            )
+          })}
+        </CardContent>
+      )}
       {suggestionItems !== null && (
         <CardContent className="space-y-2 border-b pb-4">
           <p className="text-sm font-medium">
@@ -291,7 +417,16 @@ export function PaperOrdersClient({
                       {o.isStale && <Badge variant="destructive" className="ml-1">过期</Badge>}
                     </TableCell>
                     <TableCell className="text-xs">
-                      {o.orderCode ? `${o.orderCode}${o.productName ? ` · ${o.productName}` : ''}` : o.productName ?? '未关联'}
+                      {o.cardLinks.length > 0
+                        ? o.cardLinks
+                            .map((l) => `${l.orderCode}${l.productName ? ` · ${l.productName}` : ''}`)
+                            .join('；')
+                        : o.productName ?? '未关联'}
+                      {o.cardLinks.length > 1 && (
+                        <Badge variant="outline" className="ml-1">
+                          共 {o.cardLinks.length} 张卡
+                        </Badge>
+                      )}
                     </TableCell>
                     <TableCell>
                       {o.customerName ? (
@@ -319,7 +454,7 @@ export function PaperOrdersClient({
                             className="h-7 whitespace-nowrap"
                             onClick={() => { setLinkTarget(o); setLinkSuggestion(null) }}
                           >
-                            {o.orderId ? '改关联' : '手动关联订单'}
+                            {o.orderId ? '追加关联' : '手动关联订单'}
                           </Button>
                         )}
                       </TableCell>
