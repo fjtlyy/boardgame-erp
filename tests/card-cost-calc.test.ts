@@ -38,10 +38,11 @@ describe('card-imposition Core Rules', () => {
     expect(plan.reelWidthMm).toBe(650)
     expect(plan.cutLengthMm).toBe(839)
     expect(plan.schemes.some((s) => s.tunedPreferred && s.reelWidthMm === 680)).toBe(true)
-    expect(plan.wasteSheets).toBe(100)
-    expect(plan.orderSheets).toBe(1100)
+    expect(plan.wasteSheets).toBe(60)
+    expect(plan.goodSheets).toBe(1000)
+    expect(plan.orderSheets).toBe(1030)
     expect(plan.debugSheets).toBe(300)
-    expect(plan.totalSheets).toBe(1400)
+    expect(plan.totalSheets).toBe(1360)
   })
 
   it('测试 B：63×88，155张/套，通用牌背 → 737×680，8×10，2版', () => {
@@ -60,9 +61,11 @@ describe('card-imposition Core Rules', () => {
     expect(plan.printRuns).toBe(3)
     expect(plan.paperWidthMm).toBe(680)
     expect(plan.paperLengthMm).toBe(737)
-    expect(plan.orderSheets).toBe(2200)
+    expect(plan.goodSheets).toBe(2000)
+    expect(plan.productionWasteSheets).toBe(74)
+    expect(plan.orderSheets).toBe(2044)
     expect(plan.debugSheets).toBe(450)
-    expect(plan.totalSheets).toBe(2650)
+    expect(plan.totalSheets).toBe(2524)
   })
 
   it('57×88，250张/套 → 门幅550×裁切长919，10×9，3版（不再硬选调优纸规）', () => {
@@ -80,7 +83,7 @@ describe('card-imposition Core Rules', () => {
     expect(plan.cutLengthMm).toBe(919)
     expect(plan.schemes.some((s) => s.tunedPreferred && s.reelWidthMm === 630)).toBe(true)
     expect(plan.numPlates).toBe(3)
-    expect(plan.orderSheets).toBe(3300)
+    expect(plan.orderSheets).toBe(3066)
   })
 })
 
@@ -95,12 +98,12 @@ describe('calcCardCost Core Rules', () => {
       commonBack: false,
     })
     expect(r.plan.printRuns).toBe(2)
-    expect(r.orderSheets).toBe(1100)
+    expect(r.orderSheets).toBe(1030)
     expect(r.debugSheets).toBe(300)
-    expect(r.totalSheets).toBe(1400)
+    expect(r.totalSheets).toBe(1360)
     expect(r.printCost).toBeCloseTo(900, 1)
-    expect(r.slitCost).toBeCloseTo(275, 1)
-    expect(r.finishCost).toBeCloseTo(263.95, 1)
+    expect(r.slitCost).toBeCloseTo(257.5, 1)
+    expect(r.finishCost).toBeCloseTo(247.15, 1)
   })
 
   it('测试用例 B — 费用', () => {
@@ -113,12 +116,12 @@ describe('calcCardCost Core Rules', () => {
       commonBack: true,
     })
     expect(r.plan.numPlates).toBe(2)
-    expect(r.orderSheets).toBe(2200)
+    expect(r.orderSheets).toBe(2044)
     expect(r.printCost).toBeCloseTo(1350, 1)
-    expect(r.slitCost).toBeCloseTo(550, 1)
-    expect(r.finishCost).toBeCloseTo(485.12, 1)
-    expect(r.paperCost).toBeCloseTo(2430.38, 1)
-    expect(r.totalCost).toBeCloseTo(4815.5, 1)
+    expect(r.slitCost).toBeCloseTo(511, 1)
+    expect(r.finishCost).toBeCloseTo(450.72, 1)
+    expect(r.paperCost).toBeCloseTo(2314.82, 1)
+    expect(r.totalCost).toBeCloseTo(4626.54, 1)
   })
 })
 
@@ -164,8 +167,8 @@ describe('imposition rules', () => {
     expect(r22).toBeDefined()
     expect(r22!.steps[0].cardsOnPlate).toBe(100)
     expect(r22!.steps[1].setsPerImpression).toBe(2)
-    expect(r22!.steps[0].impressions).toBe(5100)
-    expect(r22!.steps[1].impressions).toBe(2550)
+    expect(r22!.steps[0].impressions).toBe(5000)
+    expect(r22!.steps[1].impressions).toBe(2500)
     expect(r22!.steps[1].blankCards).toBe(0)
   })
 
@@ -182,7 +185,7 @@ describe('imposition rules', () => {
     expect(r22).toBeDefined()
     expect(r22!.steps[1].blankCards).toBe(0)
     expect(r22!.blankCardsPerSet).toBe(0)
-    expect(r22!.steps[1].impressions).toBe(1700)
+    expect(r22!.steps[1].impressions).toBe(1667)
     const oldUtil =
       (120 * 63 * 88) / (r22!.paperWidthMm * r22!.paperLengthMm * 2)
     expect(r22!.paperUtilization).toBeGreaterThan(oldUtil)
@@ -285,9 +288,9 @@ describe('成本确定性修复回归', () => {
     expect(r.schemes[0].id).toBe(r.scheme.id)
     expect(r.schemes.some((s) => s.tunedPreferred)).toBe(true)
     expect(r.goodSheets).toBe(1000)
-    expect(r.productionWasteSheets).toBe(100)
+    expect(r.productionWasteSheets).toBe(110)
     expect(r.debugSheets).toBe(300)
-    expect(r.totalSheets).toBe(1400)
+    expect(r.totalSheets).toBe(1410)
   })
 
   it('20张/套默认 1出3 最低成本，利用率按实际成品面积', () => {
@@ -296,7 +299,7 @@ describe('成本确定性修复回归', () => {
       cardsPerSet: 20, orderSets: 1000, finish: '哑膜',
     })
     expect(r.scheme.steps[0].setsPerImpression).toBe(3)
-    expect(r.totalCost).toBeCloseTo(1513.35, 1)
+    expect(r.totalCost).toBeCloseTo(1540.67, 1)
     expect(r.scheme.paperUtilization).toBeGreaterThan(0.79)
   })
 

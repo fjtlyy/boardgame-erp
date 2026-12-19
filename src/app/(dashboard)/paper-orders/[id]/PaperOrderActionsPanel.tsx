@@ -16,6 +16,10 @@ import {
 } from '@/lib/paper-order-card-link'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
+  formatProductionDetail,
+  productionDetailFromSnapshot,
+} from '@/lib/production-spoilage'
+import {
   unlinkPaperOrder,
   unlinkPaperOrderCard,
 } from '@/server/paper-order-manual-link'
@@ -103,6 +107,24 @@ export function PaperOrderActionsPanel({ order, isAdmin }: { order: PaperOrder; 
             <span>估算成本 ¥{(order.estimatedCostCents / 100).toLocaleString()}</span>
           )}
         </div>
+        {order.goodSheets !== null && (
+          <div>
+            <p className="font-medium">
+              印刷数量 {order.goodSheets.toLocaleString()} + 生产放数 {(order.productionWasteSheets ?? 0).toLocaleString()} + 调机数量 {(order.debugSheets ?? 0).toLocaleString()} = 订纸总数量 {(order.totalSheets ?? order.paperTotal ?? 0).toLocaleString()} 张
+            </p>
+            {(() => {
+              const detail = productionDetailFromSnapshot(
+                order.generationBasis.spoilage,
+                order.productionWasteSheets,
+              )
+              return detail ? (
+                <p className="text-xs text-muted-foreground">
+                  生产放数明细：{formatProductionDetail(detail)}
+                </p>
+              ) : null
+            })()}
+          </div>
+        )}
         {typeof order.generationBasis.selectedBasis === 'string' && (
           <p className="text-muted-foreground">{order.generationBasis.selectedBasis}</p>
         )}
@@ -142,12 +164,23 @@ export function PaperOrderActionsPanel({ order, isAdmin }: { order: PaperOrder; 
                   {c.paperWeightGsm ? ` ${c.paperWeightGsm}g` : ''}
                   {c.sheetSize ? ` · 备纸 门幅×裁切长 ${c.sheetSize}mm` : ''}
                   {c.impositionCols && c.impositionRows ? ` · ${c.impositionCols}×${c.impositionRows} 实卡 ${c.actualCardsPerImpression ?? '—'} 白牌 ${c.blankCardsPerImpression ?? '—'}` : ''}
-                  {c.goodSheets !== null ? ` · 成品 ${c.goodSheets.toLocaleString()} + 生产放数 ${c.productionWasteSheets ?? 0} + 调机 ${c.debugSheets ?? 0} = 总数 ${(c.totalSheets ?? c.paperTotal ?? 0).toLocaleString()} 张` : c.paperTotal ? ` · 总数 ${c.paperTotal.toLocaleString()} 张` : ''}
+                  {c.goodSheets !== null ? ` · 印刷数量 ${c.goodSheets.toLocaleString()} + 生产放数 ${c.productionWasteSheets ?? 0} + 调机数量 ${c.debugSheets ?? 0} = 订纸总数量 ${(c.totalSheets ?? c.paperTotal ?? 0).toLocaleString()} 张` : c.paperTotal ? ` · 总数 ${c.paperTotal.toLocaleString()} 张` : ''}
                   {c.paperWeightKg !== null ? ` · ${c.paperWeightKg}kg / ${c.paperReams}令，整令订购 ${c.orderQuantitySheets?.toLocaleString()} 张` : ''}
                   {c.estimatedCostCents !== null
                     ? ` · 估算 ¥${(c.estimatedCostCents / 100).toLocaleString()}`
                     : ' · 价格待确认'}
                 </p>
+                {(() => {
+                  const detail = productionDetailFromSnapshot(
+                    c.spoilage,
+                    c.productionWasteSheets,
+                  )
+                  return detail ? (
+                    <p className="text-xs text-muted-foreground">
+                      生产放数明细：{formatProductionDetail(detail)}
+                    </p>
+                  ) : null
+                })()}
                 <p className="text-xs text-muted-foreground">{c.basis}</p>
                 {c.warnings.map((w) => (
                   <p key={w} className="text-xs text-amber-600">{w}</p>
@@ -204,7 +237,7 @@ export function PaperOrderActionsPanel({ order, isAdmin }: { order: PaperOrder; 
             {order.status === 'draft' ? (
               <>
                 <p className="text-xs text-muted-foreground">
-                  保留工单号和全部关联，原地按当前规则重算版数、跑纸和成本。
+                  保留工单号和全部关联，原地按当前规则重算版数、生产放数、调机数量和成本。
                   先预览新旧差异，确认后才覆盖；手工改过的草稿需勾选确认覆盖。
                   多卡同规格按套数汇总，规格不一致不混算。
                 </p>

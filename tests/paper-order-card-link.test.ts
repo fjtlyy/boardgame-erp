@@ -71,17 +71,19 @@ describe('历史优先带入', () => {
     // 54 张/套只需 1 版（不沿用历史 2 版/54 容量）
     expect(c.imposition).toBe(80)
     expect(c.frontPlates).toBe(1)
+    // 印刷数量2000，黑芯难度×1.2：变动率(1.2+0.8+1.0)%×1.2=3.6%→变动72
+    // 生产放数=后道固定70+变动72=142；调机只含上机=2面×150=300，订纸总数量2442
     expect(c.goodSheets).toBe(2000)
-    expect(c.productionWasteSheets).toBe(100)
+    expect(c.productionWasteSheets).toBe(142)
     expect(c.debugSheets).toBe(300)
     expect(c.printSheets).toBe(2000)
-    expect(c.wasteSheets).toBe(400)
-    expect(c.totalSheets).toBe(2400)
-    expect(c.paperTotal).toBe(2400)
-    expect(c.paperWeightKg).toBe(360.84)
-    expect(c.paperReams).toBe(4.8)
+    expect(c.wasteSheets).toBe(442)
+    expect(c.totalSheets).toBe(2442)
+    expect(c.paperTotal).toBe(2442)
+    expect(c.paperWeightKg).toBe(367.15)
+    expect(c.paperReams).toBe(4.88)
     expect(c.orderQuantitySheets).toBe(2500)
-    expect(c.estimatedCostCents).toBe(408917)
+    expect(c.estimatedCostCents).toBe(411451)
     expect(c.sheetSize).toBe('680×737')
     expect(c.cutSize).toBe('63×88')
     expect(c.supplierId).toBeNull()
@@ -223,16 +225,17 @@ describe('迁移 0055 与 AI 注册表', () => {
 
 
 describe('订纸候选字段与旧数量单位解析', () => {
-  it('成本候选拆分成品/生产放数/调机并补公斤令数行列实卡白牌', () => {
+  it('成本候选拆分印刷数量/生产放数/调机数量/订纸总数量并补公斤令数', () => {
     const { candidates } = costCalcCandidates(spec({ sets: 1000 }))
     const c = candidates[0]
+    // 黑芯×1.2：变动率(1.5+1.0+1.5)%×1.2=4.8%→变动48；生产放数=后道70+48=118，调机只含上机2面×150=300
     expect(c.goodSheets).toBe(1000)
-    expect(c.productionWasteSheets).toBe(100)
+    expect(c.productionWasteSheets).toBe(118)
     expect(c.debugSheets).toBe(300)
-    expect(c.totalSheets).toBe(1400)
-    expect(c.paperTotal).toBe(1400)
+    expect(c.totalSheets).toBe(1418)
+    expect(c.paperTotal).toBe(1418)
     expect(c.paperWeightKg).toBeGreaterThan(0)
-    expect(c.paperReams).toBe(2.8)
+    expect(c.paperReams).toBe(2.84)
     expect(c.orderQuantitySheets).toBe(1500)
     expect(c.impositionCols).toBeGreaterThan(0)
     expect(c.actualCardsPerImpression).toBe(54)
@@ -463,13 +466,16 @@ describe('历史只带尺寸、其余按当前订单重算（2026-12-19）', () 
     expect(c.frontPlates).toBe(2)
     expect(c.backPlates).toBe(1)
     expect(c.goodSheets).toBe(22016)
-    expect(c.productionWasteSheets).toBe(600)
-    // 跑纸：正面 2 版×11308 印各 250 + 背面 22616 印 350 = 850
-    expect(c.debugSheets).toBe(850)
-    expect(c.totalSheets).toBe(23466)
+    // 生产放数：后道固定60 + 变动率(0.5+0.4+0.5)%=1.4%×22016→309，合计369
+    expect(c.productionWasteSheets).toBe(369)
+    // 调机数量只含上机：正面2面+背面1面=150×3 = 450
+    expect(c.debugSheets).toBe(450)
+    expect(c.totalSheets).toBe(22835)
     expect(c.estimatedCostCents).toBeLessThan(10000000)
     // 依据汇总不逐版枚举
-    expect(c.basis).toContain('正面 2 版×每版 11308 印')
+    expect(c.basis).toContain('正面 2 版×每版 11008 印')
+    expect(c.basis).toContain('印刷数量 22,016 + 生产放数 369')
+    expect(c.basis).toContain('订纸总数量 22,835')
     expect(c.basis).not.toContain('版151')
     expect(c.basis.length).toBeLessThan(600)
   })

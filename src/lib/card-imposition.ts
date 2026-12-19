@@ -1,6 +1,5 @@
 import {
   BITE_MARGIN_MM,
-  DEBUG_SHEETS_PER_RUN,
   FLAT_SHEETS_MM,
   IMPOSITION_FOOTPRINT_MAX_H,
   IMPOSITION_FOOTPRINT_MAX_W,
@@ -14,15 +13,14 @@ import {
   REEL_WIDTHS_MM,
   RULE22_DIVISORS,
   RULE22_MIN_ORDER_SETS,
-  WASTE_BASE_SHEETS,
-  WASTE_STEP_ORDER_SETS,
 } from '@/config/card-cost-machine'
 
+import { calcMakereadySheets, type MakereadyFace } from './print-makeready'
 import {
-  calcMakereadySheets,
-  makereadyFacesTotal,
-  type MakereadyFace,
-} from './print-makeready'
+  calcProductionSpoilage,
+  detectSpoilageDifficulty,
+  detectSpoilageProcesses,
+} from './production-spoilage'
 import type {
   CommonBackMode,
   ImpositionInput,
@@ -44,9 +42,14 @@ const TUNED_SHEETS: ReadonlyArray<readonly [number, number]> = [
 
 const MAX_SCHEMES = 12
 
+/**
+ * @deprecated 旧按套数生产放数口径，已被生产放数新公式
+ * （lib/production-spoilage）替代；保留仅供旧调用兼容，恒返回 0，
+ * 不再叠加进印刷数量。
+ */
 export function calcWasteSheets(orderSets: number): number {
-  if (orderSets <= 0) return 0
-  return WASTE_BASE_SHEETS + Math.floor((orderSets - 1) / WASTE_STEP_ORDER_SETS) * 100
+  void orderSets
+  return 0
 }
 
 export function calcPrintRuns(
@@ -174,8 +177,7 @@ function buildStepsMultiPlate(
   const capacity = cols * rows
   const numPlates = Math.ceil(cardsPerSet / capacity)
   const dist = distributeCardsAcrossPlates(cardsPerSet, capacity, numPlates)
-  const wasteSheets = calcWasteSheets(orderSets)
-  const impressionsPerPlate = Math.ceil((orderSets + wasteSheets) / setsPerImpression)
+  const impressionsPerPlate = Math.ceil(orderSets / setsPerImpression)
 
   return dist.map((d, i) => ({
     plateIndex: i + 1,
@@ -224,17 +226,12 @@ function finalizeScheme(
     rotate90?: boolean
   },
 ): ImpositionScheme {
-  const orderSheets = partial.steps.reduce((s, st) => s + st.impressions, 0)
-  const goodSheets = partial.steps.reduce(
-    (sum, st) => sum + Math.ceil(partial.orderSets / st.setsPerImpression),
-    0,
-  )
+  const goodSheets = partial.steps.reduce((s, st) => s + st.impressions, 0)
   const printRuns = calcPrintRuns(
     partial.numPlates,
     partial.commonBack,
     partial.commonBackMode,
   )
-  const debugSheets = printRuns * DEBUG_SHEETS_PER_RUN
   const { rotate90, ...rest } = partial
   delete (rest as Record<string, unknown>).commonBack
   delete (rest as Record<string, unknown>).orderSets
@@ -250,14 +247,14 @@ function finalizeScheme(
       ...partial.steps.map((st) => st.blankCards),
     ),
     goodSheets,
-    productionWasteSheets: Math.max(0, orderSheets - goodSheets),
-    orderSheets,
+    // enumerate 出口按生产放数新公式重算覆盖（见 applyMakereadyRule）
+    productionWasteSheets: 0,
+    orderSheets: goodSheets,
     printRuns,
-    debugSheets,
-    // enumerate 出口按跑纸规则重算覆盖（见 applyMakereadyRule）
+    debugSheets: 0,
     makereadyFaces: [],
     makereadyPending: false,
-    totalSheets: orderSheets + debugSheets,
+    totalSheets: goodSheets,
   }
 }
 
@@ -382,8 +379,7 @@ function generateRule1Schemes(ctx: {
       if (cardsNeeded > p.capacity) continue
       if (!footprintFits(p.cols, p.rows, ctx.wLayout, ctx.lLayout)) continue
 
-      const wasteSheets = calcWasteSheets(ctx.orderSets)
-      const impressions = Math.ceil((ctx.orderSets + wasteSheets) / n)
+      const impressions = Math.ceil(ctx.orderSets / n)
       const steps: ImpositionStep[] = [
         {
           plateIndex: 1,
@@ -449,8 +445,7 @@ function generateRule22Schemes(ctx: {
   if (!divisible) return []
 
   const schemes: ImpositionScheme[] = []
-  const wasteSheets = calcWasteSheets(ctx.orderSets)
-  const orderImpressions = ctx.orderSets + wasteSheets
+  const orderImpressions = ctx.orderSets
   const papers = enumeratePaperSizes(ctx.wLayout, ctx.lLayout)
 
   // 150 = 100 + 50×2
@@ -705,13 +700,21 @@ function dedupeSchemes(schemes: ImpositionScheme[]): ImpositionScheme[] {
 }
 
 /**
- * 上机跑纸规则（lib/print-makeready）：逐上机面计。
- * 正面每版一面；同一背面只一个背面版、按背面总印数计一次；
- * 不同背面逐版各计。专色待确认（null）暂按 0 并标记 pending。
+ * 生产放数新公式（lib/production-spoilage）：
+ * 印刷数量（净印张）+ 生产放数（后道固定+变动损耗）+ 调机数量
+ * （仅印刷机上机调机）= 订纸总数量。调机胶印逐印刷面计：正面
+ * 每版一面，同一背面只一个背面面，不同背面逐版各一面；后道
+ * 固定计入生产放数，变动率按工序/难度
+ * 识别。专色待确认（null）暂按 0 并标记 pending。
  */
 export function applyMakereadyRule(
   scheme: ImpositionScheme,
-  input: Pick<ImpositionInput, 'commonBack' | 'spotColorCountFront' | 'spotColorCountBack'>,
+  input: Pick<
+    ImpositionInput,
+    | 'commonBack' | 'spotColorCountFront' | 'spotColorCountBack'
+    | 'finish' | 'paperName' | 'paperWeightGsm' | 'specValues'
+    | 'processes' | 'difficultyFlags'
+  >,
 ): ImpositionScheme {
   const frontSpot = input.spotColorCountFront ?? 0
   const backSpot = input.spotColorCountBack ?? 0
@@ -740,14 +743,34 @@ export function applyMakereadyRule(
       })
     }
   }
-  const debugSheets = makereadyFacesTotal(faces)
+  const processes = input.processes
+    ? detectSpoilageProcesses({ values: { processes: input.processes } })
+    : detectSpoilageProcesses({ finish: input.finish, values: input.specValues })
+  const difficultyFlags = detectSpoilageDifficulty({
+    paperName: input.paperName,
+    paperWeightGsm: input.paperWeightGsm,
+    values: input.difficultyFlags
+      ? { ...(input.specValues ?? {}), difficultyFlags: input.difficultyFlags }
+      : input.specValues,
+  })
+  const spoilage = calcProductionSpoilage({
+    netSheets: scheme.goodSheets,
+    faces: faces.map((f) => ({ label: f.label, spotColorCount: f.spotColorCount })),
+    processes,
+    difficultyFlags,
+  })
   return {
     ...scheme,
+    spoilage,
     makereadyFaces: faces,
     makereadyPending:
       input.spotColorCountFront === null || input.spotColorCountBack === null,
-    debugSheets,
-    totalSheets: scheme.orderSheets + debugSheets,
+    productionWasteSheets: spoilage.productionSpoilage,
+    // orderSheets 是表面处理/分切的内部计价基数（净印张+变动损耗），
+    // 分类调整不改变计价口径，故不随后道固定并入生产放数而变化。
+    orderSheets: scheme.goodSheets + spoilage.varSpoilage,
+    debugSheets: spoilage.fixedSpoilage,
+    totalSheets: spoilage.totalSheets,
   }
 }
 
@@ -885,7 +908,7 @@ function schemeToPlan(
     cardHeightMm: input.cardHeightMm,
     wLayoutMm: wLayout,
     lLayoutMm: lLayout,
-    wasteSheets: calcWasteSheets(input.orderSets),
+    wasteSheets: scheme.productionWasteSheets,
     schemes,
     defaultSchemeId: scheme.id,
   }

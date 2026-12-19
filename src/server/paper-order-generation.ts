@@ -100,6 +100,7 @@ type ExistingRow = {
   front_plates: number | null
   back_plates: number | null
   debug_sheets: number | null
+  production_waste_sheets: number | null
   good_sheets: number | null
   total_sheets: number | null
   paper_total: number | null
@@ -327,6 +328,7 @@ export async function generatePaperOrdersForOrderInTx(
       selectedPriorityLabel: selected?.matchPriorityLabel ?? null,
       selectedDifferences: selected?.matchDifferences ?? [],
       selectedBasis: selected?.basis ?? '无历史且成本计算缺参数，待手工输入',
+      spoilage: selected?.spoilage ?? null,
       ...(input.aggregateLinkSummary
         ? { aggregateLinkSummary: input.aggregateLinkSummary }
         : {}),
@@ -351,7 +353,7 @@ export async function generatePaperOrdersForOrderInTx(
     const hasLinks = linksTable.rows[0]?.ok === true
     const existingR = await client.query<ExistingRow & { link_count: string }>(
       `SELECT po.id, po.code, po.status, po.source, po.spec_fingerprint, po.is_stale,
-              po.front_plates, po.back_plates, po.debug_sheets, po.good_sheets,
+              po.front_plates, po.back_plates, po.debug_sheets, po.production_waste_sheets, po.good_sheets,
               po.total_sheets, po.paper_total, po.estimated_cost_cents, po.cards_per_set,
               ${hasLinks ? `(SELECT count(*)::text FROM erp.paper_order_card_links l WHERE l.paper_order_id = po.id)` : `'0'::text`} AS link_count
        FROM erp.paper_orders po
@@ -371,6 +373,7 @@ export async function generatePaperOrdersForOrderInTx(
       const before: PaperDraftSummary = {
         frontPlates: existing.front_plates,
         backPlates: existing.back_plates,
+        productionWasteSheets: existing.production_waste_sheets,
         debugSheets: existing.debug_sheets,
         totalSheets: existing.total_sheets ?? existing.paper_total,
         estimatedCostCents:
@@ -382,6 +385,7 @@ export async function generatePaperOrdersForOrderInTx(
       const after: PaperDraftSummary = {
         frontPlates: cols.frontPlates,
         backPlates: cols.backPlates,
+        productionWasteSheets: cols.productionWasteSheets,
         debugSheets: cols.debugSheets,
         totalSheets: cols.totalSheets ?? cols.paperTotal,
         estimatedCostCents: cols.estimatedCostCents,

@@ -47,13 +47,13 @@ export const RULE22_DIVISORS = [5, 6, 7, 8, 9] as const
 
 export const DEFAULT_BLEED_PER_SIDE_MM = 1.5
 
+/**
+ * @deprecated 旧按套数生产放数与旧跑纸阶梯已被生产放数新公式替代
+ * （lib/production-spoilage.ts 集中配置），保留常量仅防旧引用断裂，
+ * 新计算不再使用。
+ */
 export const WASTE_BASE_SHEETS = 100
 export const WASTE_STEP_ORDER_SETS = 5000
-
-/**
- * 上机跑纸基础值（每上机面、印数≤1万、CMYK）：150 张。
- * 完整规则（专色/超1万阶梯）见 lib/print-makeready.ts。
- */
 export const DEBUG_SHEETS_PER_RUN = 150
 
 /** 印刷费：上机费含首段印数，之后按边际单价续印（单调阶梯） */

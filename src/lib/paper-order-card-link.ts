@@ -1,5 +1,4 @@
 import { calcCardCost, calcPrintCostForFace, round2, type CardCostInput } from './card-cost-calc'
-import { calcWasteSheets } from './card-imposition'
 import {
   CARD_BACK_MODE_LABELS,
   resolveCardBackMode,
@@ -12,6 +11,13 @@ import {
   type SpotColorCounts,
 } from './print-makeready'
 import { normalizeProductName } from './product-identity'
+import {
+  calcProductionSpoilage,
+  detectSpoilageDifficulty,
+  detectSpoilageProcesses,
+  summarizeProductionSpoilage,
+  type ProductionSpoilageResult,
+} from './production-spoilage'
 
 /**
  * 订单卡牌 → 订纸工单自动生成（纯逻辑）。
@@ -225,22 +231,24 @@ export type PaperCandidate = {
   cutLengthMm: number | null
   grainDirection: string | null
   rotate90: boolean | null
-  /** 成品所需上机纸 */
+  /** 印刷数量（净印张） */
   goodSheets: number | null
-  /** 生产放数上机纸 */
+  /** 生产放数（后道固定 + 变动损耗） */
   productionWasteSheets: number | null
-  /** 调机纸 */
+  /** 调机数量（仅印刷机上机调机） */
   debugSheets: number | null
-  /** 成品 + 生产放数 + 调机纸 */
+  /** 订纸总数量 = 印刷数量 + 生产放数 + 调机数量 */
   totalSheets: number | null
+  /** 生产放数新公式明细 */
+  spoilage?: ProductionSpoilageResult | null
   paperWeightKg: number | null
   paperReams: number | null
   /** 按整令（500 张）向上取整的订购张数 */
   orderQuantitySheets: number | null
   orderReams: number | null
-  /** 兼容旧字段：成品张数 */
+  /** 兼容旧字段：印刷数量 */
   printSheets: number | null
-  /** 兼容旧字段：生产放数 + 调机纸 */
+  /** 兼容旧字段：生产放数 + 调机数量 */
   wasteSheets: number | null
   paperTotal: number | null
   colorCount: number | null
@@ -613,7 +621,7 @@ export function matchHistoryPaperOrders(
     .map((x) => x.h)
 }
 
-/** 跑纸依据汇总（不逐版枚举）：正面 X 版×每版 Y 印、背面 …。 */
+/** 调机依据汇总（不逐版枚举）：正面 X 版×每版 Y 印、背面 …。 */
 export function summarizeMakereadyFaces(faces: MakereadyFace[]): string {
   if (!faces.length) return '待确认'
   const front = faces.filter((f) => f.label.includes('正面'))
@@ -627,8 +635,8 @@ export function summarizeMakereadyFaces(faces: MakereadyFace[]): string {
     )
     const total = list.reduce((s, f) => s + f.sheets, 0)
     return uniform
-      ? `${label} ${list.length} 版×每版 ${per.impressions} 印${per.spotColorCount ? `+${per.spotColorCount} 专色` : ''}，跑纸 ${per.sheets} 张/版共 ${total} 张`
-      : `${label} ${list.length} 版，跑纸共 ${total} 张`
+      ? `${label} ${list.length} 版×每版 ${per.impressions} 印${per.spotColorCount ? `+${per.spotColorCount} 专色` : ''}，调机 ${per.sheets} 张/版共 ${total} 张`
+      : `${label} ${list.length} 版，调机共 ${total} 张`
   }
   return [part('正面', front), part('背面', back)].filter(Boolean).join('；')
 }
@@ -727,6 +735,7 @@ export function historyCandidate(
   let estimatedCostCents: number | null = null
   let paperCostCents: number | null = null
   let makereadyFaces: MakereadyFace[] = []
+  let spoilage: ProductionSpoilageResult | null = null
   let actualCardsPerImpression: number | null = null
   let blankCardsPerImpression: number | null = null
   let backImpressions: number | null = null
@@ -736,11 +745,8 @@ export function historyCandidate(
       frontPlates === 1 && capacity >= spec.cardsPerSet
         ? Math.max(1, Math.floor(capacity / spec.cardsPerSet))
         : 1
-    const wasteSets = calcWasteSheets(spec.sets)
-    const impPerFace = Math.ceil((spec.sets + wasteSets) / setsPerImpression)
-    goodSheets = frontPlates * Math.ceil(spec.sets / setsPerImpression)
-    const orderSheets = frontPlates * impPerFace
-    productionWasteSheets = Math.max(0, orderSheets - goodSheets)
+    const impPerFace = Math.ceil(spec.sets / setsPerImpression)
+    goodSheets = frontPlates * impPerFace
     const frontSpot = spec.spotColors.front ?? 0
     const backSpot = spec.spotColors.back ?? 0
     backImpressions =
@@ -766,7 +772,18 @@ export function historyCandidate(
             sheets: calcMakereadySheets(impPerFace, backSpot),
           }))),
     ]
-    debugSheets = makereadyFaces.reduce((sum, f) => sum + f.sheets, 0)
+    spoilage = calcProductionSpoilage({
+      netSheets: goodSheets,
+      faces: makereadyFaces.map((f) => ({ label: f.label, spotColorCount: f.spotColorCount })),
+      processes: detectSpoilageProcesses({ finish: surfaceTreatment, values: spec.values }),
+      difficultyFlags: detectSpoilageDifficulty({
+        paperName, paperWeightGsm, values: spec.values,
+      }),
+    })
+    productionWasteSheets = spoilage.productionSpoilage
+    debugSheets = spoilage.fixedSpoilage
+    // 表面处理/分切计价基数保持净印张+变动损耗，分类调整不改价。
+    const orderSheets = goodSheets + spoilage.varSpoilage
     actualCardsPerImpression =
       setsPerImpression > 1
         ? spec.cardsPerSet * setsPerImpression
@@ -810,7 +827,7 @@ export function historyCandidate(
     warnings.push('当前套数/每套张数不完整，数量待手工输入')
   }
 
-  if (spec.spotColors.pending) warnings.push(`专色数量待确认（${spec.spotColors.basis}），跑纸暂按 0 个专色估算`)
+  if (spec.spotColors.pending) warnings.push(`专色数量待确认（${spec.spotColors.basis}），调机暂按 0 个专色估算`)
   if (tier === 2) warnings.push('不同游戏共用（相同尺寸及数量），供应商与价格待确认（历史供应商不带入）')
   if (tier === 1 && h.sameCustomer === false) warnings.push('跨客户同一游戏名，供应商与价格待确认（历史供应商不带入）')
   for (const d of h.matchDifferences ?? []) {
@@ -820,7 +837,7 @@ export function historyCandidate(
     warnings.push(`克重不同（历史 ${h.paperWeightGsm}g，当前 ${spec.paperWeightGsm}g），已按当前订单克重重算`)
   }
   if (facts.cardBackMode && spec.cardBackMode && facts.cardBackMode !== spec.cardBackMode) {
-    warnings.push(`背面模式不同（历史${CARD_BACK_MODE_LABELS[facts.cardBackMode]}，当前${CARD_BACK_MODE_LABELS[spec.cardBackMode]}），版数与跑纸已按当前背面模式重算`)
+    warnings.push(`背面模式不同（历史${CARD_BACK_MODE_LABELS[facts.cardBackMode]}，当前${CARD_BACK_MODE_LABELS[spec.cardBackMode]}），版数与调机已按当前背面模式重算`)
   }
   const histSnap = (h.cardSnapshot ?? {}) as Record<string, unknown>
   const histSpotKnown = ['spotColorCount','spotColorCountFront','spotColorCountBack','colorMode'].some((k) => k in histSnap)
@@ -829,7 +846,7 @@ export function historyCandidate(
     (histSpot.front !== null && spec.spotColors.front !== null && histSpot.front !== spec.spotColors.front) ||
     (histSpot.back !== null && spec.spotColors.back !== null && histSpot.back !== spec.spotColors.back)
   ) {
-    warnings.push('专色数量与历史不同，跑纸已按当前专色重算')
+    warnings.push('专色数量与历史不同，调机已按当前专色重算')
   }
   if (estimatedCostCents === null) warnings.push('价格待确认')
 
@@ -885,13 +902,14 @@ export function historyCandidate(
     goodSheets,
     productionWasteSheets,
     debugSheets,
+    spoilage,
     ...qty,
     colorCount: spec.colorMode?.startsWith('1c') ? 1 : 4,
     surfaceTreatment,
     supplierId: spec.supplierId,
     estimatedCostCents,
     paperCostCents,
-    basis: `${PAPER_MATCH_PRIORITY_LABELS[tier]}：历史订纸工单 ${h.code} 只带入备纸尺寸 ${stockSizeLabel ?? '待确认'}${cutSizeLabel ? `、裁切尺寸 ${cutSizeLabel}` : ''}，其余按当前订单 ${spec.sets} 套 × ${spec.cardsPerSet} 张/套、卡牌 ${spec.cardWidthMm ?? '?'}×${spec.cardHeightMm ?? '?'}mm 重算：拼版 ${cols && rows ? `${cols}×${rows}=${capacity} 张/印` : '待确认'}、正面 ${frontPlates ?? '待确认'} 版、背面 ${backPlates ?? '待确认'} 版（${spec.cardBackMode ? CARD_BACK_MODE_LABELS[spec.cardBackMode] : '背面待确认'}）；克重 ${paperWeightGsm ?? '待确认'}g（${sources.paperWeightGsm}）、纸名 ${paperName ?? '待确认'}（${sources.paperName}）、表面处理 ${surfaceTreatment ?? '待确认'}（${sources.surfaceTreatment}）${differences.length ? `；差异：${differences.join('、')}` : ''}；匹配依据：${(h.matchBasis ?? []).join('、')}；跑纸 ${debugSheets ?? '待确认'} 张（${summarizeMakereadyFaces(makereadyFaces)}）`,
+    basis: `${PAPER_MATCH_PRIORITY_LABELS[tier]}：历史订纸工单 ${h.code} 只带入备纸尺寸 ${stockSizeLabel ?? '待确认'}${cutSizeLabel ? `、裁切尺寸 ${cutSizeLabel}` : ''}，其余按当前订单 ${spec.sets} 套 × ${spec.cardsPerSet} 张/套、卡牌 ${spec.cardWidthMm ?? '?'}×${spec.cardHeightMm ?? '?'}mm 重算：拼版 ${cols && rows ? `${cols}×${rows}=${capacity} 张/印` : '待确认'}、正面 ${frontPlates ?? '待确认'} 版、背面 ${backPlates ?? '待确认'} 版（${spec.cardBackMode ? CARD_BACK_MODE_LABELS[spec.cardBackMode] : '背面待确认'}）；克重 ${paperWeightGsm ?? '待确认'}g（${sources.paperWeightGsm}）、纸名 ${paperName ?? '待确认'}（${sources.paperName}）、表面处理 ${surfaceTreatment ?? '待确认'}（${sources.surfaceTreatment}）${differences.length ? `；差异：${differences.join('、')}` : ''}；匹配依据：${(h.matchBasis ?? []).join('、')}；${spoilage ? summarizeProductionSpoilage(spoilage) : `调机数量 ${debugSheets ?? '待确认'} 张`}（${summarizeMakereadyFaces(makereadyFaces)}）`,
     warnings: [...new Set([...differences, ...warnings])],
     params: {
       historyPaperOrderId: h.id,
@@ -913,6 +931,7 @@ export function historyCandidate(
       carried: { stockSize: stockSizeLabel, cutSize: cutSizeLabel, reelWidthMm, cutLengthMm },
       sources,
       recalculated: { capacity, frontPlates, backPlates, backImpressions },
+      spoilage,
       recalculatedFor: { sets: spec.sets, cardsPerSet: spec.cardsPerSet, cardWidthMm: spec.cardWidthMm, cardHeightMm: spec.cardHeightMm },
       defaultsUsed: { ...CARD_COST_DEFAULTS },
     },
@@ -949,6 +968,8 @@ export function costCalcCandidates(
     commonBack: spec.cardBackMode === 'same',
     rotationMode: 'auto',
     finish: spec.finish,
+    paperName: spec.paperName,
+    specValues: spec.values,
     colorMode: spec.colorMode,
     shape: spec.shape,
     printSetupFee: CARD_COST_DEFAULTS.printSetupFee,
@@ -1022,19 +1043,20 @@ export function costCalcCandidates(
       goodSheets: r.goodSheets,
       productionWasteSheets: r.productionWasteSheets,
       debugSheets: r.debugSheets,
+      spoilage: r.spoilage ?? null,
       ...qty,
       colorCount: spec.colorMode?.startsWith('1c') ? 1 : 4,
       surfaceTreatment: spec.finish,
       supplierId: spec.supplierId,
       estimatedCostCents: Math.round(r.totalCost * 100),
       paperCostCents: Math.round(r.paperCost * 100),
-      basis: `${PAPER_MATCH_PRIORITY_LABELS[3]}：成本计算拼版方案「${s.label}」（${spec.cardBackMode ? CARD_BACK_MODE_LABELS[spec.cardBackMode] : '背面待确认'}，正面 ${r.frontPlates} 版/背面 ${r.backPlates} 版/背面印数 ${r.backImpressions}，纸规与正面一致，跑纸 ${r.debugSheets} 张（${summarizeMakereadyFaces(r.makereadyFaces)}）：门幅 ${s.reelWidthMm}×裁切长 ${s.cutLengthMm}mm、${s.cols}×${s.rows}、实卡 ${actualCardsPerImpression}/印、白牌 ${s.blankCardsPerImpression}/印、${s.numPlates} 版、利用率 ${(s.paperUtilization * 100).toFixed(1)}%${s.tunedPreferred ? '、调优纸规' : ''}`,
+      basis: `${PAPER_MATCH_PRIORITY_LABELS[3]}：成本计算拼版方案「${s.label}」（${spec.cardBackMode ? CARD_BACK_MODE_LABELS[spec.cardBackMode] : '背面待确认'}，正面 ${r.frontPlates} 版/背面 ${r.backPlates} 版/背面印数 ${r.backImpressions}，纸规与正面一致，${r.spoilage ? summarizeProductionSpoilage(r.spoilage) : `调机数量 ${r.debugSheets} 张`}（${summarizeMakereadyFaces(r.makereadyFaces)}）：门幅 ${s.reelWidthMm}×裁切长 ${s.cutLengthMm}mm、${s.cols}×${s.rows}、实卡 ${actualCardsPerImpression}/印、白牌 ${s.blankCardsPerImpression}/印、${s.numPlates} 版、利用率 ${(s.paperUtilization * 100).toFixed(1)}%${s.tunedPreferred ? '、调优纸规' : ''}`,
       warnings: [
         '吨价/上机费/上油/分切为成本计算器现行默认值，无主数据维护，确认前请核对实价',
         ...r.warnings,
         ...(spec.paperWeightGsm ? [] : ['卡牌未填克重，按默认 300g 铜版纸口径计算']),
         ...(spec.paperName ? [] : ['卡牌未填纸张类型，纸名待确认']),
-        ...(spec.spotColors.pending ? [`专色数量待确认（${spec.spotColors.basis}），跑纸暂按 0 个专色估算，请在卡牌配件填专色数`] : []),
+        ...(spec.spotColors.pending ? [`专色数量待确认（${spec.spotColors.basis}），调机暂按 0 个专色估算，请在卡牌配件填专色数`] : []),
         ...(spec.cardBackMode ? [] : ['卡牌背面未补选（同一背面/不同背面待确认），候选暂按不同背面逐版估算，请在订单卡牌配件补选后重新生成']),
       ],
       params: {
@@ -1053,7 +1075,7 @@ export function costCalcCandidates(
           goodSheets: r.goodSheets,
           productionWasteSheets: r.productionWasteSheets,
           orderSheets: r.orderSheets, debugSheets: r.debugSheets,
-          makereadyFaces: r.makereadyFaces, cardBackMode: spec.cardBackMode,
+          makereadyFaces: r.makereadyFaces, spoilage: r.spoilage ?? null, cardBackMode: spec.cardBackMode,
           backPlates: r.backPlates, backImpressions: r.backImpressions,
           totalSheets: r.totalSheets,
           paperWeightKg: qty.paperWeightKg,

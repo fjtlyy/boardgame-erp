@@ -6,10 +6,15 @@ import {
   PRINT_TIER_LOW,
 } from '@/config/card-cost-machine'
 
-import { calcWasteSheets, enumerateImpositionSchemes, validateImpositionInput } from './card-imposition'
+import { enumerateImpositionSchemes, validateImpositionInput } from './card-imposition'
 import type { ImpositionPlan, ImpositionScheme } from './card-imposition.types'
 import type { CardBackMode } from './card-back-mode'
 import type { MakereadyFace } from './print-makeready'
+import type {
+  ProductionSpoilageResult,
+  SpoilageDifficultyKey,
+  SpoilageProcessKey,
+} from './production-spoilage'
 
 export function round2(n: number): number {
   return Math.round(n * 100) / 100
@@ -51,6 +56,14 @@ export type CardCostInput = {
   rotate90?: boolean
   rotationMode?: 'auto' | 'normal' | 'rotated'
   finish?: string | null
+  /** 纸张名称（识别黑芯/特种纸难度） */
+  paperName?: string | null
+  /** 部件规格 values（识别后道工序/难度） */
+  specValues?: Record<string, unknown> | null
+  /** 后道工序勾选（优先于文字识别；模切理牌默认启用） */
+  processes?: SpoilageProcessKey[]
+  /** 难度标签勾选 */
+  difficultyFlags?: SpoilageDifficultyKey[]
   colorMode?: string | null
   shape?: string | null
   manualLayout?: boolean
@@ -74,6 +87,9 @@ export type CardCostResult = {
   backSheetSize: string
   makereadyFaces: MakereadyFace[]
   makereadyPending: boolean
+  /** 生产放数新公式明细 */
+  spoilage?: ProductionSpoilageResult
+  /** 调机数量（仅印刷机上机调机） */
   debugSheets: number
   totalSheets: number
   paperCost: number
@@ -127,6 +143,12 @@ export function validateCardCostInput(input: CardCostInput): string[] {
     commonBack: resolveCommonBack(input),
     spotColorCountFront: input.spotColorCountFront ?? input.spotColorCount,
     spotColorCountBack: input.spotColorCountBack ?? input.spotColorCount,
+    finish: input.finish,
+    paperName: input.paperName,
+    paperWeightGsm: input.paperGsm,
+    specValues: input.specValues,
+    processes: input.processes,
+    difficultyFlags: input.difficultyFlags,
     rotate90: input.rotate90,
     rotationMode: input.rotationMode,
     manualLayout: input.manualLayout,
@@ -149,7 +171,7 @@ export function validateCardCostInput(input: CardCostInput): string[] {
 
   const warnings: string[] = []
   const finish = (input.finish ?? '').trim()
-  const knownFinish = /^(|无|不覆膜|不上油|哑膜|光膜|哑油|光油|上油|覆膜|matte|gloss|varnish|lamination)$/i
+  const knownFinish = /^(|无|不覆膜|不上油|哑膜|光膜|亮膜|哑油|光油|上油|过油|覆膜|卡牌专用油|烫金|烫银|局\s*uv|局部\s*uv|压纹|镭射|matte|gloss|varnish|lamination)$/i
   if (finish && !knownFinish.test(finish)) {
     warnings.push(`表面处理「${finish}」不在已知口径内，暂按默认表面处理单价估算，确认前请核对`)
   }
@@ -170,7 +192,7 @@ export function validateCardCostInput(input: CardCostInput): string[] {
     (input.spotColorCountFront ?? input.spotColorCount) === null ||
     (input.spotColorCountBack ?? input.spotColorCount) === null
   ) {
-    warnings.push('专色数量待确认，跑纸暂按 0 个专色估算，请补填专色数后重新计算')
+    warnings.push('专色数量待确认，调机暂按 0 个专色估算，请补填专色数后重新计算')
   }
   return warnings
 }
@@ -280,12 +302,11 @@ function costForScheme(
     input.paperGsm,
     input.paperTonPrice,
   )
-  const wasteSheets = calcWasteSheets(input.orderSets)
   const commonBack = resolveCommonBack(input)
   const printFaces = buildPrintFaces(
     scheme,
     input.orderSets,
-    wasteSheets,
+    scheme.productionWasteSheets,
     commonBack,
   ).map((f) => ({
     ...f,
@@ -316,7 +337,7 @@ function costForScheme(
     cardHeightMm: input.cardHeightMm,
     wLayoutMm: (scheme.rotate90 ? input.cardHeightMm : input.cardWidthMm) + 2 * bleed,
     lLayoutMm: (scheme.rotate90 ? input.cardWidthMm : input.cardHeightMm) + 2 * bleed,
-    wasteSheets,
+    wasteSheets: scheme.productionWasteSheets,
     schemes: [schemeWithCost],
     defaultSchemeId: scheme.id,
   }
@@ -336,6 +357,7 @@ function costForScheme(
     backSheetSize: `${scheme.reelWidthMm}×${scheme.cutLengthMm}`,
     makereadyFaces: scheme.makereadyFaces,
     makereadyPending: scheme.makereadyPending,
+    spoilage: scheme.spoilage,
     debugSheets: scheme.debugSheets,
     totalSheets: scheme.totalSheets,
     paperCost,
@@ -366,6 +388,12 @@ export function calcCardCost(input: CardCostInput): CardCostResult {
     commonBack: resolveCommonBack(input),
     spotColorCountFront: input.spotColorCountFront ?? input.spotColorCount,
     spotColorCountBack: input.spotColorCountBack ?? input.spotColorCount,
+    finish: input.finish,
+    paperName: input.paperName,
+    paperWeightGsm: input.paperGsm,
+    specValues: input.specValues,
+    processes: input.processes,
+    difficultyFlags: input.difficultyFlags,
     rotate90: input.rotate90,
     rotationMode: input.rotationMode,
     manualLayout: input.manualLayout,

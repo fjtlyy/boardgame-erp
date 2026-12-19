@@ -10,6 +10,12 @@ import { Label } from '@/components/ui/label'
 import { PRINT_TIER_HIGH, PRINT_TIER_LOW } from '@/config/card-cost-machine'
 import { calcCardCost, type CardCostInput } from '@/lib/card-cost-calc'
 import type { ImpositionRuleTag } from '@/lib/card-imposition.types'
+import {
+  SPOILAGE_DIFFICULTY_LABELS,
+  SPOILAGE_PROCESS_LABELS,
+  type SpoilageDifficultyKey,
+  type SpoilageProcessKey,
+} from '@/lib/production-spoilage'
 
 import { ImpositionDiagram } from './imposition-diagram'
 
@@ -39,6 +45,8 @@ const DEFAULTS: CardCostInput = {
   dieCost: 0,
   laborCost: 0,
   transportCost: 0,
+  processes: ['varnish', 'die_cut_sorting'],
+  difficultyFlags: [],
 }
 
 const COMPARE_SETS = [500, 1000, 3000, 5000, 11000, 20000] as const
@@ -185,6 +193,55 @@ export function CardCostCalculator() {
                 <Label htmlFor="surfaceBothSides" className="text-sm font-normal cursor-pointer">
                   表面处理双面（单面价×2）
                 </Label>
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-sm">后道工序（计入生产放数）</Label>
+                <div className="flex flex-wrap gap-x-4 gap-y-2">
+                  {(Object.keys(SPOILAGE_PROCESS_LABELS) as SpoilageProcessKey[]).map((key) => (
+                    <div key={key} className="flex items-center gap-2">
+                      <Checkbox
+                        id={`process-${key}`}
+                        checked={(input.processes ?? []).includes(key)}
+                        disabled={key === 'die_cut_sorting'}
+                        onCheckedChange={(v) =>
+                          set(
+                            'processes',
+                            v === true
+                              ? [...new Set([...(input.processes ?? []), key])]
+                              : (input.processes ?? []).filter((k) => k !== key),
+                          )
+                        }
+                      />
+                      <Label htmlFor={`process-${key}`} className="text-sm font-normal cursor-pointer">
+                        {SPOILAGE_PROCESS_LABELS[key]}
+                      </Label>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-sm">难度标签</Label>
+                <div className="flex flex-wrap gap-x-4 gap-y-2">
+                  {(Object.keys(SPOILAGE_DIFFICULTY_LABELS) as SpoilageDifficultyKey[]).map((key) => (
+                    <div key={key} className="flex items-center gap-2">
+                      <Checkbox
+                        id={`difficulty-${key}`}
+                        checked={(input.difficultyFlags ?? []).includes(key)}
+                        onCheckedChange={(v) =>
+                          set(
+                            'difficultyFlags',
+                            v === true
+                              ? [...new Set([...(input.difficultyFlags ?? []), key])]
+                              : (input.difficultyFlags ?? []).filter((k) => k !== key),
+                          )
+                        }
+                      />
+                      <Label htmlFor={`difficulty-${key}`} className="text-sm font-normal cursor-pointer">
+                        {SPOILAGE_DIFFICULTY_LABELS[key]}
+                      </Label>
+                    </div>
+                  ))}
+                </div>
               </div>
               <div className="flex items-center gap-2">
                 <Checkbox
@@ -337,15 +394,27 @@ export function CardCostCalculator() {
                 <p>
                   门幅 {plan.reelWidthMm} × 裁切长 {plan.cutLengthMm} mm
                 </p>
-                <p>成品用纸 {r.goodSheets} 张</p>
+                <p>印刷数量 {r.goodSheets} 张</p>
                 <p>生产放数 {r.productionWasteSheets} 张</p>
-                <p>调机纸（上机跑纸） {r.debugSheets} 张</p>
+                {r.spoilage && (
+                  <p className="text-xs text-muted-foreground">
+                    {r.spoilage.productionDetail
+                      .map((d) => `${d.label} ${d.totalSheets}张`)
+                      .join(' · ')}
+                  </p>
+                )}
+                <p>调机数量 {r.debugSheets} 张</p>
                 {r.makereadyFaces.map((f) => (
                   <p key={f.label} className="text-xs text-muted-foreground">
-                    {f.label}：{f.impressions} 印{f.spotColorCount ? ` + ${f.spotColorCount} 专色` : ''} = 跑纸 {f.sheets} 张
+                    {f.label}：{f.impressions} 印{f.spotColorCount ? ` + ${f.spotColorCount} 专色` : ''} = 调机 {f.sheets} 张
                   </p>
                 ))}
-                <p>总用纸 {r.totalSheets} 张</p>
+                {r.spoilage && (
+                  <p className="text-xs text-muted-foreground">
+                    变动率 {(r.spoilage.finalVarRate * 100).toFixed(2)}%（{r.spoilage.varRateDetail.map((d) => `${d.label}${(d.rate * 100).toFixed(1)}%`).join('+')}），生产放数构成：后道固定 {r.spoilage.postFixed} + 变动 {r.spoilage.varSpoilage}；调机仅印刷机上机 {r.spoilage.offsetFixed}
+                  </p>
+                )}
+                <p>订纸总数量 {r.totalSheets} 张</p>
               </CardContent>
             </Card>
 

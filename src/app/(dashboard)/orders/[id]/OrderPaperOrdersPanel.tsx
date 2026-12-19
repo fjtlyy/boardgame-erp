@@ -13,6 +13,10 @@ import {
   PAPER_ORDER_STATUS_LABELS,
 } from '@/lib/paper-order-card-link'
 import {
+  formatProductionDetail,
+  productionDetailFromSnapshot,
+} from '@/lib/production-spoilage'
+import {
   generatePaperOrdersForOrder,
   regeneratePaperOrdersForOrder,
 } from '@/server/paper-order-actions'
@@ -90,12 +94,23 @@ export function OrderPaperOrdersPanel({
                   {po.paperName ?? '纸名待确认'}
                   {po.paperWeightGsm ? ` ${po.paperWeightGsm}g` : ''}
                   {po.sheetSize ? ` · 备纸 门幅×裁切长 ${po.sheetSize}mm` : ''}
-                  {po.goodSheets !== null ? ` · 成品 ${po.goodSheets.toLocaleString()} + 生产放数 ${po.productionWasteSheets ?? 0} + 调机 ${po.debugSheets ?? 0} = 总数 ${(po.totalSheets ?? po.paperTotal ?? 0).toLocaleString()} 张` : po.paperTotal ? ` · 总数 ${po.paperTotal.toLocaleString()} 张` : ''}
+                  {po.goodSheets !== null ? ` · 印刷数量 ${po.goodSheets.toLocaleString()} + 生产放数 ${po.productionWasteSheets ?? 0} + 调机数量 ${po.debugSheets ?? 0} = 订纸总数量 ${(po.totalSheets ?? po.paperTotal ?? 0).toLocaleString()} 张` : po.paperTotal ? ` · 总数 ${po.paperTotal.toLocaleString()} 张` : ''}
                   {po.paperWeightKg !== null ? ` · ${po.paperWeightKg}kg / ${po.paperReams}令` : ''}
                   {po.estimatedCostCents !== null
                     ? ` · 估算 ¥${(po.estimatedCostCents / 100).toLocaleString()}`
                     : ''}
                 </span>
+                {(() => {
+                  const detail = productionDetailFromSnapshot(
+                    po.generationBasis.spoilage,
+                    po.productionWasteSheets,
+                  )
+                  return detail ? (
+                    <p className="w-full text-xs text-muted-foreground">
+                      生产放数明细：{formatProductionDetail(detail)}
+                    </p>
+                  ) : null
+                })()}
               </div>
             ))}
           </div>

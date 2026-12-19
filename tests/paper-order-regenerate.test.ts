@@ -25,7 +25,7 @@ describe('订纸草稿按新规则重新生成', () => {
     expect(diff.changed).toBe(true)
     expect(diff.changes.join('；')).toContain('正面版数 151 → 2')
     expect(diff.changes.join('；')).toContain('背面版数 151 → 1')
-    expect(diff.changes.join('；')).toContain('上机跑纸 38,000 张 → 850 张')
+    expect(diff.changes.join('；')).toContain('调机数量 38,000 张 → 850 张')
   })
 
   it('新旧一致时无差异', () => {
@@ -36,7 +36,7 @@ describe('订纸草稿按新规则重新生成', () => {
     expect(diffPaperDraftSummary(s, { ...s }).changed).toBe(false)
   })
 
-  it('异常草稿醒目标记：版数、跑纸超成品、成本量级', () => {
+  it('异常草稿醒目标记：版数、调机超印刷数量、成本量级', () => {
     const reasons = paperDraftAnomalyReasons({
       frontPlates: 151, backPlates: 151, debugSheets: 38000,
       goodSheets: 22016, totalSheets: 90000,
@@ -44,7 +44,7 @@ describe('订纸草稿按新规则重新生成', () => {
     })
     expect(reasons.length).toBeGreaterThanOrEqual(3)
     expect(reasons.join('；')).toContain('版数异常')
-    expect(reasons.join('；')).toContain('跑纸')
+    expect(reasons.join('；')).toContain('调机数量')
   })
 
   it('手工草稿需确认覆盖，已确认/已下单拒绝原地重新生成', () => {
@@ -81,7 +81,7 @@ describe('订纸草稿按新规则重新生成', () => {
     expect(src).toContain('!input.force && existing.spec_fingerprint === fingerprint')
     expect(src).toContain('ruleVersion: PAPER_GENERATION_RULE_VERSION')
     expect(src).toContain('regenerated: Boolean(input.force)')
-    expect(PAPER_GENERATION_RULE_VERSION).toContain('history-size-only')
+    expect(PAPER_GENERATION_RULE_VERSION).toContain('production-spoilage')
   })
 
   it('批量刷新逐条独立执行、失败逐条报告', () => {

@@ -116,7 +116,7 @@ describe('拼版背面口径', () => {
       .reduce((a, f) => a + f.impressions, 0)
     expect(same.backImpressions).toBe(frontImpressions)
     expect(same.backSheetSize).toBe(`${same.scheme.reelWidthMm}×${same.scheme.cutLengthMm}`)
-    // 调机纸按 正面版数+1 个背面版 计
+    // 调机数量只含印刷机上机：(正面版数+1 个背面面)×150，后道固定入生产放数
     expect(same.debugSheets).toBe((same.frontPlates + 1) * 150)
 
     const different = calcCardCost({
@@ -210,16 +210,14 @@ describe('合同规格与迁移', () => {
 })
 
 
-describe('上机跑纸规则', () => {
-  it('算例：8000印CMYK=150，+1专色=250，15000=250，25000=350', () => {
+describe('胶印调机逐面规则', () => {
+  it('算例：每 CMYK 面150，+1专色=250，不再按印数分档', () => {
     expect(calcMakereadySheets(8000, 0)).toBe(150)
     expect(calcMakereadySheets(8000, 1)).toBe(250)
     expect(calcMakereadySheets(10000, 0)).toBe(150)
-    expect(calcMakereadySheets(15000, 0)).toBe(250)
-    expect(calcMakereadySheets(20000, 0)).toBe(250)
-    expect(calcMakereadySheets(20001, 0)).toBe(350)
-    expect(calcMakereadySheets(25000, 0)).toBe(350)
-    expect(calcMakereadySheets(25000, 2)).toBe(550)
+    expect(calcMakereadySheets(15000, 0)).toBe(150)
+    expect(calcMakereadySheets(25000, 0)).toBe(150)
+    expect(calcMakereadySheets(25000, 2)).toBe(350)
   })
 
   it('专色数解析：手工字段/5c/文字数量/Pantone，只写专色待确认', () => {
@@ -235,7 +233,7 @@ describe('上机跑纸规则', () => {
     })
   })
 
-  it('同一背面跑纸只计一次且按背面总印数计档，专色逐面加', () => {
+  it('同一背面调机只计一个背面面，专色逐面加，后道固定入生产放数', () => {
     const same = calcCardCost({
       ...rates, cardWidthMm: 63, cardHeightMm: 88,
       cardsPerSet: 150, orderSets: 5000, cardBackMode: 'same', spotColorCount: 1,

@@ -1,4 +1,9 @@
 import type { MakereadyFace } from './print-makeready'
+import type {
+  ProductionSpoilageResult,
+  SpoilageDifficultyKey,
+  SpoilageProcessKey,
+} from './production-spoilage'
 
 export type { MakereadyFace }
 
@@ -39,14 +44,17 @@ export type ImpositionScheme = {
   paperUtilization: number
   commonBackMode: CommonBackMode
   printRuns: number
-  /** 成品所需上机纸（不含生产放数与调机纸） */
+  /** 印刷数量：成品净印张（不含生产放数与调机数量） */
   goodSheets: number
-  /** 生产放数对应的上机纸 */
+  /** 生产放数（后道固定 + 变动损耗） */
   productionWasteSheets: number
-  /** 成品 + 生产放数（兼容旧 orderSheets 口径） */
+  /** 印刷数量 + 变动损耗（内部计价基数，兼容旧 orderSheets 口径） */
   orderSheets: number
+  /** 调机数量（仅印刷机上机调机：胶印逐面） */
   debugSheets: number
-  /** 上机跑纸构成：逐上机面（正面各版/背面）印数、专色数、跑纸张数 */
+  /** 生产放数新公式明细（构成/变动率/综合损耗率） */
+  spoilage?: ProductionSpoilageResult
+  /** 调机构成：逐印刷面（正面各版/背面）印数、专色数、调机张数 */
   makereadyFaces: MakereadyFace[]
   /** 专色数量待确认时为 true（暂按 0 专色估算） */
   makereadyPending: boolean
@@ -71,6 +79,17 @@ export type ImpositionInput = {
   rotate90?: boolean
   /** auto=同时比较两种方向；normal/rotated=强制方向。旧 rotate90=true 等价 rotated。 */
   rotationMode?: 'auto' | 'normal' | 'rotated'
+  /** 表面处理文字（识别过油/覆膜等后道工序） */
+  finish?: string | null
+  /** 纸张名称（识别黑芯/特种纸难度） */
+  paperName?: string | null
+  paperWeightGsm?: number | null
+  /** 部件规格 values（识别工序/难度/显式勾选数组） */
+  specValues?: Record<string, unknown> | null
+  /** 显式后道工序勾选（优先于文字识别；模切理牌默认启用） */
+  processes?: SpoilageProcessKey[]
+  /** 显式难度标签勾选 */
+  difficultyFlags?: SpoilageDifficultyKey[]
   manualLayout?: boolean
   manualCols?: number
   manualRows?: number

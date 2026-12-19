@@ -6,11 +6,12 @@
  * 手工改过的草稿确认后才覆盖，已确认/已下单不原地修改。
  */
 
-export const PAPER_GENERATION_RULE_VERSION = '2026-12-19.2-history-size-only'
+export const PAPER_GENERATION_RULE_VERSION = '2026-12-20.2-production-spoilage'
 
 export type PaperDraftSummary = {
   frontPlates: number | null
   backPlates: number | null
+  productionWasteSheets?: number | null
   debugSheets: number | null
   totalSheets: number | null
   estimatedCostCents: number | null
@@ -74,19 +75,21 @@ export function diffPaperDraftSummary(
   }
   push('正面版数', fmtInt(before.frontPlates), fmtInt(after.frontPlates))
   push('背面版数', fmtInt(before.backPlates), fmtInt(after.backPlates))
-  push('上机跑纸', `${fmtInt(before.debugSheets)} 张`, `${fmtInt(after.debugSheets)} 张`)
-  push('总纸量', `${fmtInt(before.totalSheets)} 张`, `${fmtInt(after.totalSheets)} 张`)
+  push('生产放数', `${fmtInt(before.productionWasteSheets ?? null)} 张`, `${fmtInt(after.productionWasteSheets ?? null)} 张`)
+  push('调机数量', `${fmtInt(before.debugSheets)} 张`, `${fmtInt(after.debugSheets)} 张`)
+  push('订纸总数量', `${fmtInt(before.totalSheets)} 张`, `${fmtInt(after.totalSheets)} 张`)
   push('估算成本', fmtYuan(before.estimatedCostCents), fmtYuan(after.estimatedCostCents))
   return { changed: changes.length > 0, changes }
 }
 
 /**
- * 明显异常草稿标记：版数离谱、跑纸超过成品、成本量级异常。
+ * 明显异常草稿标记：版数离谱、调机数量超过印刷数量、成本量级异常。
  * 只做醒目提示，不自动改数，最终以重新生成预览差异为准。
  */
 export function paperDraftAnomalyReasons(input: {
   frontPlates: number | null
   backPlates: number | null
+  productionWasteSheets?: number | null
   debugSheets: number | null
   goodSheets: number | null
   totalSheets: number | null
@@ -113,7 +116,7 @@ export function paperDraftAnomalyReasons(input: {
     input.debugSheets > input.goodSheets
   ) {
     reasons.push(
-      `上机跑纸 ${input.debugSheets.toLocaleString('zh-CN')} 张超过成品纸 ${input.goodSheets.toLocaleString('zh-CN')} 张`,
+      `调机数量 ${input.debugSheets.toLocaleString('zh-CN')} 张超过印刷数量 ${input.goodSheets.toLocaleString('zh-CN')} 张`,
     )
   }
   if (input.estimatedCostCents !== null && input.estimatedCostCents >= 50_000_000) {
