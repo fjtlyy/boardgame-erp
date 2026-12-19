@@ -503,7 +503,7 @@ describe('子合同页眉页脚与 DOCX 导出', () => {
     }
     const buf = await buildSubContractDocxBuffer(model)
     const entries = readZipEntries(buf)
-    const media = Array.from(entries.keys()).filter((k) => k.startsWith('word/media/'))
+    const media = Array.from(entries.keys()).filter((k) => k.startsWith('word/media/') && k !== 'word/media/')
     // 页眉 Logo 1 张 + 产品图 3 张
     expect(media).toHaveLength(4)
     const docXml = entries.get('word/document.xml')?.toString('utf8') ?? ''
