@@ -535,7 +535,7 @@ describe('子合同 Excel 合同导出', () => {
     allocatedPieces: 1000,
     allocatedSets: 1000,
     productLabel: '游戏甲',
-    specText: '抽屉盒：外尺寸：98×73×58\n主牌组：尺寸：63x88',
+    specText: '抽屉盒：外尺寸：98×73×58\n主牌组：54张；尺寸：63x88',
     imageUrl: null,
     image: {
       data: makePng(400, 200, [200, 40, 40]),
@@ -634,16 +634,14 @@ describe('子合同 Excel 合同导出', () => {
     // 数量/单价数值型，总金额公式带缓存值，合计 SUM 公式
     expect(sheet).toContain('<v>1000</v>')
     expect(sheet).toContain('<v>6.2</v>')
-    expect(sheet).toMatch(/<f>ROUND\(D\d+\*H\d+,2\)<\/f><v>6200<\/v>/)
-    expect(sheet).toMatch(/<f>SUM\(I\d+:I\d+\)<\/f><v>11100<\/v>/)
-    // 卡牌数量两列：数值型 + 总张数公式 D*F，无卡牌显示 —
-    expect(sheet).toContain('卡牌数量（张/套）')
-    expect(sheet).toContain('卡牌总数量（张）')
-    expect(sheet).toContain('<v>54</v>')
-    expect(sheet).toContain('<v>25</v>')
-    expect(sheet).toMatch(/<f>D\d+\*F\d+<\/f><v>54000<\/v>/)
-    expect(sheet).toMatch(/<f>D\d+\*F\d+<\/f><v>25000<\/v>/)
-    expect(sheet).toContain('—')
+    expect(sheet).toMatch(/<f>ROUND\(D\d+\*F\d+,2\)<\/f><v>6200<\/v>/)
+    expect(sheet).toMatch(/<f>SUM\(G\d+:G\d+\)<\/f><v>11100<\/v>/)
+    // 无卡牌数量两列，张数只在规格文字里
+    expect(sheet).not.toContain('卡牌数量（张/套）')
+    expect(sheet).not.toContain('卡牌总数量（张）')
+    expect(sheet).not.toContain('54000')
+    expect(sheet).not.toContain('25000')
+    expect(sheet).toContain('主牌组：54张')
     // 签订时间与预计交付为日期序列号（2026-12-19 / 2026-12-30）
     const serial = (y: number, m: number, d: number) =>
       Math.round(Date.UTC(y, m - 1, d) / 86400000) + 25569

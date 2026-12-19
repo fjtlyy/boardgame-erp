@@ -4,7 +4,11 @@ import { z } from 'zod'
 
 import type { ComponentItem } from '@/config/accessory-types'
 import { accessorySpecPlainText } from '@/lib/accessory-spec-summary'
-import { cardQuantityForScope, isCardComponent } from '@/lib/contract-card-quantity'
+import {
+  cardQuantityForScope,
+  componentSpecWithCardQuantity,
+  isCardComponent,
+} from '@/lib/contract-card-quantity'
 import { currencyCodeSchema } from '@/lib/db-audit-batch1'
 import {
   allocateBatchAmountCents,
@@ -370,14 +374,26 @@ export async function buildCustomsDraft(
   const lines: CustomsLine[] = activeGroups.map((g, idx) => {
     const productKey = normalizeProductKey(g.group.name)
     const profile = profiles.get(productKey)
-    const spec = g.group.components
-      .map((c) => {
-        const label = c.alias?.trim() || c.type
-        const text = accessorySpecPlainText(c.type, c.values ?? {})
-        return text && text !== '—' ? `${label}：${text}` : label
-      })
-      .join('；')
-      .slice(0, 1000)
+    const shippedByComponent = new Map(batchItems.map((i) => [i.componentId, i.quantity]))
+    const shippedCardComponents = g.group.components.filter(
+      (c) => isCardComponent(c) && (shippedByComponent.get(c.id) ?? 0) > 0,
+    )
+    const shippedCardIds = new Set(shippedCardComponents.map((c) => c.id))
+    const specParts = g.group.components.map((c) => {
+      const label = c.alias?.trim() || c.type
+      const text = accessorySpecPlainText(c.type, c.values ?? {})
+      if (shippedCardIds.has(c.id)) return componentSpecWithCardQuantity(label, text, c)
+      if (isCardComponent(c)) {
+        const stripped = text
+          .split(/[；;]/)
+          .map((x) => x.trim())
+          .filter((x) => x && x !== '—' && !/^(?:数量|张数|卡牌数量)\s*[:：]/.test(x))
+          .join('；')
+        return stripped ? `${label}：${stripped}` : label
+      }
+      return text && text !== '—' ? `${label}：${text}` : label
+    })
+    const spec = specParts.join('；').slice(0, 1000)
     const packingInput = {
       quantity: g.units,
       setsPerCarton: profile?.sets_per_carton ?? null,
@@ -401,10 +417,6 @@ export async function buildCustomsDraft(
     const brand = profile?.brand ?? settings?.brand ?? '无品牌'
     // 卡牌数量只看本批实际发货的本游戏卡牌部件，不串其他游戏；
     // 本批没发卡牌（如只发盒子）则为 null，合同显示 —
-    const shippedByComponent = new Map(batchItems.map((i) => [i.componentId, i.quantity]))
-    const shippedCardComponents = g.group.components.filter(
-      (c) => isCardComponent(c) && (shippedByComponent.get(c.id) ?? 0) > 0,
-    )
     const cardQty = cardQuantityForScope(
       shippedCardComponents,
       g.units,

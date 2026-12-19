@@ -39,7 +39,7 @@ import {
 import { resolveComponentKind } from '@/lib/component-kind'
 import {
   cardQuantityForScope,
-  formatCardQuantity,
+  componentSpecWithCardQuantity,
   isCardComponent,
   NO_CARD_QUANTITY,
   type ContractCardQuantity,
@@ -100,9 +100,9 @@ export type SubContractPrintLine = {
   imageCandidates: SubContractImageCandidate[]
   unitPriceIncTax: number | null
   lineTotalIncTax: number | null
-  /** 卡牌数量（张/套）：本行范围内卡牌部件每套张数，无卡牌为 null 显示 — */
+  /** 卡牌每套张数（内部推导，合同只在规格文字记每副张数，不单列） */
   cardsPerSet: number | null
-  /** 卡牌总数量（张）：套数×每套张数（实际分配张数优先） */
+  /** 卡牌总张数（内部保留，合同不展示） */
   cardTotal: number | null
 }
 
@@ -278,7 +278,7 @@ function buildFullProductSpecBlock(bom: ComponentsBom, group: string): string {
       it.alias ??
       (typeof vals.alias === 'string' && vals.alias.trim() ? vals.alias : `配件${i + 1}`)
     const spec = subcontractAccessorySpecPlainText(it.type, vals)
-    parts.push(`${alias}：${spec}`)
+    parts.push(componentSpecWithCardQuantity(alias, spec, it))
   }
   return parts.join('\n').trim() || '—'
 }
@@ -324,13 +324,13 @@ function buildProductLabelAndSpec(
 
   let specText: string
   if (!group) {
-    specText = `${alias}：${subcontractAccessorySpecPlainText(it.type, vals)}`
+    specText = componentSpecWithCardQuantity(alias, subcontractAccessorySpecPlainText(it.type, vals), it)
   } else if (nInGroup === 1) {
-    specText = `${alias}：${subcontractAccessorySpecPlainText(it.type, vals)}`
+    specText = componentSpecWithCardQuantity(alias, subcontractAccessorySpecPlainText(it.type, vals), it)
   } else if (fullGroupInSub) {
     specText = buildFullProductSpecBlock(bom, group)
   } else {
-    specText = `${alias}：${subcontractAccessorySpecPlainText(it.type, vals)}`
+    specText = componentSpecWithCardQuantity(alias, subcontractAccessorySpecPlainText(it.type, vals), it)
   }
 
   const imageCandidates = resolveImageCandidates(bom, it, subComponentIds, fileImagesByComponentId)
@@ -1121,11 +1121,11 @@ export async function buildSubContractDocxBuffer(model: SubContractPrintModel): 
           )
         : '—'
 
-  const colWidthsPct = [20, 14, 10, 7, 5, 9, 10, 12, 13]
+  const colWidthsPct = [32, 14, 12, 8, 6, 13, 15]
   const headerRow = new TableRow({
     tableHeader: true,
     cantSplit: true,
-    children: ['产品名称、规格', '图片', '产品名称', '数量', '单位', '卡牌数量（张/套）', '卡牌总数量（张）', '单价（含税）', '总金额'].map(
+    children: ['产品名称、规格', '图片', '产品名称', '数量', '单位', '单价（含税）', '总金额'].map(
       (t, i) =>
         cellPara(t, true, {
           widthPct: colWidthsPct[i],
@@ -1144,19 +1144,11 @@ export async function buildSubContractDocxBuffer(model: SubContractPrintModel): 
           cellPara(ln.productLabel, false, { widthPct: colWidthsPct[2] }),
           cellPara(String(ln.allocatedSets), false, { widthPct: colWidthsPct[3] }),
           cellPara('套', false, { widthPct: colWidthsPct[4] }),
-          cellPara(formatCardQuantity(ln.cardsPerSet), false, {
-            widthPct: colWidthsPct[5],
-            align: AlignmentType.RIGHT,
-          }),
-          cellPara(formatCardQuantity(ln.cardTotal), false, {
-            widthPct: colWidthsPct[6],
-            align: AlignmentType.RIGHT,
-          }),
           cellPara(formatContractMoney(model.currency, ln.unitPriceIncTax), false, {
-            widthPct: colWidthsPct[7],
+            widthPct: colWidthsPct[5],
           }),
           cellPara(formatContractMoney(model.currency, ln.lineTotalIncTax), false, {
-            widthPct: colWidthsPct[8],
+            widthPct: colWidthsPct[6],
           }),
         ],
       }),
@@ -1171,9 +1163,7 @@ export async function buildSubContractDocxBuffer(model: SubContractPrintModel): 
       cellPara('\u00a0', false, { widthPct: colWidthsPct[3] }),
       cellPara('\u00a0', false, { widthPct: colWidthsPct[4] }),
       cellPara('\u00a0', false, { widthPct: colWidthsPct[5] }),
-      cellPara('\u00a0', false, { widthPct: colWidthsPct[6] }),
-      cellPara('\u00a0', false, { widthPct: colWidthsPct[7] }),
-      cellPara(totalLine, true, { widthPct: colWidthsPct[8] }),
+      cellPara(totalLine, true, { widthPct: colWidthsPct[6] }),
     ],
   })
 
@@ -1338,8 +1328,8 @@ function wrappedHeight(text: string, widthUnits: number, minHeight = 16): number
  */
 export function buildSubContractXlsxBuffer(model: SubContractPrintModel): Buffer {
   const S = XLSX_STYLE
-  // 列宽与 Word 对应：规格/图片/产品/数量/单位/卡牌张每套/卡牌总张数/单价/总金额
-  const colWidths = [38, 15, 15, 10, 7, 14, 15, 15, 18]
+  // 列宽与 Word 对应：规格/图片/产品/数量/单位/单价/总金额（卡牌张数写在规格文字里）
+  const colWidths = [52, 15, 18, 10, 7, 16, 20]
   const totalWidthUnits = colWidths.reduce((a, b) => a + b, 0)
   const rows: XlsxRow[] = []
   const merges: string[] = []
@@ -1350,7 +1340,7 @@ export function buildSubContractXlsxBuffer(model: SubContractPrintModel): Buffer
     return rows.length // 1 基行号
   }
 
-  push({ height: 30, cells: { 0: { value: EXPORT_SUPPLY_CONTRACT_TITLE, style: S.title } } }, 'A{r}:I{r}')
+  push({ height: 30, cells: { 0: { value: EXPORT_SUPPLY_CONTRACT_TITLE, style: S.title } } }, 'A{r}:G{r}')
   push(
     {
       height: 18,
@@ -1361,7 +1351,7 @@ export function buildSubContractXlsxBuffer(model: SubContractPrintModel): Buffer
     },
     'A{r}:D{r}',
   )
-  merges.push(`E${rows.length}:I${rows.length}`)
+  merges.push(`E${rows.length}:G${rows.length}`)
   const signedSerial = excelDateSerial(model.signedAt)
   push(
     {
@@ -1377,16 +1367,16 @@ export function buildSubContractXlsxBuffer(model: SubContractPrintModel): Buffer
     },
     'A{r}:D{r}',
   )
-  merges.push(`F${rows.length}:I${rows.length}`)
+  merges.push(`F${rows.length}:G${rows.length}`)
   push(
     { height: wrappedHeight(EXPORT_SUPPLY_CONTRACT_INTRO, totalWidthUnits), cells: { 0: { value: EXPORT_SUPPLY_CONTRACT_INTRO, style: S.wrapTop } } },
-    'A{r}:I{r}',
+    'A{r}:G{r}',
   )
-  push({ height: 20, cells: { 0: { value: '一、产品明细', style: S.bold } } }, 'A{r}:I{r}')
+  push({ height: 20, cells: { 0: { value: '一、产品明细', style: S.bold } } }, 'A{r}:G{r}')
   const headerRow = push({
     height: 24,
     cells: Object.fromEntries(
-      ['产品名称、规格', '图片', '产品名称', '数量', '单位', '卡牌数量（张/套）', '卡牌总数量（张）', '单价（含税）', '总金额'].map(
+      ['产品名称、规格', '图片', '产品名称', '数量', '单位', '单价（含税）', '总金额'].map(
         (t, i) => [i, { value: t, style: S.header }],
       ),
     ),
@@ -1413,29 +1403,13 @@ export function buildSubContractXlsxBuffer(model: SubContractPrintModel): Buffer
         2: { value: ln.productLabel, style: S.borderCenter },
         3: { value: ln.allocatedSets, style: S.qty },
         4: { value: '套', style: S.borderCenter },
-        // 卡牌数量数值型可求和；无卡牌显示 —（文本）
         5:
-          ln.cardsPerSet !== null
-            ? { value: ln.cardsPerSet, style: S.qty }
-            : { value: '—', style: S.borderCenter },
-        6:
-          ln.cardTotal !== null
-            ? {
-                formula:
-                  ln.cardsPerSet !== null && ln.cardTotal === ln.allocatedSets * ln.cardsPerSet
-                    ? `D${r}*F${r}`
-                    : undefined,
-                value: ln.cardTotal,
-                style: S.qty,
-              }
-            : { value: '—', style: S.borderCenter },
-        7:
           ln.unitPriceIncTax !== null
             ? { value: ln.unitPriceIncTax, style: S.money }
             : { style: S.money },
-        8:
+        6:
           ln.unitPriceIncTax !== null
-            ? { formula: `ROUND(D${r}*H${r},2)`, value: lineTotal ?? 0, style: S.money }
+            ? { formula: `ROUND(D${r}*F${r},2)`, value: lineTotal ?? 0, style: S.money }
             : lineTotal !== null
               ? { value: lineTotal, style: S.money }
               : { style: S.money },
@@ -1467,13 +1441,13 @@ export function buildSubContractXlsxBuffer(model: SubContractPrintModel): Buffer
       height: 22,
       cells: {
         0: { value: '合计', style: S.totalLabel },
-        8:
+        6:
           model.lines.length > 0
-            ? { formula: `SUM(I${firstDataRow}:I${lastDataRow})`, value: linesSum, style: S.totalMoney }
+            ? { formula: `SUM(G${firstDataRow}:G${lastDataRow})`, value: linesSum, style: S.totalMoney }
             : { value: model.amount, style: S.totalMoney },
       },
     },
-    'A{r}:H{r}',
+    'A{r}:F{r}',
   )
   if (model.amount !== null && Math.abs(model.amount - linesSum) > 0.005) {
     push(
@@ -1486,19 +1460,19 @@ export function buildSubContractXlsxBuffer(model: SubContractPrintModel): Buffer
           },
         },
       },
-      'A{r}:I{r}',
+      'A{r}:G{r}',
     )
   }
   push({ height: 8, cells: {} })
   for (const clause of EXPORT_SUPPLY_CONTRACT_CLAUSES) {
     push(
       { height: wrappedHeight(clause, totalWidthUnits), cells: { 0: { value: clause, style: S.wrapTop } } },
-      'A{r}:I{r}',
+      'A{r}:G{r}',
     )
   }
   if (model.notes?.trim()) {
     const note = `补充备注：${model.notes}`
-    push({ height: wrappedHeight(note, totalWidthUnits), cells: { 0: { value: note, style: S.wrapTop } } }, 'A{r}:I{r}')
+    push({ height: wrappedHeight(note, totalWidthUnits), cells: { 0: { value: note, style: S.wrapTop } } }, 'A{r}:G{r}')
   }
   push(
     {
@@ -1507,7 +1481,7 @@ export function buildSubContractXlsxBuffer(model: SubContractPrintModel): Buffer
         0: { value: `关联主订单：${model.orderCode} ${model.orderTitle} · 状态 ${model.status}`, style: S.wrapTop },
       },
     },
-    'A{r}:I{r}',
+    'A{r}:G{r}',
   )
   if (model.expectedDelivery) {
     const serial = excelDateSerial(model.expectedDelivery)
@@ -1523,7 +1497,7 @@ export function buildSubContractXlsxBuffer(model: SubContractPrintModel): Buffer
     )
   }
   push({ height: 8, cells: {} })
-  push({ height: 20, cells: { 0: { value: '（以下为签章栏）', style: S.center } } }, 'A{r}:I{r}')
+  push({ height: 20, cells: { 0: { value: '（以下为签章栏）', style: S.center } } }, 'A{r}:G{r}')
 
   const partyLines = (label: string, p: SubContractPartyBlock) => [
     `${label}：${p.name}（${p.code}）`,
@@ -1547,7 +1521,7 @@ export function buildSubContractXlsxBuffer(model: SubContractPrintModel): Buffer
       },
       'A{r}:C{r}',
     )
-    merges.push(`D${rows.length}:I${rows.length}`)
+    merges.push(`D${rows.length}:G${rows.length}`)
   }
 
   return buildXlsxBuffer({

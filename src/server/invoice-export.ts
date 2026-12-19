@@ -14,7 +14,6 @@ import {
   WidthType,
 } from 'docx'
 
-import { formatCardQuantity } from '@/lib/contract-card-quantity'
 import type { InvoiceModel } from '@/server/invoices'
 
 type Align = (typeof AlignmentType)[keyof typeof AlignmentType]
@@ -213,15 +212,13 @@ export async function buildInvoiceContractDocxBuffer(model: InvoiceModel): Promi
             rows: [
               new TableRow({
                 children: [
-                  cell('产品名称、种类、规格', { bold: true, wPct: 24 }),
+                  cell('产品名称、种类、规格', { bold: true, wPct: 36 }),
                   cell('图片', { bold: true, wPct: 10, align: AlignmentType.CENTER }),
-                  cell('产品名称', { bold: true, wPct: 12 }),
+                  cell('产品名称', { bold: true, wPct: 14 }),
                   cell('数量', { bold: true, wPct: 8, align: AlignmentType.RIGHT }),
                   cell('单位', { bold: true, wPct: 6, align: AlignmentType.CENTER }),
-                  cell('卡牌数量（张/套）', { bold: true, wPct: 10, align: AlignmentType.RIGHT }),
-                  cell('卡牌总数量（张）', { bold: true, wPct: 10, align: AlignmentType.RIGHT }),
-                  cell('单价（含税）', { bold: true, wPct: 10, align: AlignmentType.RIGHT }),
-                  cell('总金额', { bold: true, wPct: 10, align: AlignmentType.RIGHT }),
+                  cell('单价（含税）', { bold: true, wPct: 12, align: AlignmentType.RIGHT }),
+                  cell('总金额', { bold: true, wPct: 14, align: AlignmentType.RIGHT }),
                 ],
               }),
               ...model.lines.map((ln, i) => {
@@ -234,29 +231,25 @@ export async function buildInvoiceContractDocxBuffer(model: InvoiceModel): Promi
                 const lt = (Math.round(ln.quantity * ln.unitPrice * 100) / 100).toFixed(2)
                 return new TableRow({
                   children: [
-                    cell(spec, { wPct: 24 }),
+                    cell(spec, { wPct: 36 }),
                     cell('', { wPct: 10 }),
-                    cell(pn, { wPct: 12 }),
+                    cell(pn, { wPct: 14 }),
                     cell(qty, { wPct: 8, align: AlignmentType.RIGHT }),
                     cell(unit, { wPct: 6, align: AlignmentType.CENTER }),
-                    cell(formatCardQuantity(ln.cardsPerSet), { wPct: 10, align: AlignmentType.RIGHT }),
-                    cell(formatCardQuantity(ln.cardTotal), { wPct: 10, align: AlignmentType.RIGHT }),
-                    cell(up, { wPct: 10, align: AlignmentType.RIGHT }),
-                    cell(lt, { wPct: 10, align: AlignmentType.RIGHT }),
+                    cell(up, { wPct: 12, align: AlignmentType.RIGHT }),
+                    cell(lt, { wPct: 14, align: AlignmentType.RIGHT }),
                   ],
                 })
               }),
               new TableRow({
                 children: [
-                  cell('总计：', { bold: true, wPct: 24 }),
+                  cell('总计：', { bold: true, wPct: 36 }),
                   cell('', { wPct: 10 }),
-                  cell('', { wPct: 12 }),
+                  cell('', { wPct: 14 }),
                   cell('', { wPct: 8 }),
                   cell('', { wPct: 6 }),
-                  cell('', { wPct: 10 }),
-                  cell('', { wPct: 10 }),
-                  cell('', { wPct: 10 }),
-                  cell(total.toFixed(2), { bold: true, wPct: 10, align: AlignmentType.RIGHT }),
+                  cell('', { wPct: 12 }),
+                  cell(total.toFixed(2), { bold: true, wPct: 14, align: AlignmentType.RIGHT }),
                 ],
               }),
             ],

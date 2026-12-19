@@ -551,14 +551,6 @@ export function CustomsEditor({ shipmentId, initialView, isAdmin }: Props) {
                   </div>
                 </div>
                 <div className="space-y-1">
-                  <Label className="text-xs">卡牌数量（张/套）</Label>
-                  {numInput(l.cardsPerSet, (v) => patchLine(i, { cardsPerSet: v }), { disabled: !isAdmin, step: '1' })}
-                </div>
-                <div className="space-y-1">
-                  <Label className="text-xs">卡牌总数量（张）</Label>
-                  {numInput(l.cardTotal, (v) => patchLine(i, { cardTotal: v }), { disabled: !isAdmin, step: '1' })}
-                </div>
-                <div className="space-y-1">
                   <Label className="text-xs">单价（{header.currency}）</Label>
                   {numInput(l.unitPrice, (v) => patchLine(i, { unitPrice: v }), { disabled: !isAdmin, step: '0.0001' })}
                 </div>

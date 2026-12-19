@@ -1,3 +1,4 @@
+import { injectCardQuantityIntoSpec } from './contract-card-quantity'
 import { toCnUpperMoney } from './money-cn'
 import {
   computeTotals,
@@ -185,6 +186,10 @@ export function buildCustomsExcelXml(
     totals.totalAmountCents === null ? null : toCnUpperMoney(totals.totalAmountCents / 100)
   const desc = (l: CustomsLine) =>
     [l.brand, l.itemName, l.englishName].filter(Boolean).join(' ')
+  const contractDesc = (l: CustomsLine) =>
+    [desc(l), injectCardQuantityIntoSpec(l.spec ?? '', [], l.cardsPerSet)]
+      .filter(Boolean)
+      .join('；')
   const invoiceRows: string[] = [
     row(['INVOICE']),
     row(['INVOICE NO', header.invoiceNo, 'DATE', header.documentDate]),
@@ -209,9 +214,9 @@ export function buildCustomsExcelXml(
     row(['成交方式', `${header.incoterm ?? ''} ${header.destinationCountry ?? ''}`.trim(), '币制', header.currency]),
     row(['运费', money(header.freightCents), '保费', money(header.insuranceCents)]),
     row([]),
-    row(['设备内容及型号', '数量', '单位', '卡牌数量（张/套）', '卡牌总数量（张）', '单价', `总价(${header.currency})`]),
+    row(['设备内容及型号', '数量', '单位', '单价', `总价(${header.currency})`]),
     ...lines.map((l) =>
-      row([desc(l), l.quantity, l.unit, l.cardsPerSet ?? '—', l.cardTotal ?? '—', l.unitPrice, money(l.totalAmountCents)]),
+      row([contractDesc(l), l.quantity, l.unit, l.unitPrice, money(l.totalAmountCents)]),
     ),
     row(['合计', header.currency, totalMoney]),
     row(['合同总金额大写', amountUpper]),

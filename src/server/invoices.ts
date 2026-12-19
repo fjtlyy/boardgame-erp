@@ -6,6 +6,7 @@ import { z } from 'zod'
 
 import type { ComponentItem } from '@/config/accessory-types'
 import {
+  cardDecksForScope,
   cardQuantityForScope,
   NO_CARD_QUANTITY,
   type ContractCardQuantity,
@@ -76,6 +77,7 @@ export type InvoiceModel = {
     remark: string | null
     cardsPerSet: number | null
     cardTotal: number | null
+    cardDecks?: ReturnType<typeof cardDecksForScope>
   }>
   contract: { contentJson: Record<string, unknown>; contentHtml: string | null } | null
 }
@@ -102,9 +104,11 @@ async function loadCardQuantityResolver(
   shipmentId: string,
   supplierId: string,
 ): Promise<
-  (line: { itemName: string; unit: string | null; quantity: number }) => ContractCardQuantity
+  (line: { itemName: string; unit: string | null; quantity: number }) => ContractCardQuantity & {
+    cardDecks: ReturnType<typeof cardDecksForScope>
+  }
 > {
-  const fallback = () => ({ ...NO_CARD_QUANTITY })
+  const fallback = () => ({ ...NO_CARD_QUANTITY, cardDecks: [] })
   try {
     const head = await exec.query<{ components: { items?: ComponentItem[] }; order_id: string }>(
       `SELECT o.id AS order_id, o.components
@@ -150,12 +154,13 @@ async function loadCardQuantityResolver(
       .map((g) => ({
         names: [...g.names],
         cardsPerSet: cardQuantityForScope(g.components, 1).cardsPerSet,
+        cardDecks: cardDecksForScope(g.components),
       }))
       .filter((g) => g.cardsPerSet !== null && g.names.length > 0)
 
     return (line) => {
       const name = normalizeMatchName(line.itemName)
-      if (!name) return { ...NO_CARD_QUANTITY }
+      if (!name) return { ...NO_CARD_QUANTITY, cardDecks: [] }
       const exact = groupList.filter((g) => g.names.includes(name))
       const matched =
         exact.length === 1
@@ -168,11 +173,12 @@ async function loadCardQuantityResolver(
                 return contains.length === 1 ? contains[0] : null
               })()
             : null
-      if (!matched || matched.cardsPerSet === null) return { ...NO_CARD_QUANTITY }
+      if (!matched || matched.cardsPerSet === null) return { ...NO_CARD_QUANTITY, cardDecks: [] }
       const unit = (line.unit ?? '').trim()
       return {
         cardsPerSet: matched.cardsPerSet,
         cardTotal: unit === '张' ? line.quantity : line.quantity * matched.cardsPerSet,
+        cardDecks: matched.cardDecks,
       }
     }
   } catch {
@@ -208,6 +214,7 @@ function toContractModel(
       unitPrice: number
       cardsPerSet?: number | null
       cardTotal?: number | null
+      cardDecks?: ReturnType<typeof cardDecksForScope>
     }>
     total: number
   },
@@ -321,6 +328,7 @@ export async function getInvoiceByShipmentSupplier(input: {
       remark: r.remark,
       cardsPerSet: cardQty.cardsPerSet,
       cardTotal: cardQty.cardTotal,
+      cardDecks: cardQty.cardDecks,
     }
   })
   const amountIncTax = invoiceTotalAmount(modelLines)
@@ -436,6 +444,7 @@ export async function getInvoiceById(id: string): Promise<InvoiceModel | null> {
       remark: r.remark,
       cardsPerSet: cardQty.cardsPerSet,
       cardTotal: cardQty.cardTotal,
+      cardDecks: cardQty.cardDecks,
     }
   })
   const amountIncTax = invoiceTotalAmount(modelLines)
@@ -590,6 +599,7 @@ export async function upsertInvoice(input: UpsertInvoiceInput): Promise<InvoiceR
             unitPrice: ln.unitPrice,
             cardsPerSet: cardQty.cardsPerSet,
             cardTotal: cardQty.cardTotal,
+            cardDecks: cardQty.cardDecks,
           }
         }),
         total: totals.amountIncTax,

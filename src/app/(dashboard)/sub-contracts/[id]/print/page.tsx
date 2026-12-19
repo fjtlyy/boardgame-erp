@@ -7,7 +7,6 @@ import {
   EXPORT_SUPPLY_CONTRACT_INTRO,
   EXPORT_SUPPLY_CONTRACT_TITLE,
 } from '@/lib/export-supply-contract-boilerplate'
-import { formatCardQuantity } from '@/lib/contract-card-quantity'
 import { requireAdmin } from '@/server/auth'
 import { formatContractMoney, getSubContractPrintModel } from '@/server/subcontract-export'
 
@@ -135,31 +134,25 @@ export default async function SubContractPrintPage({ params }: { params: Promise
           <table className="w-full border-collapse text-[12px] print:text-[11px]">
             <thead>
               <tr className="border-b border-black bg-neutral-100 print:bg-transparent">
-                <th className="border border-black px-1.5 py-1.5 text-left font-semibold align-top w-[20%]">
+                <th className="border border-black px-1.5 py-1.5 text-left font-semibold align-top w-[32%]">
                   产品名称、规格
                 </th>
                 <th className="border border-black px-1 py-1.5 text-center font-semibold align-top w-[14%]">
                   图片
                 </th>
-                <th className="border border-black px-1.5 py-1.5 text-left font-semibold align-top w-[10%]">
+                <th className="border border-black px-1.5 py-1.5 text-left font-semibold align-top w-[12%]">
                   产品名称
                 </th>
-                <th className="border border-black px-1 py-1.5 text-right font-semibold align-top w-[7%]">
+                <th className="border border-black px-1 py-1.5 text-right font-semibold align-top w-[8%]">
                   数量
                 </th>
-                <th className="border border-black px-1 py-1.5 text-center font-semibold align-top w-[5%]">
+                <th className="border border-black px-1 py-1.5 text-center font-semibold align-top w-[6%]">
                   单位
                 </th>
-                <th className="border border-black px-1 py-1.5 text-right font-semibold align-top w-[9%]">
-                  卡牌数量（张/套）
-                </th>
-                <th className="border border-black px-1 py-1.5 text-right font-semibold align-top w-[10%]">
-                  卡牌总数量（张）
-                </th>
-                <th className="border border-black px-1 py-1.5 text-right font-semibold align-top w-[12%]">
+                <th className="border border-black px-1 py-1.5 text-right font-semibold align-top w-[13%]">
                   单价（含税）
                 </th>
-                <th className="border border-black px-1 py-1.5 text-right font-semibold align-top w-[13%]">
+                <th className="border border-black px-1 py-1.5 text-right font-semibold align-top w-[15%]">
                   总金额
                 </th>
               </tr>
@@ -188,12 +181,6 @@ export default async function SubContractPrintPage({ params }: { params: Promise
                   </td>
                   <td className="border border-black px-1 py-1.5 text-center align-top">套</td>
                   <td className="border border-black px-1 py-1.5 text-right tabular-nums align-top">
-                    {formatCardQuantity(ln.cardsPerSet)}
-                  </td>
-                  <td className="border border-black px-1 py-1.5 text-right tabular-nums align-top">
-                    {formatCardQuantity(ln.cardTotal)}
-                  </td>
-                  <td className="border border-black px-1 py-1.5 text-right tabular-nums align-top">
                     {formatContractMoney(model.currency, ln.unitPriceIncTax)}
                   </td>
                   <td className="border border-black px-1 py-1.5 text-right tabular-nums align-top">
@@ -202,7 +189,7 @@ export default async function SubContractPrintPage({ params }: { params: Promise
                 </tr>
               ))}
               <tr className="font-semibold">
-                <td className="border border-black px-1.5 py-1.5" colSpan={8}>
+                <td className="border border-black px-1.5 py-1.5" colSpan={6}>
                   合计
                 </td>
                 <td className="border border-black px-1 py-1.5 text-right tabular-nums">

@@ -276,11 +276,11 @@ describe('buildCustomsExcelXml（Excel 六单证导出）', () => {
     expect(xml).toContain('paper game set')
     // 合同总金额大写：1100.00 -> 壹仟壹佰元整
     expect(xml).toContain('壹仟壹佰元整')
-    // CONTRACT 卡牌数量两列，数值型可求和；无卡牌行显示 —
-    expect(xml).toContain('卡牌数量（张/套）')
-    expect(xml).toContain('卡牌总数量（张）')
-    expect(xml).toContain('<Data ss:Type="Number">54</Data>')
-    expect(xml).toContain('<Data ss:Type="Number">5400</Data>')
+    // CONTRACT 无卡牌数量两列，规格文字只记每副张数
+    expect(xml).not.toContain('卡牌数量（张/套）')
+    expect(xml).not.toContain('卡牌总数量（张）')
+    expect(xml).toContain('卡牌：54张/套')
+    expect(xml).not.toContain('<Data ss:Type="Number">5400</Data>')
     const noCardXml = buildCustomsExcelXml(
       {
         shipmentCode: 'SHIP-1', batchNo: 1, orderCode: 'ORD-1',
@@ -290,7 +290,7 @@ describe('buildCustomsExcelXml（Excel 六单证导出）', () => {
       header({}),
       [line({ cardsPerSet: null, cardTotal: null })],
     )
-    expect(noCardXml).toContain('<Data ss:Type="String">—</Data>')
+    expect(noCardXml).not.toContain('卡牌：')
   })
 })
 

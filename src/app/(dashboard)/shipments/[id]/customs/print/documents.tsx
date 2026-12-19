@@ -1,5 +1,5 @@
 import type { CustomsHeader, CustomsLine, CustomsTotals } from '@/lib/customs-declaration'
-import { formatCardQuantity } from '@/lib/contract-card-quantity'
+import { injectCardQuantityIntoSpec } from '@/lib/contract-card-quantity'
 import { toCnUpperMoney } from '@/lib/money-cn'
 
 /**
@@ -35,6 +35,10 @@ const desc = (l: CustomsLine) =>
   [l.brand, l.itemName, l.englishName].filter(Boolean).join(' ')
 const descNoBrand = (l: CustomsLine) =>
   [l.itemName, l.englishName].filter(Boolean).join(' ')
+const contractDesc = (l: CustomsLine) =>
+  [desc(l), injectCardQuantityIntoSpec(l.spec ?? '', [], l.cardsPerSet)]
+    .filter(Boolean)
+    .join('；')
 
 const th = 'border border-black px-2 py-1 text-left font-normal bg-neutral-100'
 const td = 'border border-black px-2 py-1 align-top'
@@ -287,7 +291,7 @@ export function ContractDoc(props: Props) {
       <table className="w-full border-collapse">
         <thead>
           <tr>
-            {['设备内容及型号', '数量', '卡牌数量（张/套）', '卡牌总数量（张）', '单价', `总价(${header.currency})`].map((h) => (
+            {['设备内容及型号', '数量', '单价', `总价(${header.currency})`].map((h) => (
               <th key={h} className={th}>{h}</th>
             ))}
           </tr>
@@ -295,16 +299,14 @@ export function ContractDoc(props: Props) {
         <tbody>
           {lines.map((l, i) => (
             <tr key={i}>
-              <td className={td}>{desc(l)}</td>
+              <td className={td}>{contractDesc(l)}</td>
               <td className={tdR}>{l.quantity}{l.unit}</td>
-              <td className={tdR}>{formatCardQuantity(l.cardsPerSet)}</td>
-              <td className={tdR}>{formatCardQuantity(l.cardTotal)}</td>
               <td className={tdR}>{l.unitPrice === null ? '—' : l.unitPrice}</td>
               <td className={tdR}>{money(l.totalAmountCents)}</td>
             </tr>
           ))}
           <tr>
-            <td className={td} colSpan={5}>合计</td>
+            <td className={td} colSpan={3}>合计</td>
             <td className={tdR}>{header.currency}{money(totals.totalAmountCents)}</td>
           </tr>
         </tbody>

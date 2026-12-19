@@ -125,18 +125,29 @@ export function ShipmentInvoiceEditor({
           setSignedAt(typeof cj.signedAt === 'string' ? (cj.signedAt as string) : '')
           setContractConfirmed(!!cj.confirmedAt)
           setLines(
-            (Array.isArray(j.invoice.lines) ? j.invoice.lines : []).map((ln) => ({
+            (Array.isArray(j.invoice.lines) ? j.invoice.lines : []).map((ln, idx) => {
+              const cjLine = (Array.isArray(cj.lines) ? cj.lines[idx] : null) as
+                | Record<string, unknown>
+                | null
+              return {
               id: uid(),
               itemName: String(ln.itemName ?? ''),
               unit: String(ln.unit ?? ''),
               quantity: String(ln.quantity ?? ''),
               unitPrice: String(ln.unitPrice ?? ''),
               remark: String(ln.remark ?? ''),
-              contractSpec: String(ln.itemName ?? ''),
-              contractProductName: String(ln.itemName ?? ''),
+              contractSpec:
+                typeof cjLine?.spec === 'string' && cjLine.spec.trim()
+                  ? cjLine.spec
+                  : String(ln.itemName ?? ''),
+              contractProductName:
+                typeof cjLine?.productName === 'string' && cjLine.productName.trim()
+                  ? cjLine.productName
+                  : String(ln.itemName ?? ''),
               cardsPerSet: typeof ln.cardsPerSet === 'number' ? ln.cardsPerSet : null,
               cardTotal: typeof ln.cardTotal === 'number' ? ln.cardTotal : null,
-            })) || [],
+              }
+            }) || [],
           )
         } else {
           setInvoiceId(null)
@@ -595,15 +606,13 @@ export function ShipmentInvoiceEditor({
           <table className="w-full text-sm">
             <thead className="bg-muted/40">
               <tr>
-                <th className="text-left p-2 w-[24%]">产品名称、种类、规格</th>
+                <th className="text-left p-2 w-[36%]">产品名称、种类、规格</th>
                 <th className="text-center p-2 w-[10%]">图片</th>
-                <th className="text-left p-2 w-[12%]">产品名称</th>
+                <th className="text-left p-2 w-[14%]">产品名称</th>
                 <th className="text-right p-2 w-[8%]">数量</th>
                 <th className="text-center p-2 w-[6%]">单位</th>
-                <th className="text-right p-2 w-[10%]">卡牌数量（张/套）</th>
-                <th className="text-right p-2 w-[10%]">卡牌总数量（张）</th>
-                <th className="text-right p-2 w-[10%]">单价（含税）</th>
-                <th className="text-right p-2 w-[10%]">总金额</th>
+                <th className="text-right p-2 w-[12%]">单价（含税）</th>
+                <th className="text-right p-2 w-[14%]">总金额</th>
               </tr>
             </thead>
             <tbody>
@@ -625,14 +634,6 @@ export function ShipmentInvoiceEditor({
                     </td>
                     <td className="p-2 text-right tabular-nums">{qty}</td>
                     <td className="p-2 text-center">{l.unit.trim() || '件'}</td>
-                    <td className="p-2 text-right tabular-nums">{l.cardsPerSet ?? '—'}</td>
-                    <td className="p-2 text-right tabular-nums">
-                      {l.cardsPerSet === null
-                        ? '—'
-                        : l.unit.trim() === '张'
-                          ? qty
-                          : qty * l.cardsPerSet}
-                    </td>
                     <td className="p-2 text-right tabular-nums">{up.toFixed(2)}</td>
                     <td className="p-2 text-right tabular-nums">{total.toFixed(2)}</td>
                   </tr>
