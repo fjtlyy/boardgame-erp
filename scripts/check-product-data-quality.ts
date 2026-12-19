@@ -310,7 +310,7 @@ async function main() {
     console.log('\n订纸工单关联：无法核对（迁移 0055 可能未部署）')
   }
 
-  // 9. 卡牌背面模式（0058）：存量未补选只报告，编辑订单时补选
+  // 9. 卡牌背面模式（0058/0059）：存量已统一填同一背面，待补选应为 0
   try {
     const r = await query<{ pending: string; same_n: string; different_n: string }>(
       `SELECT
@@ -326,8 +326,8 @@ async function main() {
     )
     const row = r.rows[0]
     console.log(
-      `\n卡牌背面模式（0058）：未取消订单卡牌部件 同一背面 ${row.same_n}，` +
-        `不同背面 ${row.different_n}，待补选 ${row.pending}（编辑订单时在卡牌配件补选）`,
+      `\n卡牌背面模式（0058/0059）：未取消订单卡牌部件 同一背面 ${row.same_n}，` +
+        `不同背面 ${row.different_n}，待补选 ${row.pending}（0059 后应为 0，非 0 说明有新数据绕过必选）`,
     )
   } catch {
     console.log('\n卡牌背面模式：无法核对')
