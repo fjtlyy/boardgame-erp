@@ -26,7 +26,12 @@ import { normalizeProductName } from './product-identity'
  * src/server/paper-order-generation.ts。缺参数标待确认，绝不编造。
  */
 
-export type PaperOrderSource = 'history' | 'cost_calc' | 'manual' | 'legacy'
+export type PaperOrderSource =
+  | 'history'
+  | 'cost_calc'
+  | 'manual'
+  | 'legacy'
+  | 'manual_link'
 export type PaperOrderStatus =
   | 'draft'
   | 'confirmed'
@@ -39,6 +44,7 @@ export const PAPER_ORDER_SOURCE_LABELS: Record<PaperOrderSource, string> = {
   cost_calc: '成本计算生成',
   manual: '手工输入',
   legacy: '历史存量',
+  manual_link: '手动关联订单',
 }
 
 export const PAPER_ORDER_STATUS_LABELS: Record<PaperOrderStatus, string> = {

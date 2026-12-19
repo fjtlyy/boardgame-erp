@@ -108,6 +108,8 @@ export type PaperOrderListFilter = {
   productId?: string
   status?: string
   source?: string
+  /** 只看未关联订单工单 */
+  unlinked?: boolean
 }
 
 const PaperOrderInputSchema = z.object({
@@ -378,6 +380,7 @@ export async function listPaperOrders(filter?: PaperOrderListFilter): Promise<Pa
   if (filter?.productId) { conditions.push(`po.product_id = $${n++}`); params.push(filter.productId) }
   if (filter?.status) { conditions.push(`po.status = $${n++}`); params.push(filter.status) }
   if (filter?.source) { conditions.push(`po.source = $${n++}`); params.push(filter.source) }
+  if (filter?.unlinked) conditions.push(`po.order_id IS NULL AND po.status <> 'cancelled'`)
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''
   const r = await query<PaperOrderRow>(
     `SELECT ${LIST_COLS}
@@ -586,7 +589,7 @@ export async function updatePaperOrder(input: UpdatePaperOrderInput): Promise<Pa
            surface_treatment = $14, reference_sample = $15,
            order_date = $16::date, paper_total = $17, thickness_note = $18,
            customer_id = $19, customer_match_rule = 'manual',
-           source = CASE WHEN status = 'draft' THEN 'manual' ELSE source END,
+           source = CASE WHEN status = 'draft' AND source <> 'manual_link' THEN 'manual' ELSE source END,
            is_stale = false, stale_reason = NULL,
            print_sheets = $20, waste_sheets = $21,
            good_sheets = $22, production_waste_sheets = $23,
@@ -638,7 +641,7 @@ export async function updatePaperOrder(input: UpdatePaperOrderInput): Promise<Pa
         entityLabel: `${before.code} ${data.plateName}`, action: 'update',
         actorId: user.id, orderId: before.order_id, customerId: data.customerId,
         before: { paperName: before.paper_name, paperTotal: before.paper_total, source: before.source },
-        after: { paperName: data.paperName, paperTotal: data.paperTotal ?? null, source: before.status === 'draft' ? 'manual' : before.source },
+        after: { paperName: data.paperName, paperTotal: data.paperTotal ?? null, source: before.status === 'draft' && before.source !== 'manual_link' ? 'manual' : before.source },
       })
       const row = r.rows[0]
       const cust = await client.query<{ name: string }>(

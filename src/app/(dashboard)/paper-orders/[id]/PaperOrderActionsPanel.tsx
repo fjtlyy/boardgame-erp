@@ -14,22 +14,27 @@ import {
   paperCandidatePriorityLabel,
   type PaperOrderStatus,
 } from '@/lib/paper-order-card-link'
+import { Checkbox } from '@/components/ui/checkbox'
+import { unlinkPaperOrder } from '@/server/paper-order-manual-link'
+import { PaperOrderManualLinkDialog } from '../PaperOrderManualLinkDialog'
 import {
   selectPaperOrderCandidate,
   transitionPaperOrder,
   type PaperOrder,
 } from '@/server/paper-orders'
 
-export function PaperOrderActionsPanel({ order }: { order: PaperOrder }) {
+export function PaperOrderActionsPanel({ order, isAdmin }: { order: PaperOrder; isAdmin: boolean }) {
   const router = useRouter()
   const [busy, setBusy] = useState(false)
+  const [linkOpen, setLinkOpen] = useState(false)
+  const [confirmUnlinkOrdered, setConfirmUnlinkOrdered] = useState(false)
 
-  async function run(fn: () => Promise<{ ok: boolean; errors?: Array<{ message: string }> }>, okMsg: string) {
+  async function run(fn: () => Promise<{ ok: boolean; errors?: Array<{ message: string }>; error?: string }>, okMsg: string) {
     setBusy(true)
     try {
       const r = await fn()
       if (!r.ok) {
-        toast.error(r.errors?.[0]?.message ?? '操作失败')
+        toast.error(r.errors?.[0]?.message ?? r.error ?? '操作失败')
         return
       }
       toast.success(okMsg)
@@ -142,6 +147,50 @@ export function PaperOrderActionsPanel({ order }: { order: PaperOrder }) {
             <p className="text-xs text-muted-foreground">
               不用候选方案也可以在下方表单手工输入全部字段保存（来源记为手工输入）。
             </p>
+          </div>
+        )}
+        {isAdmin && order.status !== 'cancelled' && (
+          <div className="space-y-2 border-t pt-3">
+            <p className="font-medium">手动关联订单</p>
+            <p className="text-xs text-muted-foreground">
+              {order.orderId
+                ? `已关联 ${order.orderCode ?? ''}${order.productName ? ` · ${order.productName}` : ''}。改关联/解除只动关联指针，不改数量金额纸规，历史保留在审计。`
+                : '尚未关联订单。搜索订单号/客户/游戏名，逐游戏选卡牌部件，人工确认后关联。'}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => setLinkOpen(true)}>
+                {order.orderId ? '改关联订单' : '手动关联订单'}
+              </Button>
+              {order.orderId && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy || (order.status === 'ordered' && !confirmUnlinkOrdered)}
+                  onClick={() =>
+                    run(
+                      () => unlinkPaperOrder({ paperOrderId: order.id, confirmOrdered: confirmUnlinkOrdered }),
+                      '已解除关联，历史保留在审计',
+                    )
+                  }
+                >
+                  解除关联
+                </Button>
+              )}
+              {order.orderId && order.status === 'ordered' && (
+                <label className="flex items-center gap-2 text-xs">
+                  <Checkbox
+                    checked={confirmUnlinkOrdered}
+                    onCheckedChange={(v) => setConfirmUnlinkOrdered(v === true)}
+                  />
+                  已下单二次确认解除
+                </label>
+              )}
+            </div>
+            <PaperOrderManualLinkDialog
+              paperOrder={order}
+              open={linkOpen}
+              onOpenChange={setLinkOpen}
+            />
           </div>
         )}
         {transitions.length > 0 && (

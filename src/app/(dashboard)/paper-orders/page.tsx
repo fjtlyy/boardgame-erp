@@ -2,7 +2,9 @@ import Link from 'next/link'
 import { Plus, Settings2 } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
+import { getCurrentUser } from '@/server/auth'
 import { listCustomers } from '@/server/customers'
+import { countUnlinkedPaperOrders } from '@/server/paper-order-manual-link'
 import { listPaperOrders } from '@/server/paper-orders'
 
 import { PaperOrdersClient } from './PaperOrdersClient'
@@ -21,15 +23,20 @@ export default async function PaperOrdersPage(props: {
   const customerId = get('customerId')
   const status = get('status')
   const source = get('source')
+  const unlinked = get('unlinked') === '1'
 
+  const user = await getCurrentUser()
+  const isAdmin = user?.role === 'admin'
   const orders = await listPaperOrders({
     q: q || undefined,
     field: field && q ? field : undefined,
     customerId: customerId || undefined,
     status: status || undefined,
     source: source || undefined,
+    unlinked: unlinked || undefined,
   })
   const customers = await listCustomers()
+  const unlinkedCount = isAdmin ? await countUnlinkedPaperOrders() : 0
 
   return (
     <main className="mx-auto w-full max-w-7xl px-4 py-6 md:px-8 space-y-6">
@@ -37,6 +44,9 @@ export default async function PaperOrdersPage(props: {
       <PaperOrdersClient
         orders={orders}
         customers={customers}
+        isAdmin={isAdmin}
+        unlinkedCount={unlinkedCount}
+        initialUnlinked={unlinked}
         initialQ={q}
         initialField={field}
         initialCustomerId={customerId}

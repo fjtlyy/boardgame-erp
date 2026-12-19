@@ -25,13 +25,23 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { toast } from 'sonner'
+
 import type { Customer } from '@/server/customers'
+import {
+  listUnlinkedPaperSuggestions,
+  type UnlinkedPaperSuggestion,
+} from '@/server/paper-order-manual-link'
+import { PaperOrderManualLinkDialog } from './PaperOrderManualLinkDialog'
 import type { PaperOrder } from '@/server/paper-orders'
 import { PAPER_ORDER_SOURCE_LABELS, PAPER_ORDER_STATUS_LABELS } from '@/lib/paper-order-card-link'
 
 export function PaperOrdersClient({
   orders,
   customers,
+  isAdmin,
+  unlinkedCount,
+  initialUnlinked,
   initialQ,
   initialField,
   initialCustomerId,
@@ -40,6 +50,9 @@ export function PaperOrdersClient({
 }: {
   orders: PaperOrder[]
   customers: Customer[]
+  isAdmin: boolean
+  unlinkedCount: number
+  initialUnlinked?: boolean
   initialQ?: string
   initialField?: 'code' | 'plate_name' | 'order_date'
   initialCustomerId?: string
@@ -56,6 +69,9 @@ export function PaperOrdersClient({
   const [customerId, setCustomerId] = useState(initialCustomerId ?? 'all')
   const [status, setStatus] = useState(initialStatus ?? 'all')
   const [source, setSource] = useState(initialSource ?? 'all')
+  const [linkTarget, setLinkTarget] = useState<PaperOrder | null>(null)
+  const [linkSuggestion, setLinkSuggestion] = useState<UnlinkedPaperSuggestion['suggestion']>(null)
+  const [suggestionItems, setSuggestionItems] = useState<UnlinkedPaperSuggestion[] | null>(null)
 
   const unmatchedCount = useMemo(
     () => orders.filter((o) => !o.customerId).length,
@@ -77,6 +93,7 @@ export function PaperOrdersClient({
     else params.delete('status')
     if (source !== 'all') params.set('source', source)
     else params.delete('source')
+    if (initialUnlinked) params.set('unlinked', '1')
     startTransition(() => {
       router.push(`/paper-orders?${params.toString()}`)
     })
@@ -93,6 +110,36 @@ export function PaperOrdersClient({
               <Badge variant="outline" className="ml-2">
                 {unmatchedCount} 未关联客户
               </Badge>
+            )}
+            {isAdmin && unlinkedCount > 0 && (
+              <Button
+                size="sm"
+                variant={initialUnlinked ? 'default' : 'destructive'}
+                className="ml-2 h-7"
+                onClick={() => {
+                  const params = new URLSearchParams(searchParams.toString())
+                  if (initialUnlinked) params.delete('unlinked')
+                  else params.set('unlinked', '1')
+                  startTransition(() => router.push(`/paper-orders?${params.toString()}`))
+                }}
+              >
+                {unlinkedCount} 张未关联订单{initialUnlinked ? '（查看全部）' : '，点此筛选'}
+              </Button>
+            )}
+            {isAdmin && unlinkedCount > 0 && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="ml-2 h-7"
+                disabled={pending}
+                onClick={async () => {
+                  const r = await listUnlinkedPaperSuggestions()
+                  if (!r.ok) { toast.error(r.error); return }
+                  setSuggestionItems(r.items)
+                }}
+              >
+                批量关联建议
+              </Button>
             )}
           </span>
         </CardTitle>
@@ -168,6 +215,40 @@ export function PaperOrdersClient({
           </Button>
         </div>
       </CardHeader>
+      {suggestionItems !== null && (
+        <CardContent className="space-y-2 border-b pb-4">
+          <p className="text-sm font-medium">
+            未关联工单关联建议（逐条人工确认，不会批量自动关联）
+            <Button size="sm" variant="ghost" className="ml-2 h-7" onClick={() => setSuggestionItems(null)}>收起</Button>
+          </p>
+          {suggestionItems.length === 0 && <p className="text-sm text-muted-foreground">没有未关联工单</p>}
+          {suggestionItems.map((item) => (
+            <div key={item.paperOrderId} className="flex flex-wrap items-center gap-2 border rounded-md p-3 text-sm">
+              <Link href={`/paper-orders/${item.paperOrderId}`} className="underline font-mono text-xs">{item.paperOrderCode}</Link>
+              <span>{item.plateName ?? ''}</span>
+              <span className="text-muted-foreground">{item.customerName ?? '未关联客户'}</span>
+              {item.suggestion ? (
+                <>
+                  <span>建议：{item.suggestion.orderCode} · {item.suggestion.productName ?? ''}（{item.suggestion.reasons.join('、') || '弱匹配'}）</span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      const paper = orders.find((o) => o.id === item.paperOrderId)
+                      if (paper) { setLinkTarget(paper); setLinkSuggestion(item.suggestion) }
+                      else router.push(`/paper-orders/${item.paperOrderId}`)
+                    }}
+                  >
+                    核对并关联
+                  </Button>
+                </>
+              ) : (
+                <span className="text-muted-foreground">暂无可信建议，打开工单手动搜索</span>
+              )}
+            </div>
+          ))}
+        </CardContent>
+      )}
       <CardContent>
         {orders.length === 0 ? (
           <div className="border border-dashed rounded-md py-16 text-center text-sm text-muted-foreground">
@@ -190,6 +271,7 @@ export function PaperOrdersClient({
                   <TableHead>交货期</TableHead>
                   <TableHead>制单日期</TableHead>
                   <TableHead>表面处理</TableHead>
+                  {isAdmin && <TableHead>操作</TableHead>}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -228,6 +310,20 @@ export function PaperOrdersClient({
                     <TableCell className="text-xs">{o.deliveryDate ?? '—'}</TableCell>
                     <TableCell className="text-xs">{o.orderDate ?? '—'}</TableCell>
                     <TableCell className="text-xs">{o.surfaceTreatment ?? '—'}</TableCell>
+                    {isAdmin && (
+                      <TableCell onClick={(e) => e.stopPropagation()}>
+                        {o.status !== 'cancelled' && (
+                          <Button
+                            size="sm"
+                            variant={o.orderId ? 'ghost' : 'outline'}
+                            className="h-7 whitespace-nowrap"
+                            onClick={() => { setLinkTarget(o); setLinkSuggestion(null) }}
+                          >
+                            {o.orderId ? '改关联' : '手动关联订单'}
+                          </Button>
+                        )}
+                      </TableCell>
+                    )}
                   </TableRow>
                 ))}
               </TableBody>
@@ -235,6 +331,14 @@ export function PaperOrdersClient({
           </div>
         )}
       </CardContent>
+      {linkTarget && (
+        <PaperOrderManualLinkDialog
+          paperOrder={linkTarget}
+          open={Boolean(linkTarget)}
+          initialSuggestion={linkSuggestion}
+          onOpenChange={(open) => { if (!open) { setLinkTarget(null); setLinkSuggestion(null) } }}
+        />
+      )}
     </Card>
   )
 }

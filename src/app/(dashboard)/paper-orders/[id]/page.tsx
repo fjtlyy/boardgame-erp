@@ -3,6 +3,7 @@ import Link from 'next/link'
 import { ArrowLeft } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
+import { getCurrentUser } from '@/server/auth'
 import { listCustomers } from '@/server/customers'
 import { getPaperOrder, listPaperTypes } from '@/server/paper-orders'
 
@@ -17,6 +18,7 @@ export default async function PaperOrderDetailPage({
   params: Promise<{ id: string }>
 }) {
   const { id } = await params
+  const user = await getCurrentUser()
   const [order, customers, paperTypes] = await Promise.all([
     getPaperOrder(id),
     listCustomers(),
@@ -40,7 +42,7 @@ export default async function PaperOrderDetailPage({
           </p>
         </div>
       </div>
-      <PaperOrderActionsPanel order={order} />
+      <PaperOrderActionsPanel order={order} isAdmin={user?.role === 'admin'} />
       <PaperOrderEditClient order={order} customers={customers} paperTypes={paperTypes} />
     </main>
   )
