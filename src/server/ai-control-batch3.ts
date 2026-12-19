@@ -1221,20 +1221,84 @@ async function buildCustomsReply(ctx: Ctx): Promise<AssistantReply> {
 
 function paperLine(p: PaperOrder, today: string): string {
   const overdue = p.deliveryDate && p.deliveryDate < today
-  return `${p.code} · ${p.plateName ?? '未填版名'}（${p.customerName ?? '未关联客户'}）· ${p.paperName ?? ''}${p.paperWeightGsm ? ` ${p.paperWeightGsm}g` : ''}${p.paperTotal ? ` · 总数 ${fmt(p.paperTotal)} 张` : ''}${p.deliveryDate ? ` · 交期 ${p.deliveryDate}${overdue ? '（已逾期）' : ''}` : ' · 未填交期'}`
+  return `${p.code} · ${p.plateName ?? '未填版名'}（${p.customerName ?? '未关联客户'}）· 状态 ${p.status}${p.orderCode ? ` · 订单 ${p.orderCode}` : ''}${p.productName ? ` · 产品 ${p.productName}` : ''} · ${p.paperName ?? ''}${p.paperWeightGsm ? ` ${p.paperWeightGsm}g` : ''}${p.paperTotal ? ` · 总数 ${fmt(p.paperTotal)} 张` : ''}${p.deliveryDate ? ` · 交期 ${p.deliveryDate}${overdue ? '（已逾期）' : ''}` : ' · 未填交期'}${p.isStale ? ' · 已过期待核对' : ''}`
 }
 
 async function buildPaperReply(ctx: Ctx): Promise<AssistantReply> {
   const cmd = parsePaperOrderCommand(ctx.text, ctx.today)
 
-  if (cmd.mode === 'cancel') {
+  // 为订单卡牌生成/补生成订纸草稿（确认卡，执行走统一执行器）
+  if (/(生成|补生成|自动生成).{0,8}订纸|订纸.{0,8}(生成|补生成)/.test(ctx.text)) {
+    const order = await resolveOrder(ctx)
+    if (!order) return needOrder(ctx, 'paper_order_action', '要生成订纸工单的卡牌')
+    const existing = await listPaperOrders({ orderId: order.id })
+    const proposal: AiActionProposal = {
+      type: 'generate_paper_orders',
+      title: `生成订纸工单 · ${order.code}`,
+      summary: `为订单 ${order.code} 每个卡牌部件生成/同步一张订纸草稿`,
+      diff: [
+        { label: '订单', before: null, after: `${order.code} ${order.title}` },
+        { label: '现有订纸工单', before: null, after: `${existing.length} 张` },
+        { label: '规则', before: null, after: '历史优先带入，无历史按成本计算候选；草稿待确认，不静默下单' },
+      ],
+      adminOnly: false,
+      missing: [],
+      payload: { orderId: order.id, orderCode: order.code, originalText: ctx.text.slice(0, 2000) },
+    }
     return reply(
-      {
-        intent: 'paper_order_action',
-        message:
-          '现有系统没有订纸工单取消/删除路径，我不能替你取消。可以改交期（例如「把订纸工单交期改到下周五」），或在订纸工单页核对处理。',
-        links: [{ href: '/paper-orders', label: '打开订纸工单' }],
+      { intent: 'paper_order_action', message: '已准备生成订纸工单确认卡，点「允许」后逐卡牌部件生成草稿。', actionProposal: proposal, links: [{ href: `/orders/${order.id}`, label: '打开订单' }] },
+      ctx,
+    )
+  }
+
+  // 确认/下单/取消订纸工单（管理员确认卡）
+  const transitionMatch = ctx.text.match(/(确认|下单|取消|退回草稿).{0,10}订纸|订纸.{0,14}(确认|标记已下单|已下单|取消|退回草稿)/)
+  if (transitionMatch || cmd.mode === 'cancel') {
+    if (!ctx.isAdmin) return adminDenied(ctx, 'paper_order_action', '确认/下单/取消订纸工单')
+    const to = /取消/.test(ctx.text)
+      ? 'cancelled' as const
+      : /下单/.test(ctx.text)
+        ? 'ordered' as const
+        : /退回草稿/.test(ctx.text)
+          ? 'draft' as const
+          : 'confirmed' as const
+    const all = await listPaperOrders()
+    const codeHint = ctx.text.match(/\d{8}-\d+/)?.[0] ?? cmd.codeHint
+    const pick = codeHint
+      ? pickCandidate(all, codeHint, (p) => p.code)
+      : cmd.plateName
+        ? pickCandidate(all, cmd.plateName, (p) => p.plateName ?? '')
+        : all.filter((p) => p.status === 'draft').length === 1
+          ? { ok: true as const, item: all.find((p) => p.status === 'draft')! }
+          : { ok: false as const, reason: 'ambiguous' as const, candidates: all }
+    if (!pick.ok) {
+      if (pick.reason === 'none') {
+        return reply(
+          { intent: 'paper_order_action', message: '没找到要处理的订纸工单，请带上工单编号再说一次。', links: [{ href: '/paper-orders', label: '打开订纸工单' }] },
+          ctx,
+        )
+      }
+      return ambiguous(ctx, 'paper_order_action', '订纸工单', pick.candidates.slice(0, 10).map((p) => paperLine(p, ctx.today)))
+    }
+    const target = pick.item
+    const proposal: AiActionProposal = {
+      type: 'confirm_paper_order',
+      title: `订纸工单状态变更 · ${target.code}`,
+      summary: `订纸工单 ${target.code} 状态 ${target.status} → ${to}`,
+      diff: [
+        { label: '工单', before: null, after: `${target.code} ${target.plateName ?? ''}` },
+        { label: '状态', before: target.status, after: to },
+        ...(target.isStale ? [{ label: '警告', before: null, after: '工单已过期，确认会被服务端拒绝，请先重新生成或手工核对' }] : []),
+      ],
+      adminOnly: true,
+      missing: [],
+      payload: {
+        paperOrderId: target.id, code: target.code, to,
+        expectedStatus: target.status, originalText: ctx.text.slice(0, 2000),
       },
+    }
+    return reply(
+      { intent: 'paper_order_action', message: '已准备订纸工单状态变更确认卡（管理员），请核对。', actionProposal: proposal, links: [{ href: `/paper-orders/${target.id}`, label: '打开工单' }] },
       ctx,
     )
   }
@@ -1257,7 +1321,7 @@ async function buildPaperReply(ctx: Ctx): Promise<AssistantReply> {
         message:
           filtered.length === 0
             ? '没有查到匹配的订纸工单。'
-            : `共 ${filtered.length} 张订纸工单${overdue.length ? `，其中 ${overdue.length} 张交期已逾期` : ''}（订纸工单无状态字段，进度按交期判断）：`,
+            : `共 ${filtered.length} 张订纸工单${overdue.length ? `，其中 ${overdue.length} 张交期已逾期` : ''}（状态含草稿/已确认/已下单，逾期按交期判断）：`,
         summaryLines: filtered.slice(0, 10).map((p) => paperLine(p, ctx.today)),
         links: [{ href: '/paper-orders', label: '打开订纸工单' }],
       },

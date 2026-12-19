@@ -33,7 +33,8 @@ import {
   getCustomsDeclaration,
   saveCustomsDeclaration,
 } from './customs-declarations'
-import { createPaperOrder, getPaperOrder, updatePaperOrder } from './paper-orders'
+import { createPaperOrder, getPaperOrder, transitionPaperOrder, updatePaperOrder } from './paper-orders'
+import { generatePaperOrdersForOrder } from './paper-order-actions'
 import { requireAdmin, requireUser } from './auth'
 import { withAuditContext } from './entity-audit'
 import { exportDielineProjectPack } from '@/lib/dieline/project-export'
@@ -92,7 +93,7 @@ type ClaimOutcome =
  */
 export async function claimAiActionLog(input: {
   idempotencyKey: string
-  actionType: 'create_order' | 'advance_order_status' | 'create_shipment' | 'record_payment' | 'update_order' | 'save_dieline_to_order' | 'create_subcontract' | 'update_subcontract' | 'update_shipment' | 'delete_shipment' | 'confirm_invoice' | 'update_invoice' | 'copy_order' | 'update_tax_rebate' | 'convert_quote' | 'create_party' | 'update_party' | 'archive_party' | 'update_dictionary' | 'update_order_file' | 'delete_order_file' | 'generate_customs' | 'create_paper_order' | 'update_paper_order'
+  actionType: 'create_order' | 'advance_order_status' | 'create_shipment' | 'record_payment' | 'update_order' | 'save_dieline_to_order' | 'create_subcontract' | 'update_subcontract' | 'update_shipment' | 'delete_shipment' | 'confirm_invoice' | 'update_invoice' | 'copy_order' | 'update_tax_rebate' | 'convert_quote' | 'create_party' | 'update_party' | 'archive_party' | 'update_dictionary' | 'update_order_file' | 'delete_order_file' | 'generate_customs' | 'create_paper_order' | 'update_paper_order' | 'generate_paper_orders' | 'confirm_paper_order'
   targetType: string | null
   targetId: string | null
   targetLabel: string | null
@@ -320,7 +321,7 @@ export async function finalizeAiActionLog(
 
 export type AiActionLogRow = {
   id: string
-  actionType: 'create_order' | 'advance_order_status' | 'create_shipment' | 'record_payment' | 'update_order' | 'save_dieline_to_order' | 'create_subcontract' | 'update_subcontract' | 'update_shipment' | 'delete_shipment' | 'confirm_invoice' | 'update_invoice' | 'copy_order' | 'update_tax_rebate' | 'convert_quote' | 'create_party' | 'update_party' | 'archive_party' | 'update_dictionary' | 'update_order_file' | 'delete_order_file' | 'generate_customs' | 'create_paper_order' | 'update_paper_order'
+  actionType: 'create_order' | 'advance_order_status' | 'create_shipment' | 'record_payment' | 'update_order' | 'save_dieline_to_order' | 'create_subcontract' | 'update_subcontract' | 'update_shipment' | 'delete_shipment' | 'confirm_invoice' | 'update_invoice' | 'copy_order' | 'update_tax_rebate' | 'convert_quote' | 'create_party' | 'update_party' | 'archive_party' | 'update_dictionary' | 'update_order_file' | 'delete_order_file' | 'generate_customs' | 'create_paper_order' | 'update_paper_order' | 'generate_paper_orders' | 'confirm_paper_order'
   targetType: string | null
   targetId: string | null
   targetLabel: string | null
@@ -418,6 +419,7 @@ export async function executeMobileAction(
     action.type === 'update_dictionary' ||
     action.type === 'delete_order_file' ||
     action.type === 'generate_customs' ||
+    action.type === 'confirm_paper_order' ||
     // 含账期（付款条款）变更的客户/供应商确认卡同样仅管理员
     ((action.type === 'create_party' || action.type === 'update_party') &&
       action.payload?.fields.termsDays !== undefined)
@@ -472,6 +474,10 @@ export async function executeMobileAction(
         case 'create_paper_order':
           return { type: 'paper_order', id: null, label: action.payload.plateName }
         case 'update_paper_order':
+          return { type: 'paper_order', id: action.payload.paperOrderId, label: action.payload.code }
+        case 'generate_paper_orders':
+          return { type: 'order', id: action.payload.orderId, label: action.payload.orderCode }
+        case 'confirm_paper_order':
           return { type: 'paper_order', id: action.payload.paperOrderId, label: action.payload.code }
         case 'create_subcontract':
         case 'update_subcontract':
@@ -1367,6 +1373,39 @@ export async function executeMobileAction(
           {
             summary: `订纸工单 ${p.code} 已按确认卡修改`,
             href: '/paper-orders',
+            code: p.code,
+          },
+          p.paperOrderId,
+        )
+      }
+
+      if (action.type === 'generate_paper_orders') {
+        const p = action.payload
+        const res = await generatePaperOrdersForOrder(p.orderId)
+        if (!res.ok) return fail([res.error])
+        return succeed(
+          {
+            summary: `订单 ${p.orderCode} 订纸工单：新建 ${res.summary.created}、更新草稿 ${res.summary.updated}、过期提示 ${res.summary.stale}、无变化 ${res.summary.unchanged}（草稿待确认）`,
+            href: `/orders/${p.orderId}`,
+            code: p.orderCode,
+          },
+          p.orderId,
+        )
+      }
+
+      if (action.type === 'confirm_paper_order') {
+        const p = action.payload
+        const current = await getPaperOrder(p.paperOrderId)
+        if (!current) return fail(['订纸工单不存在'])
+        if (current.status !== p.expectedStatus) {
+          return fail(['订纸工单状态已变化，请重新下指令核对'])
+        }
+        const res = await transitionPaperOrder({ id: p.paperOrderId, to: p.to })
+        if (!res.ok) return fail(res.errors.map((e) => e.message))
+        return succeed(
+          {
+            summary: `订纸工单 ${p.code} 已变更状态`,
+            href: `/paper-orders/${p.paperOrderId}`,
             code: p.code,
           },
           p.paperOrderId,

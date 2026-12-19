@@ -47,6 +47,9 @@ describe('第三批覆盖清单完整性', () => {
       'customs.generate',
       'paper_order.create',
       'paper_order.update',
+      'paper_order.generate',
+      'paper_order.confirm',
+      'paper_order.cancel',
       'report.export',
       'quote.query',
       'exchange_rate.query',
@@ -70,7 +73,7 @@ describe('第三批覆盖清单完整性', () => {
       }
     }
     // 上传/校对/无路径类诚实标注，不假装能做
-    for (const id of ['file.upload', 'invoice.upload_parse', 'paper_order.cancel', 'order.delete', 'auth.account']) {
+    for (const id of ['file.upload', 'invoice.upload_parse', 'order.delete', 'auth.account']) {
       expect(findAiAction(id)!.connected).toBe(false)
     }
   })

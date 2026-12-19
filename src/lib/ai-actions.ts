@@ -401,6 +401,20 @@ const UpdatePaperOrderPayloadSchema = z.object({
   }),
 })
 
+const GeneratePaperOrdersPayloadSchema = z.object({
+  orderId: z.string().uuid(),
+  orderCode: z.string().min(1).max(64),
+  originalText: z.string().min(1).max(2000),
+})
+
+const ConfirmPaperOrderPayloadSchema = z.object({
+  paperOrderId: z.string().uuid(),
+  code: z.string().min(1).max(64),
+  to: z.enum(['confirmed', 'ordered', 'cancelled', 'draft']),
+  expectedStatus: z.enum(['draft', 'confirmed', 'ordered', 'cancelled', 'legacy']),
+  originalText: z.string().min(1).max(2000),
+})
+
 const DiffItemSchema = z.object({
   label: z.string().max(80),
   before: z.string().max(200).nullable().optional(),
@@ -605,6 +619,24 @@ export const AiActionProposalSchema = z.discriminatedUnion('type', [
     adminOnly: z.literal(false),
     missing: z.array(z.string().max(200)).max(10),
     payload: CreatePaperOrderPayloadSchema.nullable(),
+  }),
+  z.object({
+    type: z.literal('generate_paper_orders'),
+    title: z.string().min(1).max(100),
+    summary: z.string().min(1).max(500),
+    diff: z.array(DiffItemSchema).max(12),
+    adminOnly: z.literal(false),
+    missing: z.array(z.string().max(200)).max(10),
+    payload: GeneratePaperOrdersPayloadSchema.nullable(),
+  }),
+  z.object({
+    type: z.literal('confirm_paper_order'),
+    title: z.string().min(1).max(100),
+    summary: z.string().min(1).max(500),
+    diff: z.array(DiffItemSchema).max(12),
+    adminOnly: z.literal(true),
+    missing: z.array(z.string().max(200)).max(10),
+    payload: ConfirmPaperOrderPayloadSchema.nullable(),
   }),
   z.object({
     type: z.literal('update_paper_order'),

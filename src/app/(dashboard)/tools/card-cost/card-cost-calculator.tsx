@@ -196,14 +196,14 @@ export function CardCostCalculator() {
               min={1}
             />
             <NumField
-              label="3000–10000 印 单价 (元/印)"
+              label="3000–10000 印续印单价 (元/印)"
               value={input.printPriceMid ?? 0.08}
               onChange={(n) => set('printPriceMid', n)}
               step={0.01}
               min={0}
             />
             <NumField
-              label="10000 印以上 单价 (元/印)"
+              label="10000 印以上续印单价 (元/印)"
               value={input.printPriceHigh ?? 0.09}
               onChange={(n) => set('printPriceHigh', n)}
               step={0.01}
@@ -219,6 +219,10 @@ export function CardCostCalculator() {
           {result.error}
         </p>
       )}
+
+      {r?.warnings.map((w) => (
+        <p key={w} className="text-sm text-amber-600" role="alert">{w}</p>
+      ))}
 
       {r && plan && scheme && (
         <>
@@ -250,8 +254,8 @@ export function CardCostCalculator() {
                     <div className="min-w-0 flex-1 font-mono space-y-1">
                       <p className="font-sans font-medium">{s.label}</p>
                       <p className="text-muted-foreground text-xs">
-                        {RULE_TAG_LABEL[s.ruleTag]} · 纸 {s.paperLengthMm}×{s.paperWidthMm} · 利用率{' '}
-                        {(s.paperUtilization * 100).toFixed(1)}% · 白牌 {s.blankCardsPerSet}/套
+                        {RULE_TAG_LABEL[s.ruleTag]} · 门幅 {s.reelWidthMm}×裁切长 {s.cutLengthMm}mm{s.rotate90 ? ' · 旋转90°' : ''}{s.tunedPreferred ? ' · 调优纸规' : ''} · 利用率{' '}
+                        {(s.paperUtilization * 100).toFixed(1)}% · 白牌 {s.blankCardsPerImpression}/印{s.estimatedTotalCost !== undefined ? ` · 总成本 ¥${s.estimatedTotalCost.toFixed(2)}` : ''}
                       </p>
                       {s.steps.map((st) => (
                         <p key={st.plateIndex}>
@@ -295,7 +299,7 @@ export function CardCostCalculator() {
                   版数 {plan.numPlates}，上机 {plan.printRuns} 次，每套 {scheme.sheetsPerSet} 张纸
                 </p>
                 <p>
-                  纸张 {plan.paperLengthMm} × {plan.paperWidthMm} mm（走纸×门幅）
+                  纸张 门幅 {plan.reelWidthMm} × 裁切长 {plan.cutLengthMm} mm（丝向沿裁切长）
                 </p>
                 <p>纸张利用率 {(scheme.paperUtilization * 100).toFixed(1)}%</p>
               </CardContent>
@@ -307,13 +311,12 @@ export function CardCostCalculator() {
               </CardHeader>
               <CardContent className="text-sm space-y-1 font-mono">
                 <p>
-                  尺寸 {plan.paperLengthMm} × {plan.paperWidthMm} mm
+                  门幅 {plan.reelWidthMm} × 裁切长 {plan.cutLengthMm} mm
                 </p>
-                <p>余放 {plan.wasteSheets} 张/版</p>
-                <p>订单印数 {r.printImpressions}</p>
-                <p>订单用纸 {r.orderSheets}</p>
-                <p>调机纸 {r.debugSheets}</p>
-                <p>总用纸 {r.totalSheets}</p>
+                <p>成品用纸 {r.goodSheets} 张</p>
+                <p>生产放数 {r.productionWasteSheets} 张</p>
+                <p>调机纸 {r.debugSheets} 张</p>
+                <p>总用纸 {r.totalSheets} 张</p>
               </CardContent>
             </Card>
 

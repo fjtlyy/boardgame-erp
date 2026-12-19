@@ -7,6 +7,7 @@ import { listCustomers } from '@/server/customers'
 import { getPaperOrder, listPaperTypes } from '@/server/paper-orders'
 
 import { PaperOrderEditClient } from './PaperOrderEditClient'
+import { PaperOrderActionsPanel } from './PaperOrderActionsPanel'
 
 export const dynamic = 'force-dynamic'
 
@@ -39,6 +40,7 @@ export default async function PaperOrderDetailPage({
           </p>
         </div>
       </div>
+      <PaperOrderActionsPanel order={order} />
       <PaperOrderEditClient order={order} customers={customers} paperTypes={paperTypes} />
     </main>
   )

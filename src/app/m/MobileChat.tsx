@@ -153,6 +153,8 @@ const ACTION_TYPE_LABELS: Record<AiActionLogRow['actionType'], string> = {
   delete_order_file: '文件删除/恢复/回滚',
   generate_customs: '生成出口六单证',
   create_paper_order: '新建订纸工单',
+  generate_paper_orders: '生成订纸工单',
+  confirm_paper_order: '确认订纸工单',
   update_paper_order: '修改订纸工单',
 }
 

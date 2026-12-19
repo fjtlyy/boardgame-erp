@@ -1,0 +1,101 @@
+'use client'
+
+import Link from 'next/link'
+import { useRouter } from 'next/navigation'
+import { useState, useTransition } from 'react'
+import { toast } from 'sonner'
+
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  PAPER_ORDER_SOURCE_LABELS,
+  PAPER_ORDER_STATUS_LABELS,
+} from '@/lib/paper-order-card-link'
+import { generatePaperOrdersForOrder } from '@/server/paper-order-actions'
+import type { PaperOrder } from '@/server/paper-orders'
+
+export function OrderPaperOrdersPanel({
+  orderId,
+  paperOrders,
+  cardCount,
+}: {
+  orderId: string
+  paperOrders: PaperOrder[]
+  cardCount: number
+}) {
+  const router = useRouter()
+  const [pending, startTransition] = useTransition()
+  const [busy, setBusy] = useState(false)
+
+  async function generate() {
+    setBusy(true)
+    try {
+      const r = await generatePaperOrdersForOrder(orderId)
+      if (!r.ok) {
+        toast.error(r.error)
+        return
+      }
+      toast.success(
+        `订纸工单：新建 ${r.summary.created}、更新草稿 ${r.summary.updated}、过期提示 ${r.summary.stale}、无变化 ${r.summary.unchanged}`,
+      )
+      startTransition(() => router.refresh())
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Card id="paper-orders" className="scroll-mt-20">
+      <CardHeader className="flex flex-row items-start justify-between gap-3">
+        <div>
+          <CardTitle className="text-base">卡牌订纸工单</CardTitle>
+          <CardDescription>
+            每个卡牌部件自动生成一张草稿（历史优先，无历史按成本计算候选），确认后才生效。
+          </CardDescription>
+        </div>
+        {cardCount > 0 && (
+          <Button size="sm" variant="outline" onClick={generate} disabled={busy || pending}>
+            {paperOrders.length ? '重新生成/补生成' : '生成订纸工单'}
+          </Button>
+        )}
+      </CardHeader>
+      <CardContent>
+        {cardCount === 0 ? (
+          <p className="text-sm text-muted-foreground">本订单没有卡牌部件，不生成订纸工单。</p>
+        ) : paperOrders.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            尚未生成。新建订单会自动生成；历史订单点「生成订纸工单」补生成草稿。
+          </p>
+        ) : (
+          <div className="space-y-2">
+            {paperOrders.map((po) => (
+              <div key={po.id} className="flex flex-wrap items-center gap-2 border rounded-md p-3 text-sm">
+                <Link href={`/paper-orders/${po.id}`} className="font-mono text-xs underline">
+                  {po.code}
+                </Link>
+                <span className="font-medium">
+                  {po.productName ? `[${po.productName}] ` : ''}
+                  {po.plateName ?? '未填版名'}
+                </span>
+                <Badge variant="outline">{PAPER_ORDER_STATUS_LABELS[po.status]}</Badge>
+                <Badge variant="secondary">{PAPER_ORDER_SOURCE_LABELS[po.source]}</Badge>
+                {po.isStale && <Badge variant="destructive">已过期待核对</Badge>}
+                <span className="text-muted-foreground text-xs">
+                  {po.paperName ?? '纸名待确认'}
+                  {po.paperWeightGsm ? ` ${po.paperWeightGsm}g` : ''}
+                  {po.sheetSize ? ` · 备纸 门幅×裁切长 ${po.sheetSize}mm` : ''}
+                  {po.goodSheets !== null ? ` · 成品 ${po.goodSheets.toLocaleString()} + 生产放数 ${po.productionWasteSheets ?? 0} + 调机 ${po.debugSheets ?? 0} = 总数 ${(po.totalSheets ?? po.paperTotal ?? 0).toLocaleString()} 张` : po.paperTotal ? ` · 总数 ${po.paperTotal.toLocaleString()} 张` : ''}
+                  {po.paperWeightKg !== null ? ` · ${po.paperWeightKg}kg / ${po.paperReams}令` : ''}
+                  {po.estimatedCostCents !== null
+                    ? ` · 估算 ¥${(po.estimatedCostCents / 100).toLocaleString()}`
+                    : ''}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
+}

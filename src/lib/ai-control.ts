@@ -177,6 +177,8 @@ export const AI_ACTION_REGISTRY: readonly AiActionDef[] = [
   { id: 'document.link', module: '文件单证', label: '拆单合同/供应商发票打印与导出入口', kind: 'export', permission: 'staff', confirmTier: 'direct', connected: true, examples: ['打开这个订单的拆单合同'] },
   { id: 'paper_order.create', module: '订纸', label: '新建订纸工单（字典消歧）', kind: 'create', permission: 'staff', confirmTier: 'diff_confirm', connected: true, examples: ['新建订纸工单，版名示例版，纸名双胶纸 300g，客户示例贸易'] },
   { id: 'paper_order.update', module: '订纸', label: '修改订纸工单（交期/数量/纸名）', kind: 'update', permission: 'staff', confirmTier: 'diff_confirm', connected: true, examples: ['把订纸工单交期改到下周五'] },
+  { id: 'paper_order.generate', module: '订纸', label: '为订单卡牌生成/补生成订纸草稿（历史优先/成本候选）', kind: 'generate', permission: 'staff', confirmTier: 'diff_confirm', connected: true, examples: ['给这个订单生成订纸工单', '补生成订纸工单'] },
+  { id: 'paper_order.confirm', module: '订纸', label: '确认/下单/取消订纸工单（管理员）', kind: 'update', permission: 'admin', confirmTier: 'admin_confirm', connected: true, examples: ['确认订纸工单 20261219-1', '把订纸工单标记已下单'] },
   // 第三批全覆盖核对顺手接通：报表导出 / 查询 / 设置查看
   { id: 'report.export', module: '报表', label: '导出应收应付/退税/利润报表与对账单（管理员）', kind: 'export', permission: 'admin', confirmTier: 'direct', connected: true, examples: ['导出应收应付报表', '导出退税报表'] },
   { id: 'quote.query', module: '报价', label: '查报价列表', kind: 'query', permission: 'admin', confirmTier: 'direct', connected: true, examples: ['查一下最近的报价'] },
@@ -198,7 +200,7 @@ export const AI_ACTION_REGISTRY: readonly AiActionDef[] = [
   { id: 'settings.update', module: '设置', label: '提醒天数/文件必填类别设置', kind: 'update', permission: 'admin', confirmTier: 'direct', connected: false, pendingReason: '设置表单在控制台/订单文件页保存，AI 可查当前值并跳转', examples: ['改提醒天数'] },
   { id: 'die.import', module: '刀线', label: '刀模批量导入/单条维护', kind: 'create', permission: 'staff', confirmTier: 'direct', connected: false, pendingReason: '批量导入需上传文件，单条维护在已有刀模页核对尺寸', examples: ['导入刀模'] },
   { id: 'dieline_project.manage', module: '刀线', label: '刀线项目保存/删除/校准', kind: 'update', permission: 'staff', confirmTier: 'direct', connected: false, pendingReason: '项目编辑与工厂校准批准需在刀线工具画布内完成', examples: ['删除刀线项目'] },
-  { id: 'paper_order.cancel', module: '订纸', label: '取消/删除订纸工单', kind: 'delete', permission: 'staff', confirmTier: 'direct', connected: false, pendingReason: '现有系统无订纸取消/删除路径，只能改交期或在页面核对', examples: ['取消订纸工单'] },
+  { id: 'paper_order.cancel', module: '订纸', label: '取消订纸工单（管理员确认卡）', kind: 'delete', permission: 'admin', confirmTier: 'admin_confirm', connected: true, examples: ['取消订纸工单'] },
   { id: 'subcontract.delete', module: '拆单', label: '删除拆单/推进拆单状态', kind: 'delete', permission: 'staff', confirmTier: 'direct', connected: false, pendingReason: '现有系统只有拆单新建与草稿调整，无删除/状态推进路径', examples: ['删除拆单'] },
   { id: 'order.delete', module: '订单', label: '删除订单', kind: 'delete', permission: 'admin', confirmTier: 'direct', connected: false, pendingReason: '现有系统无订单删除路径，可推进到已取消/已关闭', examples: ['删除这个订单'] },
   { id: 'auth.account', module: '账号', label: '登录/注册/密码', kind: 'update', permission: 'staff', confirmTier: 'direct', connected: false, pendingReason: '账号与密码不经 AI 处理', examples: ['改密码'] },

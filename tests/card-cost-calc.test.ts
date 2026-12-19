@@ -21,7 +21,7 @@ const baseRates = {
 }
 
 describe('card-imposition Core Rules', () => {
-  it('测试 A：60×80，100张/套 → 839×680，10×10，1版', () => {
+  it('测试 A：60×80，100张/套 → 门幅650×裁切长839，10×10，1版（调优纸规保留为候选）', () => {
     const plan = planImposition({
       cardWidthMm: 60,
       cardHeightMm: 80,
@@ -35,8 +35,9 @@ describe('card-imposition Core Rules', () => {
     expect(plan.capacity).toBe(100)
     expect(plan.numPlates).toBe(1)
     expect(plan.printRuns).toBe(2)
-    expect(plan.paperWidthMm).toBe(680)
-    expect(plan.paperLengthMm).toBe(839)
+    expect(plan.reelWidthMm).toBe(650)
+    expect(plan.cutLengthMm).toBe(839)
+    expect(plan.schemes.some((s) => s.tunedPreferred && s.reelWidthMm === 680)).toBe(true)
     expect(plan.wasteSheets).toBe(100)
     expect(plan.orderSheets).toBe(1100)
     expect(plan.debugSheets).toBe(300)
@@ -64,7 +65,7 @@ describe('card-imposition Core Rules', () => {
     expect(plan.totalSheets).toBe(2650)
   })
 
-  it('57×88，250张/套 → 828×630，9×10，3版', () => {
+  it('57×88，250张/套 → 门幅550×裁切长919，10×9，3版（不再硬选调优纸规）', () => {
     const plan = planImposition({
       cardWidthMm: 57,
       cardHeightMm: 88,
@@ -73,10 +74,11 @@ describe('card-imposition Core Rules', () => {
       orderSets: 1000,
       commonBack: false,
     })
-    expect(plan.cols).toBe(9)
-    expect(plan.rows).toBe(10)
-    expect(plan.paperWidthMm).toBe(630)
-    expect(plan.paperLengthMm).toBe(828)
+    expect(plan.cols).toBe(10)
+    expect(plan.rows).toBe(9)
+    expect(plan.reelWidthMm).toBe(550)
+    expect(plan.cutLengthMm).toBe(919)
+    expect(plan.schemes.some((s) => s.tunedPreferred && s.reelWidthMm === 630)).toBe(true)
     expect(plan.numPlates).toBe(3)
     expect(plan.orderSheets).toBe(3300)
   })
@@ -98,7 +100,7 @@ describe('calcCardCost Core Rules', () => {
     expect(r.totalSheets).toBe(1400)
     expect(r.printCost).toBeCloseTo(900, 1)
     expect(r.slitCost).toBeCloseTo(275, 1)
-    expect(r.finishCost).toBeCloseTo(276.13, 1)
+    expect(r.finishCost).toBeCloseTo(263.95, 1)
   })
 
   it('测试用例 B — 费用', () => {
@@ -187,7 +189,7 @@ describe('imposition rules', () => {
     expect(r22!.paperUtilization).toBeGreaterThan(0.85)
   })
 
-  it('手动拼版：仅返回指定行列方案', () => {
+  it('手动拼版：仅返回指定行列方案（纸规可多条比价）', () => {
     const schemes = enumerateImpositionSchemes({
       cardWidthMm: 63,
       cardHeightMm: 88,
@@ -199,7 +201,8 @@ describe('imposition rules', () => {
       manualCols: 8,
       manualRows: 10,
     })
-    expect(schemes).toHaveLength(1)
+    expect(schemes.length).toBeGreaterThan(0)
+    expect(schemes.every((s) => s.cols === 8 && s.rows === 10)).toBe(true)
     expect(schemes[0].ruleTag).toBe('manual')
     expect(schemes[0].cols).toBe(8)
     expect(schemes[0].rows).toBe(10)
@@ -224,11 +227,11 @@ describe('calcPrintCost tiers', () => {
   })
 
   it('单面：大档起点', () => {
-    expect(calcPrintCostForFace(10000, setup, mid, high)).toBe(900)
+    expect(calcPrintCostForFace(10000, setup, mid, high)).toBe(1010)
   })
 
   it('单面：大档', () => {
-    expect(calcPrintCostForFace(15000, setup, mid, high)).toBe(1350)
+    expect(calcPrintCostForFace(15000, setup, mid, high)).toBe(1460)
   })
 
   it('按面求和：小批量 A/B 口径', () => {
@@ -260,7 +263,83 @@ describe('calcPrintCost tiers', () => {
     expect(faces[2].label).toBe('背面')
     expect(faces[2].impressions).toBe((5000 + plan.wasteSheets) * plan.numPlates)
     const cost = calcPrintCostTotal(faces, setup, mid, high)
-    // 版1+版2 各 618 + 背面 918
-    expect(cost).toBeCloseTo(2154, 0)
+    // 版1+版2 各 618 + 背面 1028（上机费含3000印后边际续印）
+    expect(cost).toBeCloseTo(2264, 0)
+  })
+})
+
+
+describe('成本确定性修复回归', () => {
+  it('印刷费单调：9999→10000 不倒挂', () => {
+    expect(calcPrintCostForFace(9999, 450, 0.08, 0.09)).toBe(1009.92)
+    expect(calcPrintCostForFace(10000, 450, 0.08, 0.09)).toBe(1010)
+    expect(calcPrintCostForFace(10001, 450, 0.08, 0.09)).toBeGreaterThan(1010)
+  })
+
+  it('54张/套候选池不截断，默认最低总成本且低于旧调优方案', () => {
+    const r = calcCardCost({
+      ...baseRates, cardWidthMm: 63, cardHeightMm: 88,
+      cardsPerSet: 54, orderSets: 1000, commonBack: true, finish: '哑膜',
+    })
+    expect(r.totalCost).toBeLessThan(2325)
+    expect(r.schemes[0].id).toBe(r.scheme.id)
+    expect(r.schemes.some((s) => s.tunedPreferred)).toBe(true)
+    expect(r.goodSheets).toBe(1000)
+    expect(r.productionWasteSheets).toBe(100)
+    expect(r.debugSheets).toBe(300)
+    expect(r.totalSheets).toBe(1400)
+  })
+
+  it('20张/套默认 1出3 最低成本，利用率按实际成品面积', () => {
+    const r = calcCardCost({
+      ...baseRates, cardWidthMm: 63, cardHeightMm: 88,
+      cardsPerSet: 20, orderSets: 1000, finish: '哑膜',
+    })
+    expect(r.scheme.steps[0].setsPerImpression).toBe(3)
+    expect(r.totalCost).toBeCloseTo(1513.35, 1)
+    expect(r.scheme.paperUtilization).toBeGreaterThan(0.79)
+  })
+
+  it('150张/套5000套默认大货拆版最低成本', () => {
+    const r = calcCardCost({
+      ...baseRates, cardWidthMm: 63, cardHeightMm: 88,
+      cardsPerSet: 150, orderSets: 5000, commonBack: true, finish: '哑膜',
+    })
+    expect(r.scheme.ruleTag).toBe('multi_rule22')
+    expect(r.totalCost).toBeLessThan(16000)
+  })
+
+  it('自动比较旋转方向，强制方向只出该方向', () => {
+    const auto = enumerateImpositionSchemes({
+      cardWidthMm: 63, cardHeightMm: 88, cardsPerSet: 54,
+      bleedPerSideMm: 1.5, orderSets: 1000, commonBack: true,
+    })
+    expect(auto.some((s) => s.rotate90)).toBe(true)
+    expect(auto.some((s) => !s.rotate90)).toBe(true)
+    const normal = enumerateImpositionSchemes({
+      cardWidthMm: 63, cardHeightMm: 88, cardsPerSet: 54,
+      bleedPerSideMm: 1.5, orderSets: 1000, commonBack: true,
+      rotationMode: 'normal',
+    })
+    expect(normal.every((s) => !s.rotate90)).toBe(true)
+  })
+
+  it('输入校验与不支持口径警告', () => {
+    expect(() => calcCardCost({
+      ...baseRates, cardWidthMm: 63, cardHeightMm: 88,
+      cardsPerSet: 54.5, orderSets: 1000,
+    })).toThrow('正整数')
+    expect(() => calcCardCost({
+      ...baseRates, paperTonPrice: -1, cardWidthMm: 63, cardHeightMm: 88,
+      cardsPerSet: 54, orderSets: 1000,
+    })).toThrow('不能为负数')
+    const r = calcCardCost({
+      ...baseRates, cardWidthMm: 63, cardHeightMm: 88,
+      cardsPerSet: 54, orderSets: 1000,
+      finish: '镭射膜', colorMode: '5c-5c', shape: 'hexagon',
+    })
+    expect(r.warnings.join('')).toContain('镭射膜')
+    expect(r.warnings.join('')).toContain('5c-5c')
+    expect(r.warnings.join('')).toContain('矩形占位')
   })
 })

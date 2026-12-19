@@ -12,6 +12,8 @@
  *      核销往来单位不一致、报关附件跨订单、汇率快照缺失
  *   7. 订单行投影对账（0053）：未匹配 product_id 的商品行清单、套数
  *      冲突组、投影与 JSON 部件数差异、重复 component_id
+ *   8. 订纸工单关联（0055）：未关联订单/产品的存量清单、过期工单、
+ *      订单卡牌缺订纸工单计数
  */
 import { config as loadEnv } from 'dotenv'
 import { Client } from 'pg'
@@ -259,6 +261,53 @@ async function main() {
     )
   } catch {
     console.log('\n订单行投影：无法核对（迁移 0053 可能未部署）')
+  }
+
+  // 8. 订纸工单关联（0055）：只报告，补生成走订单详情/管理员批量入口
+  try {
+    const po = await query<{
+      total: string; linked_order: string; linked_product: string
+      legacy: string; stale: string; missing_cards: string
+    }>(
+      `SELECT COUNT(*)::text AS total,
+              COUNT(order_id)::text AS linked_order,
+              COUNT(product_id)::text AS linked_product,
+              COUNT(*) FILTER (WHERE status = 'legacy')::text AS legacy,
+              COUNT(*) FILTER (WHERE is_stale)::text AS stale,
+              (SELECT COUNT(*) FROM erp.order_components c
+               JOIN erp.orders o ON o.id = c.order_id
+               WHERE c.kind_code = 'card'
+                 AND o.status::text NOT IN ('cancelled', 'archived', 'closed')
+                 AND NOT EXISTS (
+                   SELECT 1 FROM erp.paper_orders x
+                   WHERE x.order_id = c.order_id
+                     AND x.component_id = c.component_id
+                     AND x.status <> 'cancelled'
+                 ))::text AS missing_cards
+       FROM erp.paper_orders`,
+    )
+    const r = po.rows[0]
+    console.log(
+      `\n订纸工单关联（0055）：共 ${r.total} 张，已关联订单 ${r.linked_order}，` +
+        `已关联产品 ${r.linked_product}，历史存量 ${r.legacy}，已过期 ${r.stale}，` +
+        `未取消订单卡牌缺工单 ${r.missing_cards} 个部件`,
+    )
+    const unlinked = await query<{ code: string; plate_name: string | null; customer_name: string | null }>(
+      `SELECT po.code, po.plate_name, c.name AS customer_name
+       FROM erp.paper_orders po
+       LEFT JOIN erp.customers c ON c.id = po.customer_id
+       WHERE po.order_id IS NULL AND po.status = 'legacy'
+       ORDER BY po.order_date DESC NULLS LAST, po.created_at DESC
+       LIMIT 50`,
+    )
+    for (const u of unlinked.rows) {
+      console.log(
+        `  未关联存量：${u.code} · ${u.plate_name ?? '未填版名'} · ${u.customer_name ?? '未关联客户'}` +
+          '（订单关联不猜，人工核对后在工单页处理或补生成新工单）',
+      )
+    }
+  } catch {
+    console.log('\n订纸工单关联：无法核对（迁移 0055 可能未部署）')
   }
 }
 

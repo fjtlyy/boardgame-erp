@@ -27,6 +27,7 @@ import {
 } from '@/components/ui/table'
 import type { Customer } from '@/server/customers'
 import type { PaperOrder } from '@/server/paper-orders'
+import { PAPER_ORDER_SOURCE_LABELS, PAPER_ORDER_STATUS_LABELS } from '@/lib/paper-order-card-link'
 
 export function PaperOrdersClient({
   orders,
@@ -34,12 +35,16 @@ export function PaperOrdersClient({
   initialQ,
   initialField,
   initialCustomerId,
+  initialStatus,
+  initialSource,
 }: {
   orders: PaperOrder[]
   customers: Customer[]
   initialQ?: string
   initialField?: 'code' | 'plate_name' | 'order_date'
   initialCustomerId?: string
+  initialStatus?: string
+  initialSource?: string
 }) {
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -49,6 +54,8 @@ export function PaperOrdersClient({
     initialField ?? 'code',
   )
   const [customerId, setCustomerId] = useState(initialCustomerId ?? 'all')
+  const [status, setStatus] = useState(initialStatus ?? 'all')
+  const [source, setSource] = useState(initialSource ?? 'all')
 
   const unmatchedCount = useMemo(
     () => orders.filter((o) => !o.customerId).length,
@@ -66,6 +73,10 @@ export function PaperOrdersClient({
     }
     if (customerId && customerId !== 'all') params.set('customerId', customerId)
     else params.delete('customerId')
+    if (status !== 'all') params.set('status', status)
+    else params.delete('status')
+    if (source !== 'all') params.set('source', source)
+    else params.delete('source')
     startTransition(() => {
       router.push(`/paper-orders?${params.toString()}`)
     })
@@ -128,6 +139,30 @@ export function PaperOrdersClient({
               </SelectContent>
             </Select>
           </div>
+          <div className="space-y-1">
+            <Label className="text-xs">状态</Label>
+            <Select value={status} onValueChange={setStatus}>
+              <SelectTrigger className="w-32 h-8"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">全部状态</SelectItem>
+                {Object.entries(PAPER_ORDER_STATUS_LABELS).map(([v, l]) => (
+                  <SelectItem key={v} value={v}>{l}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1">
+            <Label className="text-xs">来源</Label>
+            <Select value={source} onValueChange={setSource}>
+              <SelectTrigger className="w-36 h-8"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">全部来源</SelectItem>
+                {Object.entries(PAPER_ORDER_SOURCE_LABELS).map(([v, l]) => (
+                  <SelectItem key={v} value={v}>{l}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
           <Button size="sm" onClick={applySearch} disabled={pending}>
             查询
           </Button>
@@ -136,7 +171,7 @@ export function PaperOrdersClient({
       <CardContent>
         {orders.length === 0 ? (
           <div className="border border-dashed rounded-md py-16 text-center text-sm text-muted-foreground">
-            暂无工单，<Link href="/paper-orders/new" className="underline">新建工单</Link>
+            暂无工单。新建订单会自动为每个卡牌部件生成草稿；历史订单在订单详情点「生成订纸工单」补生成；也可以<Link href="/paper-orders/new" className="underline">手工新建</Link>
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -145,6 +180,8 @@ export function PaperOrdersClient({
                 <TableRow>
                   <TableHead>编号</TableHead>
                   <TableHead>版号</TableHead>
+                  <TableHead>状态/来源</TableHead>
+                  <TableHead>关联订单/产品</TableHead>
                   <TableHead>客户</TableHead>
                   <TableHead>纸张</TableHead>
                   <TableHead>备纸尺寸</TableHead>
@@ -165,6 +202,14 @@ export function PaperOrdersClient({
                     <TableCell className="font-mono text-xs">{o.code}</TableCell>
                     <TableCell className="max-w-[140px] truncate" title={o.plateName ?? ''}>
                       {o.plateName ?? '—'}
+                    </TableCell>
+                    <TableCell className="text-xs whitespace-nowrap">
+                      <Badge variant="outline">{PAPER_ORDER_STATUS_LABELS[o.status]}</Badge>{' '}
+                      <span className="text-muted-foreground">{PAPER_ORDER_SOURCE_LABELS[o.source]}</span>
+                      {o.isStale && <Badge variant="destructive" className="ml-1">过期</Badge>}
+                    </TableCell>
+                    <TableCell className="text-xs">
+                      {o.orderCode ? `${o.orderCode}${o.productName ? ` · ${o.productName}` : ''}` : o.productName ?? '未关联'}
                     </TableCell>
                     <TableCell>
                       {o.customerName ? (

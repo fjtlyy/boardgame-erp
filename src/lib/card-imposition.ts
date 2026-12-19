@@ -2,10 +2,8 @@ import {
   BITE_MARGIN_MM,
   DEBUG_SHEETS_PER_RUN,
   FLAT_SHEETS_MM,
-  HALF_SHEET_AREA_MM2,
   IMPOSITION_FOOTPRINT_MAX_H,
   IMPOSITION_FOOTPRINT_MAX_W,
-  LARGE_SET_MIN_CARDS,
   MAX_COLS_ALONG_LENGTH,
   MAX_ROWS_ACROSS_WIDTH,
   MAX_SHEET_HEIGHT_MM,
@@ -16,7 +14,6 @@ import {
   REEL_WIDTHS_MM,
   RULE22_DIVISORS,
   RULE22_MIN_ORDER_SETS,
-  SMALL_SET_MAX_CARDS,
   WASTE_BASE_SHEETS,
   WASTE_STEP_ORDER_SETS,
 } from '@/config/card-cost-machine'
@@ -40,7 +37,7 @@ const TUNED_SHEETS: ReadonlyArray<readonly [number, number]> = [
   [630, 828],
 ]
 
-const MAX_SCHEMES = 8
+const MAX_SCHEMES = 12
 
 export function calcWasteSheets(orderSets: number): number {
   if (orderSets <= 0) return 0
@@ -67,18 +64,6 @@ function layoutDims(cardW: number, cardH: number, bleed: number, rotate90: boole
     return { wLayout: lLayout, lLayout: wLayout }
   }
   return { wLayout, lLayout }
-}
-
-function setTotalAreaMm2(cardW: number, cardH: number, cardsPerSet: number): number {
-  return cardsPerSet * cardW * cardH
-}
-
-function isRule1(cardsPerSet: number, setArea: number): boolean {
-  return cardsPerSet < SMALL_SET_MAX_CARDS && setArea < HALF_SHEET_AREA_MM2
-}
-
-function isRule2(cardsPerSet: number, setArea: number): boolean {
-  return cardsPerSet > LARGE_SET_MIN_CARDS || setArea > HALF_SHEET_AREA_MM2
 }
 
 function sheetFits(paperW: number, paperL: number): boolean {
@@ -114,11 +99,6 @@ function footprintFits(cols: number, rows: number, wLayout: number, lLayout: num
 function tunedRank(paperW: number, paperL: number): number {
   const idx = TUNED_SHEETS.findIndex(([w, l]) => w === paperW && l === paperL)
   return idx >= 0 ? idx : TUNED_SHEETS.length
-}
-
-function reelPreference(wLayout: number, paperW: number): number {
-  if (wLayout <= 63) return paperW === 630 ? 0 : 1
-  return paperW === 680 ? 0 : 1
 }
 
 function enumeratePaperSizes(
@@ -203,20 +183,6 @@ function buildStepsMultiPlate(
   }))
 }
 
-function paperUtilization(
-  cardW: number,
-  cardH: number,
-  cardsPerSet: number,
-  paperW: number,
-  paperL: number,
-  sheetsPerSet: number,
-): number {
-  const cardArea = cardsPerSet * cardW * cardH
-  const paperArea = paperW * paperL * sheetsPerSet
-  if (paperArea <= 0) return 0
-  return cardArea / paperArea
-}
-
 function blankCardsOnPlate(
   capacity: number,
   cardsOnPlate: number,
@@ -241,20 +207,45 @@ function paperUtilizationByOrder(
 }
 
 function finalizeScheme(
-  partial: Omit<ImpositionScheme, 'printRuns' | 'orderSheets' | 'debugSheets' | 'totalSheets'> & {
+  partial: Omit<
+    ImpositionScheme,
+    | 'printRuns' | 'orderSheets' | 'debugSheets' | 'totalSheets'
+    | 'reelWidthMm' | 'cutLengthMm' | 'grainDirection' | 'rotate90'
+    | 'tunedPreferred' | 'goodSheets' | 'productionWasteSheets'
+    | 'blankCardsPerImpression'
+  > & {
     commonBack: boolean
     orderSets: number
+    rotate90?: boolean
   },
 ): ImpositionScheme {
   const orderSheets = partial.steps.reduce((s, st) => s + st.impressions, 0)
+  const goodSheets = partial.steps.reduce(
+    (sum, st) => sum + Math.ceil(partial.orderSets / st.setsPerImpression),
+    0,
+  )
   const printRuns = calcPrintRuns(
     partial.numPlates,
     partial.commonBack,
     partial.commonBackMode,
   )
   const debugSheets = printRuns * DEBUG_SHEETS_PER_RUN
+  const { rotate90, ...rest } = partial
+  delete (rest as Record<string, unknown>).commonBack
+  delete (rest as Record<string, unknown>).orderSets
   return {
-    ...partial,
+    ...rest,
+    reelWidthMm: partial.paperWidthMm,
+    cutLengthMm: partial.paperLengthMm,
+    grainDirection: 'along_cut_length',
+    rotate90: rotate90 ?? false,
+    tunedPreferred: tunedRank(partial.paperWidthMm, partial.paperLengthMm) < TUNED_SHEETS.length,
+    blankCardsPerImpression: Math.max(
+      0,
+      ...partial.steps.map((st) => st.blankCards),
+    ),
+    goodSheets,
+    productionWasteSheets: Math.max(0, orderSheets - goodSheets),
     orderSheets,
     printRuns,
     debugSheets,
@@ -269,7 +260,7 @@ function schemeSignature(s: ImpositionScheme): string {
         `${st.cols}x${st.rows}:${st.cardsOnPlate}+${st.blankCards}@${st.setsPerImpression}`,
     )
     .join('|')
-  return `${s.paperWidthMm}x${s.paperLengthMm}:${steps}`
+  return `${s.reelWidthMm}x${s.cutLengthMm}:${s.rotate90 ? 'rot' : 'norm'}:${steps}`
 }
 
 function buildSchemeFromPaper(
@@ -284,6 +275,7 @@ function buildSchemeFromPaper(
   cardH: number,
   setsPerImpression: number,
   commonBackMode: CommonBackMode,
+  rotate90 = false,
 ): ImpositionScheme | null {
   const steps = buildStepsMultiPlate(
     cardsPerSet,
@@ -303,13 +295,14 @@ function buildSchemeFromPaper(
     numPlates: steps.length,
     sheetsPerSet: steps.length,
     blankCardsPerSet,
-    paperUtilization: paperUtilization(
+    paperUtilization: paperUtilizationByOrder(
       cardW,
       cardH,
       cardsPerSet,
       paper.paperWidthMm,
       paper.paperLengthMm,
-      steps.length,
+      orderSets,
+      steps,
     ),
     commonBackMode,
     cols: paper.cols,
@@ -317,45 +310,16 @@ function buildSchemeFromPaper(
     capacity: paper.capacity,
     commonBack,
     orderSets,
+    rotate90,
   }
   return finalizeScheme(base)
 }
 
-function pickBestPaper(
-  papers: ReturnType<typeof enumeratePaperSizes>,
-  cardsPerSet: number,
-  wLayout: number,
-): (typeof papers)[0] | null {
-  if (papers.length === 0) return null
-
-  const scored = papers.map((p) => {
-    const numPlates = Math.ceil(cardsPerSet / p.capacity)
-    return { ...p, numPlates }
-  })
-
-  const minPlates = Math.min(...scored.map((s) => s.numPlates))
-  let pool = scored.filter((s) => s.numPlates === minPlates)
-  const tunedPool = pool.filter(
-    (s) => tunedRank(s.paperWidthMm, s.paperLengthMm) < TUNED_SHEETS.length,
-  )
-  if (tunedPool.length > 0) pool = tunedPool
-
-  pool.sort((a, b) => {
-    const ra = reelPreference(wLayout, a.paperWidthMm)
-    const rb = reelPreference(wLayout, b.paperWidthMm)
-    if (ra !== rb) return ra - rb
-    const areaA = a.paperWidthMm * a.paperLengthMm * a.numPlates
-    const areaB = b.paperWidthMm * b.paperLengthMm * b.numPlates
-    if (areaA !== areaB) return areaA - areaB
-    const ta = tunedRank(a.paperWidthMm, a.paperLengthMm)
-    const tb = tunedRank(b.paperWidthMm, b.paperLengthMm)
-    if (ta !== tb) return ta - tb
-    return a.paperWidthMm * a.paperLengthMm - b.paperWidthMm * b.paperLengthMm
-  })
-
-  return pool[0] ?? null
-}
-
+/**
+ * 多版均分候选：枚举全部可用纸规，不再按版数最少或调优纸规硬过滤。
+ * 调优纸规只保留 tunedPreferred 标注，成本层同价时才作偏好。
+ * 支配剪枝在 pruneDominatedSchemes 做（同印次结构只留小面积与调优纸）。
+ */
 function generateRule21Schemes(ctx: {
   cardW: number
   cardH: number
@@ -368,50 +332,25 @@ function generateRule21Schemes(ctx: {
 }): ImpositionScheme[] {
   const papers = enumeratePaperSizes(ctx.wLayout, ctx.lLayout)
   const schemes: ImpositionScheme[] = []
-
-  const best = pickBestPaper(papers, ctx.cardsPerSet, ctx.wLayout)
-  if (best) {
+  for (const paper of papers) {
+    const plates = Math.ceil(ctx.cardsPerSet / paper.capacity)
     const mode: CommonBackMode = ctx.commonBack ? 'firstPlateOnly' : 'none'
-    const label = `推荐 ${best.cols}×${best.rows}，${Math.ceil(ctx.cardsPerSet / best.capacity)}版${ctx.rotate90 ? ' 旋转90°' : ''}`
-    const s = buildSchemeFromPaper(
-      best,
+    const scheme = buildSchemeFromPaper(
+      paper,
       ctx.cardsPerSet,
       ctx.orderSets,
       ctx.commonBack,
       'multi_even',
-      label,
-      `multi-best-${best.paperWidthMm}x${best.paperLengthMm}`,
+      `${paper.cols}×${paper.rows}，${plates}版${ctx.rotate90 ? ' 旋转90°' : ''}`,
+      `multi-${ctx.rotate90 ? 'rot-' : ''}${paper.paperWidthMm}x${paper.paperLengthMm}-${paper.cols}x${paper.rows}`,
       ctx.cardW,
       ctx.cardH,
       1,
       mode,
+      ctx.rotate90,
     )
-    if (s) schemes.push(s)
+    if (scheme) schemes.push(scheme)
   }
-
-  // 少量备选（同版数、标规纸）
-  const minPlates = best ? Math.ceil(ctx.cardsPerSet / best.capacity) : 0
-  for (const p of papers) {
-    if (best && p.paperWidthMm === best.paperWidthMm && p.paperLengthMm === best.paperLengthMm) continue
-    if (Math.ceil(ctx.cardsPerSet / p.capacity) !== minPlates) continue
-    if (tunedRank(p.paperWidthMm, p.paperLengthMm) >= TUNED_SHEETS.length) continue
-    const mode: CommonBackMode = ctx.commonBack ? 'firstPlateOnly' : 'none'
-    const alt = buildSchemeFromPaper(
-      p,
-      ctx.cardsPerSet,
-      ctx.orderSets,
-      ctx.commonBack,
-      'multi_even',
-      `备选 ${p.cols}×${p.rows} ×${minPlates}版`,
-      `multi-alt-${p.paperWidthMm}x${p.paperLengthMm}`,
-      ctx.cardW,
-      ctx.cardH,
-      1,
-      mode,
-    )
-    if (alt && schemes.length < 4) schemes.push(alt)
-  }
-
   return schemes
 }
 
@@ -453,7 +392,7 @@ function generateRule1Schemes(ctx: {
 
       const mode: CommonBackMode = ctx.commonBack ? 'full' : 'none'
       const scheme = finalizeScheme({
-        id: `small-1out${n}-${p.paperWidthMm}x${p.paperLengthMm}`,
+        id: `small-1out${n}-${ctx.rotate90 ? 'rot-' : ''}${p.paperWidthMm}x${p.paperLengthMm}-${p.cols}x${p.rows}`,
         label: `1出${n}，${p.cols}×${p.rows}${ctx.rotate90 ? ' 旋转90°' : ''}`,
         ruleTag: 'small_1outN',
         steps,
@@ -461,14 +400,15 @@ function generateRule1Schemes(ctx: {
         paperLengthMm: p.paperLengthMm,
         numPlates: 1,
         sheetsPerSet: 1,
-        blankCardsPerSet: steps[0].blankCards,
-        paperUtilization: paperUtilization(
+        blankCardsPerSet: steps[0].blankCards / n,
+        paperUtilization: paperUtilizationByOrder(
           ctx.cardW,
           ctx.cardH,
           ctx.cardsPerSet,
           p.paperWidthMm,
           p.paperLengthMm,
-          1,
+          ctx.orderSets,
+          steps,
         ),
         commonBackMode: mode,
         cols: p.cols,
@@ -476,17 +416,11 @@ function generateRule1Schemes(ctx: {
         capacity: p.capacity,
         commonBack: ctx.commonBack,
         orderSets: ctx.orderSets,
+        rotate90: ctx.rotate90,
       })
       schemes.push(scheme)
     }
   }
-
-  schemes.sort((a, b) => {
-    const na = a.steps[0]?.setsPerImpression ?? 1
-    const nb = b.steps[0]?.setsPerImpression ?? 1
-    if (nb !== na) return nb - na
-    return b.paperUtilization - a.paperUtilization
-  })
 
   return schemes
 }
@@ -537,7 +471,7 @@ function generateRule22Schemes(ctx: {
       ]
       schemes.push(
         finalizeScheme({
-          id: `r22-150-${p.paperWidthMm}x${p.paperLengthMm}`,
+          id: `r22-150-${ctx.rotate90 ? 'rot-' : ''}${p.paperWidthMm}x${p.paperLengthMm}-${p.cols}x${p.rows}`,
           label: `大货 100+50×2（1出2）${p.cols}×${p.rows}`,
           ruleTag: 'multi_rule22',
           steps,
@@ -561,6 +495,7 @@ function generateRule22Schemes(ctx: {
           capacity: p.capacity,
           commonBack: ctx.commonBack,
           orderSets: ctx.orderSets,
+          rotate90: ctx.rotate90,
         }),
       )
     }
@@ -592,7 +527,7 @@ function generateRule22Schemes(ctx: {
       ]
       schemes.push(
         finalizeScheme({
-          id: `r22-120-${p.paperWidthMm}x${p.paperLengthMm}`,
+          id: `r22-120-${ctx.rotate90 ? 'rot-' : ''}${p.paperWidthMm}x${p.paperLengthMm}-${p.cols}x${p.rows}`,
           label: `大货 90+30×3（1出3）${p.cols}×${p.rows}`,
           ruleTag: 'multi_rule22',
           steps,
@@ -616,6 +551,7 @@ function generateRule22Schemes(ctx: {
           capacity: p.capacity,
           commonBack: ctx.commonBack,
           orderSets: ctx.orderSets,
+          rotate90: ctx.rotate90,
         }),
       )
     }
@@ -640,7 +576,7 @@ function generateRule22Schemes(ctx: {
       }))
       schemes.push(
         finalizeScheme({
-          id: `r22-${total}-9x9-${p.paperWidthMm}x${p.paperLengthMm}`,
+          id: `r22-${total}-9x9-${ctx.rotate90 ? 'rot-' : ''}${p.paperWidthMm}x${p.paperLengthMm}`,
           label: `大货 9×9×${numPlates}版（${total}张）`,
           ruleTag: 'multi_rule22',
           steps,
@@ -664,6 +600,7 @@ function generateRule22Schemes(ctx: {
           capacity: cap,
           commonBack: ctx.commonBack,
           orderSets: ctx.orderSets,
+          rotate90: ctx.rotate90,
         }),
       )
     }
@@ -672,7 +609,7 @@ function generateRule22Schemes(ctx: {
   return schemes
 }
 
-function generateManualScheme(ctx: {
+function generateManualSchemes(ctx: {
   cardW: number
   cardH: number
   cardsPerSet: number
@@ -683,68 +620,67 @@ function generateManualScheme(ctx: {
   manualCols: number
   manualRows: number
   rotate90: boolean
-}): ImpositionScheme | null {
-  const cols = Math.min(MAX_COLS_ALONG_LENGTH, ctx.manualCols)
-  const rows = Math.min(MAX_ROWS_ACROSS_WIDTH, ctx.manualRows)
-  if (cols < 1 || rows < 1) return null
-
+}): ImpositionScheme[] {
+  const cols = ctx.manualCols
+  const rows = ctx.manualRows
   const papers = enumeratePaperSizes(ctx.wLayout, ctx.lLayout).filter(
     (p) => p.cols >= cols && p.rows >= rows,
   )
-  const paper = pickBestPaper(
-    papers.map((p) => ({ ...p, cols, rows, capacity: cols * rows })),
-    ctx.cardsPerSet,
-    ctx.wLayout,
-  ) ?? papers[0]
-
-  if (!paper) {
-    const paperL = LENGTH_LEAD_MM + cols * ctx.lLayout
-    const paperW = WIDTH_MARGIN_MM + rows * ctx.wLayout
-    if (!sheetFits(paperW, paperL)) return null
-    return buildSchemeFromPaper(
-      { paperWidthMm: paperW, paperLengthMm: paperL, cols, rows, capacity: cols * rows },
+  const schemes: ImpositionScheme[] = []
+  for (const paper of papers) {
+    const scheme = buildSchemeFromPaper(
+      { ...paper, cols, rows, capacity: cols * rows },
       ctx.cardsPerSet,
       ctx.orderSets,
       ctx.commonBack,
       'manual',
       `手动 ${cols}×${rows}${ctx.rotate90 ? ' 旋转90°' : ''}`,
-      `manual-${cols}x${rows}`,
+      `manual-${ctx.rotate90 ? 'rot-' : ''}${cols}x${rows}-${paper.paperWidthMm}x${paper.paperLengthMm}`,
       ctx.cardW,
       ctx.cardH,
       1,
       ctx.commonBack ? 'full' : 'none',
+      ctx.rotate90,
     )
+    if (scheme) schemes.push(scheme)
   }
-
-  return buildSchemeFromPaper(
-    { ...paper, cols, rows, capacity: cols * rows },
-    ctx.cardsPerSet,
-    ctx.orderSets,
-    ctx.commonBack,
-    'manual',
-    `手动 ${cols}×${rows}${ctx.rotate90 ? ' 旋转90°' : ''}`,
-    `manual-${cols}x${rows}-${paper.paperWidthMm}`,
-    ctx.cardW,
-    ctx.cardH,
-    1,
-    ctx.commonBack ? 'full' : 'none',
-  )
+  if (schemes.length === 0) {
+    const paperL = LENGTH_LEAD_MM + cols * ctx.lLayout
+    const paperW = WIDTH_MARGIN_MM + rows * ctx.wLayout
+    if (sheetFits(paperW, paperL)) {
+      const scheme = buildSchemeFromPaper(
+        { paperWidthMm: paperW, paperLengthMm: paperL, cols, rows, capacity: cols * rows },
+        ctx.cardsPerSet,
+        ctx.orderSets,
+        ctx.commonBack,
+        'manual',
+        `手动 ${cols}×${rows}${ctx.rotate90 ? ' 旋转90°' : ''}`,
+        `manual-${ctx.rotate90 ? 'rot-' : ''}${cols}x${rows}-exact`,
+        ctx.cardW,
+        ctx.cardH,
+        1,
+        ctx.commonBack ? 'full' : 'none',
+        ctx.rotate90,
+      )
+      if (scheme) schemes.push(scheme)
+    }
+  }
+  return schemes
 }
 
+/**
+ * 纯拼版层的确定性排序（无价格信息时）：总用纸、总纸面积优先，
+ * 调优纸规仅同等条件下偏好。完整总成本排序在 calcCardCost 做。
+ */
 function sortSchemes(schemes: ImpositionScheme[]): ImpositionScheme[] {
-  const order: Record<ImpositionRuleTag, number> = {
-    multi_even: 0,
-    small_1outN: 1,
-    multi_rule22: 2,
-    manual: 3,
-  }
   return [...schemes].sort((a, b) => {
-    const ta = order[a.ruleTag]
-    const tb = order[b.ruleTag]
-    if (ta !== tb) return ta - tb
-    if (a.numPlates !== b.numPlates) return a.numPlates - b.numPlates
+    if (a.totalSheets !== b.totalSheets) return a.totalSheets - b.totalSheets
+    const areaA = a.reelWidthMm * a.cutLengthMm * a.totalSheets
+    const areaB = b.reelWidthMm * b.cutLengthMm * b.totalSheets
+    if (areaA !== areaB) return areaA - areaB
+    if (a.tunedPreferred !== b.tunedPreferred) return a.tunedPreferred ? -1 : 1
     if (b.paperUtilization !== a.paperUtilization) return b.paperUtilization - a.paperUtilization
-    return b.blankCardsPerSet - a.blankCardsPerSet
+    return a.id.localeCompare(b.id)
   })
 }
 
@@ -760,69 +696,134 @@ function dedupeSchemes(schemes: ImpositionScheme[]): ImpositionScheme[] {
   return out
 }
 
+/**
+ * 支配剪枝：印次结构（版数/成品/放数/调机/上机面）相同时，纸费与
+ * 表面处理只随纸面积增长，保留最小面积方案不会丢最低成本；
+ * 另保留同组最小面积的调优纸规作供应偏好候选。不同印次结构
+ * （含多版、旋转、1出N、大货拆版）全部保留交成本层比价。
+ */
+function pruneDominatedSchemes(schemes: ImpositionScheme[]): ImpositionScheme[] {
+  const groups = new Map<string, ImpositionScheme[]>()
+  for (const s of schemes) {
+    const stepKey = s.steps
+      .map((st) => `${st.cardsOnPlate}@${st.setsPerImpression}:${st.impressions}`)
+      .join('|')
+    const key = [
+      s.ruleTag, s.rotate90 ? 'rot' : 'norm', s.numPlates, s.printRuns,
+      s.goodSheets, s.productionWasteSheets, s.debugSheets, stepKey,
+    ].join(':')
+    const group = groups.get(key) ?? []
+    group.push(s)
+    groups.set(key, group)
+  }
+  const out: ImpositionScheme[] = []
+  for (const group of groups.values()) {
+    const byArea = [...group].sort(
+      (a, b) =>
+        a.reelWidthMm * a.cutLengthMm - b.reelWidthMm * b.cutLengthMm ||
+        a.id.localeCompare(b.id),
+    )
+    out.push(byArea[0])
+    const tuned = byArea.find((s) => s.tunedPreferred && s.id !== byArea[0].id)
+    if (tuned) out.push(tuned)
+  }
+  return out
+}
+
+export function validateImpositionInput(input: ImpositionInput): void {
+  const positive = (v: number, label: string) => {
+    if (!Number.isFinite(v) || v <= 0) throw new Error(`${label}必须为正数`)
+  }
+  const positiveInt = (v: number, label: string) => {
+    if (!Number.isInteger(v) || v <= 0) throw new Error(`${label}必须为正整数`)
+  }
+  positive(input.cardWidthMm, '卡牌宽度')
+  positive(input.cardHeightMm, '卡牌长度')
+  if (input.cardWidthMm > 1000 || input.cardHeightMm > 1000) {
+    throw new Error('卡牌尺寸超出机器可拼版范围')
+  }
+  positiveInt(input.cardsPerSet, '每套卡牌张数')
+  positiveInt(input.orderSets, '订单套数')
+  if (!Number.isFinite(input.bleedPerSideMm) || input.bleedPerSideMm < 0 || input.bleedPerSideMm > 10) {
+    throw new Error('单边出血必须在 0–10mm 之间')
+  }
+  if (input.manualLayout) {
+    positiveInt(input.manualCols ?? 0, '手动拼版列数')
+    positiveInt(input.manualRows ?? 0, '手动拼版行数')
+    if ((input.manualCols ?? 0) > MAX_COLS_ALONG_LENGTH) {
+      throw new Error(`手动拼版列数不能超过 ${MAX_COLS_ALONG_LENGTH}`)
+    }
+    if ((input.manualRows ?? 0) > MAX_ROWS_ACROSS_WIDTH) {
+      throw new Error(`手动拼版行数不能超过 ${MAX_ROWS_ACROSS_WIDTH}`)
+    }
+  }
+}
+
 export function enumerateImpositionSchemes(input: ImpositionInput): ImpositionScheme[] {
-  const cardW = input.cardWidthMm
-  const cardH = input.cardHeightMm
-  const bleed = Math.max(0, input.bleedPerSideMm)
-  const rotate90 = input.rotate90 ?? false
-  const { wLayout, lLayout } = layoutDims(cardW, cardH, bleed, rotate90)
-  const setArea = setTotalAreaMm2(cardW, cardH, input.cardsPerSet)
+  validateImpositionInput(input)
+  const mode = input.rotationMode ?? (input.rotate90 ? 'rotated' : 'auto')
+  const orientations = mode === 'auto' ? [false, true] : [mode === 'rotated']
+  const all: ImpositionScheme[] = []
 
-  const ctx = {
-    cardW,
-    cardH,
-    cardsPerSet: input.cardsPerSet,
-    orderSets: input.orderSets,
-    commonBack: input.commonBack,
-    wLayout,
-    lLayout,
-    rotate90,
+  for (const rotate90 of orientations) {
+    const { wLayout, lLayout } = layoutDims(
+      input.cardWidthMm,
+      input.cardHeightMm,
+      input.bleedPerSideMm,
+      rotate90,
+    )
+    const ctx = {
+      cardW: input.cardWidthMm,
+      cardH: input.cardHeightMm,
+      cardsPerSet: input.cardsPerSet,
+      orderSets: input.orderSets,
+      commonBack: input.commonBack,
+      wLayout,
+      lLayout,
+      rotate90,
+    }
+    if (input.manualLayout && input.manualCols && input.manualRows) {
+      all.push(
+        ...generateManualSchemes({
+          ...ctx,
+          manualCols: input.manualCols,
+          manualRows: input.manualRows,
+        }),
+      )
+      continue
+    }
+    // 不再按规则分类互斥：小套同时比较 1出N 与多版，大套同时比较
+    // 多版均分与大货拆版，全部交完整总成本排序。
+    all.push(
+      ...generateRule1Schemes(ctx),
+      ...generateRule21Schemes(ctx),
+      ...generateRule22Schemes(ctx),
+    )
   }
 
-  if (input.manualLayout && input.manualCols && input.manualRows) {
-    const manual = generateManualScheme({
-      ...ctx,
-      manualCols: input.manualCols,
-      manualRows: input.manualRows,
-    })
-    return manual ? [manual] : []
-  }
-
-  const rule1Schemes = isRule1(input.cardsPerSet, setArea)
-    ? generateRule1Schemes(ctx)
-    : []
-  const rule21And22 =
-    isRule2(input.cardsPerSet, setArea) ||
-    (!isRule1(input.cardsPerSet, setArea) && rule1Schemes.length === 0)
-      ? [...generateRule21Schemes(ctx), ...generateRule22Schemes(ctx)]
-      : []
-  const schemes =
-    rule1Schemes.length > 0 || rule21And22.length > 0
-      ? [...rule1Schemes, ...rule21And22]
-      : generateRule21Schemes(ctx)
-
-  return sortSchemes(dedupeSchemes(schemes)).slice(0, MAX_SCHEMES)
+  return sortSchemes(pruneDominatedSchemes(dedupeSchemes(all)))
 }
 
 function schemeToPlan(
   scheme: ImpositionScheme,
-  cardW: number,
-  cardH: number,
-  wLayout: number,
-  lLayout: number,
-  orderSets: number,
+  input: ImpositionInput,
   schemes: ImpositionScheme[],
-  defaultSchemeId: string,
 ): ImpositionPlan {
+  const { wLayout, lLayout } = layoutDims(
+    input.cardWidthMm,
+    input.cardHeightMm,
+    input.bleedPerSideMm,
+    scheme.rotate90,
+  )
   return {
     ...scheme,
-    cardWidthMm: cardW,
-    cardHeightMm: cardH,
+    cardWidthMm: input.cardWidthMm,
+    cardHeightMm: input.cardHeightMm,
     wLayoutMm: wLayout,
     lLayoutMm: lLayout,
-    wasteSheets: calcWasteSheets(orderSets),
+    wasteSheets: calcWasteSheets(input.orderSets),
     schemes,
-    defaultSchemeId,
+    defaultSchemeId: scheme.id,
   }
 }
 
@@ -831,32 +832,12 @@ export function planImposition(input: ImpositionInput): ImpositionPlan {
   if (schemes.length === 0) {
     throw new Error('无法在给定尺寸与机器限制下拼版')
   }
-
   const selected =
-    (input.schemeId && schemes.find((s) => s.id === input.schemeId)) ||
-    schemes.find((s) => s.id.startsWith('multi-best')) ||
-    schemes.find((s) => s.ruleTag === 'multi_even') ||
-    schemes[0]
-
-  const bleed = Math.max(0, input.bleedPerSideMm)
-  const rotate90 = input.rotate90 ?? false
-  const { wLayout, lLayout } = layoutDims(
-    input.cardWidthMm,
-    input.cardHeightMm,
-    bleed,
-    rotate90,
-  )
-
-  return schemeToPlan(
-    selected,
-    input.cardWidthMm,
-    input.cardHeightMm,
-    wLayout,
-    lLayout,
-    input.orderSets,
-    schemes,
-    selected.id,
-  )
+    (input.schemeId && schemes.find((s) => s.id === input.schemeId)) || schemes[0]
+  if (input.schemeId && selected.id !== input.schemeId) {
+    throw new Error('所选拼版方案不存在或已被支配剪枝，请重新选择')
+  }
+  return schemeToPlan(selected, input, schemes.slice(0, MAX_SCHEMES))
 }
 
 export function getSchemeById(

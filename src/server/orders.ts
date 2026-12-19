@@ -36,6 +36,7 @@ import {
   type OrderProductLine,
 } from './order-projection'
 import { getDeliveryReminderSettings } from './dashboard'
+import { generatePaperOrdersForOrderInTx } from './paper-order-generation'
 import {
   assertPlannedSuppliersExist,
   bomPiecesForComponentItem,
@@ -337,6 +338,8 @@ export async function updateOrder(input: UpdateOrderInput): Promise<UpdateOrderR
 
       // 订单行投影同事务同步（第 7 批，学习后匹配 product_id）
       await syncOrderProjectionInTx(client, data.orderId)
+      // 卡牌变化同步订纸草稿；已确认/已下单只标过期不静默改
+      await generatePaperOrdersForOrderInTx(client, { orderId: data.orderId, actorId: user.id, source: 'system' })
 
       const beforeRow = lock.rows[0]
       await recordEntityAudit(client, {

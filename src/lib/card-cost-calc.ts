@@ -6,7 +6,7 @@ import {
   PRINT_TIER_LOW,
 } from '@/config/card-cost-machine'
 
-import { planImposition } from './card-imposition'
+import { calcWasteSheets, enumerateImpositionSchemes, validateImpositionInput } from './card-imposition'
 import type { ImpositionPlan, ImpositionScheme } from './card-imposition.types'
 
 export function round2(n: number): number {
@@ -37,6 +37,10 @@ export type CardCostInput = {
   laborCost: number
   transportCost: number
   rotate90?: boolean
+  rotationMode?: 'auto' | 'normal' | 'rotated'
+  finish?: string | null
+  colorMode?: string | null
+  shape?: string | null
   manualLayout?: boolean
   manualCols?: number
   manualRows?: number
@@ -63,6 +67,9 @@ export type CardCostResult = {
   costPerSet: number
   sheetPrice: number
   sheetAreaSqm: number
+  goodSheets: number
+  productionWasteSheets: number
+  warnings: string[]
 }
 
 function sheetMetrics(
@@ -77,20 +84,84 @@ function sheetMetrics(
   return { sheetAreaSqm, sheetPrice }
 }
 
-/** 单面印数分段计价 */
+function assertNonNegativeFinite(v: number, label: string): void {
+  if (!Number.isFinite(v) || v < 0) throw new Error(`${label}不能为负数`)
+}
+
+export function validateCardCostInput(input: CardCostInput): string[] {
+  validateImpositionInput({
+    cardWidthMm: input.cardWidthMm,
+    cardHeightMm: input.cardHeightMm,
+    cardsPerSet: input.cardsPerSet,
+    bleedPerSideMm: input.bleedPerSideMm ?? DEFAULT_BLEED_PER_SIDE_MM,
+    orderSets: input.orderSets,
+    commonBack: input.commonBack ?? false,
+    rotate90: input.rotate90,
+    rotationMode: input.rotationMode,
+    manualLayout: input.manualLayout,
+    manualCols: input.manualCols,
+    manualRows: input.manualRows,
+    schemeId: input.schemeId,
+  })
+  if (!Number.isFinite(input.paperGsm) || input.paperGsm <= 0 || input.paperGsm > 2000) {
+    throw new Error('纸张克重必须在 1–2000gsm 之间')
+  }
+  assertNonNegativeFinite(input.paperTonPrice, '纸张吨价')
+  assertNonNegativeFinite(input.printSetupFee, '印刷上机费')
+  assertNonNegativeFinite(input.printPriceMid ?? DEFAULT_PRINT_PRICE_MID, '印刷续印价（中档）')
+  assertNonNegativeFinite(input.printPriceHigh ?? DEFAULT_PRINT_PRICE_HIGH, '印刷续印价（大档）')
+  assertNonNegativeFinite(input.surfacePricePerSqm, '表面处理单价')
+  assertNonNegativeFinite(input.slitPricePerSheet, '分切单价')
+  assertNonNegativeFinite(input.dieCost, '刀模成本')
+  assertNonNegativeFinite(input.laborCost, '人工成本')
+  assertNonNegativeFinite(input.transportCost, '运输成本')
+
+  const warnings: string[] = []
+  const finish = (input.finish ?? '').trim()
+  const knownFinish = /^(|无|不覆膜|不上油|哑膜|光膜|哑油|光油|上油|覆膜|matte|gloss|varnish|lamination)$/i
+  if (finish && !knownFinish.test(finish)) {
+    warnings.push(`表面处理「${finish}」不在已知口径内，暂按默认表面处理单价估算，确认前请核对`)
+  }
+  if (!finish && input.surfacePricePerSqm > 0) {
+    warnings.push('未填写表面处理，估算仍包含默认表面处理费；如不上油/不覆膜请明确填写“无”')
+  }
+  const colorMode = (input.colorMode ?? '').trim().toLowerCase()
+  if (colorMode && !['4c-4c', '4c-1c', '1c-1c', '4c', '1c'].includes(colorMode)) {
+    warnings.push(`颜色模式「${input.colorMode}」不在已知口径内，印刷费未按色数区分，确认前请核对`)
+  } else if (colorMode.startsWith('1c')) {
+    warnings.push('当前印刷费不按色数区分，单色印刷估算可能偏高，确认前请核对')
+  }
+  const shape = (input.shape ?? '').trim().toLowerCase()
+  if (shape && !['rect', 'rectangle', '矩形', '方形', '圆角矩形'].includes(shape)) {
+    warnings.push(`卡牌形状「${input.shape}」仍按矩形占位拼版，异形利用率待人工核对`)
+  }
+  return warnings
+}
+
+/**
+ * 单面印刷费：上机费含首 PRINT_TIER_LOW 印，超出部分按边际单价续印。
+ * 沿用现行数值（450 / 0.08 / 0.09，默认值待确认），但公式改为单调阶梯，
+ * 消除旧公式 9,999 印 1009.92 元、10,000 印反而 900 元的倒挂。
+ */
 export function calcPrintCostForFace(
   impressions: number,
   setupFee: number,
   priceMid: number,
   priceHigh: number,
 ): number {
-  if (impressions < PRINT_TIER_LOW) {
-    return round2(setupFee)
+  if (!Number.isInteger(impressions) || impressions < 0) {
+    throw new Error('印刷印数必须为非负整数')
   }
-  if (impressions < PRINT_TIER_HIGH) {
-    return round2(setupFee + (impressions - PRINT_TIER_LOW) * priceMid)
-  }
-  return round2(impressions * priceHigh)
+  assertNonNegativeFinite(setupFee, '印刷上机费')
+  assertNonNegativeFinite(priceMid, '印刷续印价（中档）')
+  assertNonNegativeFinite(priceHigh, '印刷续印价（大档）')
+  if (impressions === 0) return 0
+  const midImpressions = Math.min(
+    Math.max(impressions - PRINT_TIER_LOW, 0),
+    PRINT_TIER_HIGH - PRINT_TIER_LOW,
+  )
+  const highImpressions = Math.max(impressions - PRINT_TIER_HIGH, 0)
+  return round2(setupFee + midImpressions * priceMid + highImpressions * priceHigh)
 }
 
 export function buildPrintFaces(
@@ -152,72 +223,61 @@ export function calcPrintCost(
   return calcPrintCostForFace(orderSheets, setupFee, priceMid, priceHigh)
 }
 
-export function calcCardCost(input: CardCostInput): CardCostResult {
+function costForScheme(
+  input: CardCostInput,
+  scheme: ImpositionScheme,
+  warnings: string[],
+): CardCostResult {
   const bleed = input.bleedPerSideMm ?? DEFAULT_BLEED_PER_SIDE_MM
   const setupFee = input.printSetupFee
   const priceMid = input.printPriceMid ?? DEFAULT_PRINT_PRICE_MID
   const priceHigh = input.printPriceHigh ?? DEFAULT_PRINT_PRICE_HIGH
-
-  const plan = planImposition({
-    cardWidthMm: input.cardWidthMm,
-    cardHeightMm: input.cardHeightMm,
-    cardsPerSet: input.cardsPerSet,
-    bleedPerSideMm: bleed,
-    orderSets: input.orderSets,
-    commonBack: input.commonBack ?? false,
-    rotate90: input.rotate90,
-    manualLayout: input.manualLayout,
-    manualCols: input.manualCols,
-    manualRows: input.manualRows,
-    schemeId: input.schemeId,
-  })
-  const scheme = plan
-
   const { sheetAreaSqm, sheetPrice } = sheetMetrics(
-    plan.paperWidthMm,
-    plan.paperLengthMm,
+    scheme.reelWidthMm,
+    scheme.cutLengthMm,
     input.paperGsm,
     input.paperTonPrice,
   )
-
+  const wasteSheets = calcWasteSheets(input.orderSets)
   const printFaces = buildPrintFaces(
     scheme,
     input.orderSets,
-    plan.wasteSheets,
+    wasteSheets,
     input.commonBack ?? false,
   )
-
-  const paperCost = round2(plan.totalSheets * sheetPrice)
+  const paperCost = round2(scheme.totalSheets * sheetPrice)
   const printCost = calcPrintCostTotal(printFaces, setupFee, priceMid, priceHigh)
-  const finishCost = round2(
-    plan.orderSheets * sheetAreaSqm * input.surfacePricePerSqm,
-  )
-  const slitCost = round2(plan.orderSheets * input.slitPricePerSheet)
-
+  const noFinish = /^(无|不覆膜|不上油|none)$/i.test((input.finish ?? '').trim())
+  const finishCost = noFinish
+    ? 0
+    : round2(scheme.orderSheets * sheetAreaSqm * input.surfacePricePerSqm)
+  const slitCost = round2(scheme.orderSheets * input.slitPricePerSheet)
   const dieCost = round2(input.dieCost)
   const laborCost = round2(input.laborCost)
   const transportCost = round2(input.transportCost)
-
   const totalCost = round2(
-    paperCost +
-      printCost +
-      finishCost +
-      slitCost +
-      dieCost +
-      laborCost +
-      transportCost,
+    paperCost + printCost + finishCost + slitCost + dieCost + laborCost + transportCost,
   )
-  const costPerSet = input.orderSets > 0 ? round2(totalCost / input.orderSets) : 0
-
+  const schemeWithCost: ImpositionScheme = { ...scheme, estimatedTotalCost: totalCost }
+  const plan: ImpositionPlan = {
+    ...schemeWithCost,
+    cardWidthMm: input.cardWidthMm,
+    cardHeightMm: input.cardHeightMm,
+    wLayoutMm: (scheme.rotate90 ? input.cardHeightMm : input.cardWidthMm) + 2 * bleed,
+    lLayoutMm: (scheme.rotate90 ? input.cardWidthMm : input.cardHeightMm) + 2 * bleed,
+    wasteSheets,
+    schemes: [schemeWithCost],
+    defaultSchemeId: scheme.id,
+  }
   return {
     plan,
-    scheme,
-    schemes: plan.schemes,
-    orderSheets: plan.orderSheets,
-    printImpressions: plan.orderSheets,
+    scheme: schemeWithCost,
+    schemes: [schemeWithCost],
+    orderSheets: scheme.orderSheets,
+    printImpressions: scheme.orderSheets,
     printFaces,
-    debugSheets: plan.debugSheets,
-    totalSheets: plan.totalSheets,
+    debugSheets: scheme.debugSheets,
+    totalSheets: scheme.totalSheets,
     paperCost,
     printCost,
     finishCost,
@@ -226,8 +286,60 @@ export function calcCardCost(input: CardCostInput): CardCostResult {
     laborCost,
     transportCost,
     totalCost,
-    costPerSet,
+    costPerSet: round2(totalCost / input.orderSets),
     sheetPrice: round2(sheetPrice),
     sheetAreaSqm: round2(sheetAreaSqm * 10000) / 10000,
+    goodSheets: scheme.goodSheets,
+    productionWasteSheets: scheme.productionWasteSheets,
+    warnings,
+  }
+}
+
+export function calcCardCost(input: CardCostInput): CardCostResult {
+  const warnings = validateCardCostInput(input)
+  const schemes = enumerateImpositionSchemes({
+    cardWidthMm: input.cardWidthMm,
+    cardHeightMm: input.cardHeightMm,
+    cardsPerSet: input.cardsPerSet,
+    bleedPerSideMm: input.bleedPerSideMm ?? DEFAULT_BLEED_PER_SIDE_MM,
+    orderSets: input.orderSets,
+    commonBack: input.commonBack ?? false,
+    rotate90: input.rotate90,
+    rotationMode: input.rotationMode,
+    manualLayout: input.manualLayout,
+    manualCols: input.manualCols,
+    manualRows: input.manualRows,
+    schemeId: input.schemeId,
+  })
+  if (schemes.length === 0) throw new Error('无法在给定尺寸与机器限制下拼版')
+
+  // 全部候选统一算完整总成本后排序；调优纸规仅同价偏好，不截断候选池。
+  const evaluated = schemes
+    .map((scheme) => costForScheme(input, scheme, warnings))
+    .sort(
+      (a, b) =>
+        a.totalCost - b.totalCost ||
+        a.totalSheets - b.totalSheets ||
+        Number(b.scheme.tunedPreferred) - Number(a.scheme.tunedPreferred) ||
+        b.scheme.paperUtilization - a.scheme.paperUtilization ||
+        a.scheme.id.localeCompare(b.scheme.id),
+    )
+
+  const selected = input.schemeId
+    ? evaluated.find((r) => r.scheme.id === input.schemeId)
+    : evaluated[0]
+  if (!selected) throw new Error('所选拼版方案不存在或已被支配剪枝，请重新选择')
+
+  const display = evaluated.slice(0, 12)
+  if (!display.some((r) => r.scheme.id === selected.scheme.id)) display.push(selected)
+  const displaySchemes = display.map((r) => r.scheme)
+  return {
+    ...selected,
+    schemes: displaySchemes,
+    plan: {
+      ...selected.plan,
+      schemes: displaySchemes,
+      defaultSchemeId: evaluated[0].scheme.id,
+    },
   }
 }

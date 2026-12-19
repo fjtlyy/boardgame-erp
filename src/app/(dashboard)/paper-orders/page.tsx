@@ -19,11 +19,15 @@ export default async function PaperOrdersPage(props: {
   const field = get('field') as 'code' | 'plate_name' | 'order_date' | undefined
   const q = get('q')
   const customerId = get('customerId')
+  const status = get('status')
+  const source = get('source')
 
   const orders = await listPaperOrders({
     q: q || undefined,
     field: field && q ? field : undefined,
     customerId: customerId || undefined,
+    status: status || undefined,
+    source: source || undefined,
   })
   const customers = await listCustomers()
 
@@ -36,6 +40,8 @@ export default async function PaperOrdersPage(props: {
         initialQ={q}
         initialField={field}
         initialCustomerId={customerId}
+        initialStatus={status}
+        initialSource={source}
       />
     </main>
   )
@@ -46,7 +52,7 @@ function PageHeader() {
     <div className="flex items-center justify-between gap-4">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">订纸工单</h1>
-        <p className="text-sm text-muted-foreground">订纸与印刷生产工单</p>
+        <p className="text-sm text-muted-foreground">订单卡牌自动生成草稿（历史优先/成本候选），确认后下单；也可手工新建</p>
       </div>
       <div className="flex items-center gap-2">
         <Button variant="outline" size="sm" asChild>

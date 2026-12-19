@@ -34,6 +34,9 @@ import { OrderFilesPanel } from './OrderFilesPanel'
 import { OrderStatusPanel } from './OrderStatusPanel'
 import { ShipmentInvoiceActions } from './ShipmentInvoiceActions'
 import { SubContractRowActions } from './SubContractRowActions'
+import { OrderPaperOrdersPanel } from './OrderPaperOrdersPanel'
+import { listPaperOrders } from '@/server/paper-orders'
+import { resolveComponentKind } from '@/lib/component-kind'
 
 export const dynamic = 'force-dynamic'
 
@@ -51,6 +54,15 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     filesMigrated = false
   }
   const fileSettings = await getOrderFileSettings()
+  let orderPaperOrders: Awaited<ReturnType<typeof listPaperOrders>> = []
+  try {
+    orderPaperOrders = await listPaperOrders({ orderId: id })
+  } catch {
+    orderPaperOrders = []
+  }
+  const cardComponentCount = order.components.items.filter(
+    (it) => resolveComponentKind({ type: it.type, kindCode: it.kindCode, alias: it.alias, values: it.values }).kindCode === 'card',
+  ).length
   const missingFiles = filesMigrated ? await missingComponentLabelsForOrder(id, order.status) : []
 
   // 订单行投影：部件 → 商品库 product_id（整商品外发按 ID 认领身份）
@@ -218,6 +230,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           )}
         </CardContent>
       </Card>
+
+      <OrderPaperOrdersPanel orderId={order.id} paperOrders={orderPaperOrders} cardCount={cardComponentCount} />
 
       <Card>
         <CardHeader>
