@@ -6,6 +6,7 @@
 
 import { isOrderOverdue } from './delivery-board'
 import { ORDER_STATUS_LABELS, type OrderStatus } from './order-status-workflow'
+import { assessProgress, isUnpaidOrderStatus, orderProgressStage, type ProgressHealth } from './progress-dashboard'
 
 /** 导图订单节点所需的最小字段（订单列表与助手查询卡片都能映射过来） */
 export type MindmapOrder = {
@@ -23,6 +24,8 @@ export type MindmapOrder = {
   /** 金额仅订单列表场景传入（列表本来就显示）；助手场景不传，导图不显示 */
   currency?: string
   totalAmount?: number | null
+  /** 阶段停留近似（订单列表传 updatedAt）；缺失时只按交期判定 */
+  progressStageSince?: string | null
 }
 
 /** 助手查询卡片 → 导图节点（不带金额；旧缓存卡片缺 status 时逾期判定自动跳过） */
@@ -159,6 +162,16 @@ export function isMindmapOrderOverdue(order: MindmapOrder, today: string): boole
     },
     today,
   )
+}
+
+/** 与控制台同一套红黄绿：逾期红，临期/卡住/未收款黄，其余绿 */
+export function mindmapOrderHealth(order: MindmapOrder, today: string): ProgressHealth {
+  const stage = orderProgressStage(order.status)
+  if (!stage) return 'green'
+  return assessProgress({
+    today, dueDate: order.expectedShipDate, stageSince: order.progressStageSince,
+    active: stage !== 'paid', unpaid: isUnpaidOrderStatus(order.status),
+  }).health
 }
 
 export type MindmapOrderSort = 'default' | 'overdue_first' | 'ship_date' | 'sets_desc'
@@ -1418,7 +1431,7 @@ export function buildMindmapExportSvg(input: {
       const o = op.order
       const isSelected = o.id === input.selectedId
       const isOrderHighlighted = isSelected || isGroupSelected
-      const overdue = isMindmapOrderOverdue(o, input.today)
+      const health = mindmapOrderHealth(o, input.today)
       lines.push(
         `<path d="${svgBezier(g.groupX + g.groupW, gp.centerY, g.orderX, isSelected ? op.centerY : op.blockY + g.orderH / 2)}" fill="none" stroke="${isGroupSelected ? goldStroke : color}" stroke-width="${isOrderHighlighted ? 2.8 : 1.8}" opacity="${focusing && !isOrderHighlighted ? '0.16' : '0.8'}"/>`,
       )
@@ -1426,9 +1439,11 @@ export function buildMindmapExportSvg(input: {
         ? '#38bdf8'
         : isGroupSelected
           ? '#fcd34d'
-          : overdue
+          : health === 'red'
             ? '#f43f5e'
-            : '#334155'
+            : health === 'amber'
+              ? '#f59e0b'
+              : '#10b981'
       const oy = op.nodeY
       const amountLine =
         isSelected && input.showAmount && o.totalAmount != null
@@ -1437,7 +1452,7 @@ export function buildMindmapExportSvg(input: {
       boxes.push(
         `<g opacity="${focusing && !isOrderHighlighted ? '0.32' : '1'}">` +
           `<rect x="${g.orderX}" y="${oy}" width="${g.orderW}" height="${op.nodeH}" rx="12" fill="${cardBg}" stroke="${stroke}" stroke-width="${isSelected ? 2.2 : 1.3}"/>` +
-          `<text x="${g.orderX + 14}" y="${oy + 21}" fill="#94a3b8" font-size="10.5">${escapeXml(o.code)} · ${escapeXml(o.statusLabel)}${overdue ? ' [逾期]' : ''}</text>` +
+          `<text x="${g.orderX + 14}" y="${oy + 21}" fill="#94a3b8" font-size="10.5">${escapeXml(o.code)} · ${escapeXml(o.statusLabel)}${health === 'red' ? ' [逾期]' : health === 'amber' ? ' [需关注]' : ''}</text>` +
           `<text x="${g.orderX + 14}" y="${oy + 40}" fill="#f8fafc" font-size="13" font-weight="700">${escapeXml(clipText(o.title, 20))}</text>` +
           (isSelected
             ? `<text x="${g.orderX + 14}" y="${oy + 68}" fill="#cbd5e1" font-size="11">客户：${escapeXml(clipText(o.customerName, 18))}</text>` +

@@ -17,6 +17,7 @@ import type { MindmapOrder } from '@/lib/order-mindmap'
 import { ORDER_STATUS_LABELS, orderStatusBadgeVariant, type OrderStatus } from '@/lib/order-status-workflow'
 import { mindmapPageNotice, paginationMeta } from '@/lib/pagination'
 import { listOrdersPage, type OrderListFilter } from '@/server/orders'
+import { ORDER_PROGRESS_STAGES, type OrderProgressStage, type ProgressAlert } from '@/lib/progress-dashboard'
 
 import { OrdersView } from './OrdersView'
 
@@ -59,6 +60,10 @@ export default async function OrdersListPage(props: {
     partialUnfinished: isOn('partialUnfinished'),
     missingShipDate: isOn('missingShipDate'),
     subcontractDueSoon: isOn('subcontractDueSoon'),
+    progressStage: ORDER_PROGRESS_STAGES.some((x) => x.key === get('progressStage'))
+      ? (get('progressStage') as OrderProgressStage) : undefined,
+    progressAlert: (['overdue','due3','stuck7','missing_artwork','unpaid'] as const)
+      .includes(get('progressAlert') as ProgressAlert) ? (get('progressAlert') as ProgressAlert) : undefined,
   }
   const hasFilter =
     !!keyword ||
@@ -79,7 +84,9 @@ export default async function OrdersListPage(props: {
     !!filter.deliveryDueSoon ||
     !!filter.partialUnfinished ||
     !!filter.missingShipDate ||
-    !!filter.subcontractDueSoon
+    !!filter.subcontractDueSoon ||
+    !!filter.progressStage ||
+    !!filter.progressAlert
 
   const pageResult = await listOrdersPage(filter, get('page'), get('pageSize'))
   const orders = pageResult.orders
@@ -121,6 +128,8 @@ export default async function OrdersListPage(props: {
   if (filter.partialUnfinished) activeFilters.push('批次未发完')
   if (filter.missingShipDate) activeFilters.push('未填预计出货日')
   if (filter.subcontractDueSoon) activeFilters.push('子合同临近交付')
+  if (filter.progressStage) activeFilters.push('进度阶段=' + (ORDER_PROGRESS_STAGES.find((x) => x.key === filter.progressStage)?.label ?? filter.progressStage))
+  if (filter.progressAlert) activeFilters.push('进度异常=' + ({overdue:'已逾期',due3:'3天内交期',stuck7:'卡住超7天',missing_artwork:'缺印刷稿',unpaid:'未收款'} as const)[filter.progressAlert])
 
   return (
     <main className="mx-auto w-full max-w-6xl px-4 py-6 md:px-8 space-y-6">
@@ -224,6 +233,7 @@ export default async function OrdersListPage(props: {
             subContractsDelivered: o.subContractsDelivered,
             currency: o.currency,
             totalAmount: o.totalAmount,
+            progressStageSince: o.updatedAt,
           }),
         )}
         centerTitle={activeFilters.length > 0 ? '筛选结果' : '订单列表'}

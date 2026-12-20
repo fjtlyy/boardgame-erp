@@ -16,6 +16,7 @@ import {
   orderAmountBelowAllocatedError,
 } from '@/lib/db-audit-batch1'
 import { normalizePagination, paginationMeta } from '@/lib/pagination'
+import type { OrderProgressStage, ProgressAlert } from '@/lib/progress-dashboard'
 import { redactActionError } from '@/lib/server-errors'
 import { sortBomItemsWithinProducts } from '@/lib/sort-components'
 
@@ -571,6 +572,8 @@ export type OrderListFilter = {
   missingShipDate?: boolean
   /** 生产看板：子合同交付日在提醒提前天数内 */
   subcontractDueSoon?: boolean
+  progressStage?: OrderProgressStage
+  progressAlert?: ProgressAlert
   minSets?: number
   maxSets?: number
   minCardsPerSet?: number
@@ -628,6 +631,33 @@ async function buildOrderListWhere(filter?: OrderListFilter): Promise<{ where: s
     if (filter.minCardsPerSet != null) conds.push(`(it->'values'->>'quantity')::numeric >= ${P(filter.minCardsPerSet)}`)
     if (filter.maxCardsPerSet != null) conds.push(`(it->'values'->>'quantity')::numeric <= ${P(filter.maxCardsPerSet)}`)
     where.push(`EXISTS (SELECT 1 FROM erp.orders oo, jsonb_array_elements(COALESCE(oo.components->'items','[]'::jsonb)) it WHERE oo.id=o.id AND it->>'type'='card' AND (it->'values'->>'quantity') ~ '^[0-9]+(\.[0-9]+)?$' AND ${conds.join(' AND ')})`)
+  }
+  if (filter?.progressStage) {
+    const sampleExists = (statuses: string[]) =>
+      `EXISTS (SELECT 1 FROM erp.sample_orders ps WHERE ps.order_id=o.id AND ps.status = ANY(${P(statuses)}))`
+    const stageWhere: Record<OrderProgressStage, () => string> = {
+      confirm: () => `o.status::text='draft'`,
+      sample_pending: () => `o.status::text='confirmed' AND ${sampleExists(['pending','sampling'])}`,
+      sample_confirm: () => `o.status::text='confirmed' AND ${sampleExists(['shipped'])}`,
+      production: () => `(o.status::text IN ('in_production','in_rework') OR (o.status::text='confirmed' AND NOT ${sampleExists(['pending','sampling','shipped'])}))`,
+      qc: () => `o.status::text='production_complete_awaiting_qc'`,
+      awaiting_ship: () => `o.status::text IN ('qc_passed_awaiting_stock_in','partially_stocked_awaiting_shipment','stocked_awaiting_shipment')`,
+      shipped: () => `o.status::text IN ('partially_shipped','partially_completed_awaiting_payment','fully_shipped_awaiting_payment','partially_paid','shipped')`,
+      paid: () => `o.status::text IN ('paid_awaiting_tax_refund','tax_refund_in_progress','order_archived')`,
+    }
+    where.push(`(${stageWhere[filter.progressStage]()})`)
+  }
+  if (filter?.progressAlert) {
+    const active = `o.status::text NOT IN ('closed','cancelled','paid_awaiting_tax_refund','tax_refund_in_progress','order_archived')`
+    const due = `(SELECT COALESCE(po.progress_expected_at,po.expected_ship_date) FROM erp.orders po WHERE po.id=o.id)`
+    const alertWhere: Record<ProgressAlert,string> = {
+      overdue: `${active} AND ${due} IS NOT NULL AND ${due} < current_date`,
+      due3: `${active} AND ${due} BETWEEN current_date AND current_date + 3`,
+      stuck7: `${active} AND EXISTS (SELECT 1 FROM erp.orders po WHERE po.id=o.id AND po.progress_stage_since <= now() - interval '7 days')`,
+      missing_artwork: `o.status::text IN ('confirmed','in_production','in_rework','production_complete_awaiting_qc','qc_passed_awaiting_stock_in','partially_stocked_awaiting_shipment','stocked_awaiting_shipment') AND NOT EXISTS (SELECT 1 FROM erp.order_files f WHERE f.order_id=o.id AND f.category='artwork' AND f.is_current AND f.version_status='confirmed' AND f.deleted_at IS NULL)`,
+      unpaid: `o.status::text IN ('partially_completed_awaiting_payment','fully_shipped_awaiting_payment','partially_paid')`,
+    }
+    where.push(`(${alertWhere[filter.progressAlert]})`)
   }
   if (filter?.unshipped) {
     where.push(`o.shipped_sets < o.total_sets`)

@@ -42,6 +42,7 @@ import {
   filterMindmapOrders,
   groupMindmapOrders,
   isMindmapOrderOverdue,
+  mindmapOrderHealth,
   firstMindmapLeafChain,
   firstMindmapOpenLeafIds,
   mindmapHierarchyTrail,
@@ -1056,6 +1057,7 @@ export function OrderMindmap({
       const isFirstOrder = orderIndex === 0 && (isGroupSelected || isFirstGroup) && !isSelected
       const isOrderHighlighted = isSelected || isGroupSelected || isFirstOrder
       const overdue = isMindmapOrderOverdue(order, today)
+      const health = mindmapOrderHealth(order, today)
       const pathToOrderD = bezier(
         G.groupX + G.groupW,
         placement.centerY,
@@ -1464,6 +1466,8 @@ export function OrderMindmap({
                   : 'border-slate-600/70 bg-slate-900/82 shadow-[0_8px_22px_rgba(2,6,23,0.45),inset_0_1px_0_rgba(255,255,255,0.1)] hover:-translate-y-0.5 hover:border-sky-400/75 hover:bg-slate-900/95',
             isFirstOrder && 'border-sky-400/80 shadow-[0_0_18px_rgba(56,189,248,0.25)]',
             overdue && !isSelected && 'mm-overdue-pulse border-rose-500/80',
+            health === 'amber' && !isSelected && 'border-amber-500/80',
+            health === 'green' && !isSelected && !isGroupSelected && 'border-emerald-600/50',
           )}
           style={{
             left: G.orderX,
@@ -1506,6 +1510,10 @@ export function OrderMindmap({
             {overdue ? (
               <span className="inline-flex items-center rounded-md border border-rose-400/50 bg-rose-500/30 px-1.5 py-px text-[10px] font-bold text-rose-100">
                 逾期
+              </span>
+            ) : health === 'amber' ? (
+              <span className="inline-flex items-center rounded-md border border-amber-400/50 bg-amber-500/25 px-1.5 py-px text-[10px] font-bold text-amber-100">
+                需关注
               </span>
             ) : null}
           </div>

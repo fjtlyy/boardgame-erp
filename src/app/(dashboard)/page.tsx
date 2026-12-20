@@ -34,6 +34,8 @@ import {
 } from '@/server/dashboard'
 
 import { AssistantPanel } from './AssistantPanel'
+import { ProgressSection } from './ProgressSection'
+import { getProgressDashboard } from '@/server/progress-dashboard'
 
 export const dynamic = 'force-dynamic'
 
@@ -77,6 +79,7 @@ export default async function HomePage(props: {
   } catch {
     missingFileOrders = []
   }
+  const progress = await getProgressDashboard().catch(() => null)
   const { board } = data
   const { settings, counts } = board
   const totalOrders = data.statusBuckets.reduce((n, b) => n + b.count, 0)
@@ -201,6 +204,8 @@ export default async function HomePage(props: {
       ) : null}
 
       <AssistantPanel isAdmin={data.isAdmin} />
+
+      {progress ? <ProgressSection data={progress} /> : null}
 
       <section aria-label="关键指标" className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
         {kpis.map((k) => (
