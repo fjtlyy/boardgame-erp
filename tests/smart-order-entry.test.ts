@@ -514,3 +514,51 @@ describe('第二轮实测回归：游戏名称标签/连续逗号句式/材质�
     expect(merged.fields.products.map((p) => p.card.sizeMm)).toEqual(['74 x 105', '74 x 105'])
   })
 })
+
+describe('整句多游戏规格分段与防编造回归', () => {
+  const TEXT =
+    '创建一个订单，订单客人名字叫 Tiffany。游戏名称分别为 ABC 和 BCD。ABC 的盒子为天地盒，尺寸 100×100×100。四色印刷。表面哑膜，卡牌尺寸为55×55，四色印刷，每套卡牌张数为 80 张。统一背面，上卡牌亮油。说明书尺寸为 100×100。对折 128 克铜版纸，四色双面印刷。游戏 BCD 盒子为白卡插，两头插盒子，尺寸为 50×100×30。材质为 400 克白卡，四色印刷亮膜。卡牌为 45×95。每套数量为 40 张，材质为 300 克铜版纸。统一背面，卡牌亮油。金额 USD 3500，预计出货 2027-01-15。'
+  const customers = [{ id: 'cust-t', code: 'TIF', name: 'Tiffany' }]
+
+  it('按游戏绑定盒卡说明书，未给套数不编造，用户给金额交期保留', () => {
+    const { fields, sources, warnings } = parseOrderTextByRules(TEXT, { customers, now: NOW })
+    expect(fields.customerId).toBe('cust-t')
+    expect(fields.products.map((p) => p.name)).toEqual(['ABC', 'BCD'])
+    expect(fields.products.map((p) => p.sets)).toEqual([null, null])
+    expect(fields.totalAmount).toBe(3500)
+    expect(fields.currency).toBe('USD')
+    expect(fields.expectedShipDate).toBe('2027-01-15')
+    expect(fields.products[0].box).toMatchObject({ boxType: '天地盒', outerSizeMm: '100x100x100', finish: '哑膜' })
+    expect(fields.products[0].card).toMatchObject({ sizeMm: '55 x 55', quantity: 80, finish: '亮油', cardBackMode: 'same' })
+    expect(fields.products[0].manual).toMatchObject({ sizeMm: '100 x 100', fold: '对折', paperWeight: 128, paperType: '128g铜版纸' })
+    expect(fields.products[1].box).toMatchObject({ outerSizeMm: '50x100x30', outerPaper: '400g白卡纸', paperWeight: 400, finish: '亮膜' })
+    expect(fields.products[1].box.boxType).toContain('两头插')
+    expect(fields.products[1].card).toMatchObject({ sizeMm: '45 x 95', quantity: 40, paperType: '300g铜版纸', paperWeight: 300, finish: '亮油', cardBackMode: 'same' })
+    expect(fields.products[1].manual.sizeMm).toBeNull()
+
+    const draft = buildProductsDraft(fields, sources, null)
+    expect(draft.products.map((p) => p.sets)).toEqual([0, 0])
+    expect(draft.warnings.join()).toContain('套数待填写')
+    expect(draft.products[1].components.find((c) => c.type === 'card')?.values).toMatchObject({ quantity: 40, sizeMm: '45 x 95' })
+    expect(draft.products[1].components.some((c) => c.kindCode === 'manual')).toBe(false)
+    expect(warnings.join()).not.toContain('3500')
+  })
+
+  it('模型编造套数和串规格被丢弃，用户给的金额交期保留', () => {
+    const base = parseOrderTextByRules(TEXT, { customers, now: NOW })
+    const merged = mergeLlmOutput(base, {
+      currency: 'USD', totalAmount: 3500, expectedShipDate: '2027-01-15',
+      products: [
+        { name: 'ABC', sets: 1000 },
+        { name: 'BCD', sets: 1000, card: { quantity: 54, sizeMm: '55 x 55' }, box: { outerSizeMm: '100x100x100' }, manual: { sizeMm: '100 x 100' } },
+      ],
+    }, TEXT, customers)
+    expect(merged.fields.totalAmount).toBe(3500)
+    expect(merged.fields.currency).toBe('USD')
+    expect(merged.fields.expectedShipDate).toBe('2027-01-15')
+    expect(merged.fields.products.map((p) => p.sets)).toEqual([null, null])
+    expect(merged.fields.products[1].card).toMatchObject({ quantity: 40, sizeMm: '45 x 95' })
+    expect(merged.fields.products[1].box.outerSizeMm).toBe('50x100x30')
+    expect(merged.fields.products[1].manual.sizeMm).toBeNull()
+  })
+})

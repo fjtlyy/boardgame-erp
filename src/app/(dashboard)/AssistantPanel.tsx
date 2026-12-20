@@ -932,7 +932,7 @@ function ReplyCard({
           {reply.draft.products.map((prod, i) => (
             <li key={i} className="rounded-md bg-background px-3 py-2 text-sm">
               <span className="font-medium">{prod.name ?? '未命名商品'}</span>
-              <span className="text-muted-foreground"> · {prod.sets.toLocaleString()} 套</span>
+              <span className="text-muted-foreground"> · {prod.sets > 0 ? `${prod.sets.toLocaleString()} 套` : '套数待填写'}</span>
               {prod.components.length > 0 ? (
                 <span className="block text-xs text-muted-foreground">
                   {prod.components.map((c) => componentSummary(c)).join(' + ')}
@@ -1171,7 +1171,7 @@ function ImportPreviewCard({
               {preview.draft.products.map((prod, i) => (
                 <li key={i} className="rounded-md bg-background px-3 py-2 text-sm">
                   <span className="font-medium">{prod.name ?? '未命名商品'}</span>
-                  <span className="text-muted-foreground"> · {prod.sets.toLocaleString()} 套</span>
+                  <span className="text-muted-foreground"> · {prod.sets > 0 ? `${prod.sets.toLocaleString()} 套` : '套数待填写'}</span>
                   {prod.components.length > 0 ? (
                     <span className="block text-xs text-muted-foreground">
                       {prod.components.map((c) => componentSummary(c)).join(' + ')}

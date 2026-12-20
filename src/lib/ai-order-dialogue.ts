@@ -23,6 +23,11 @@ export const OrderDialogueStateSchema = z.object({
   customerName: z.string().max(200).nullable(),
   gameName: z.string().max(200).nullable(),
   sets: z.number().int().positive().max(10_000_000).nullable(),
+  /** 多游戏逐个套数；旧状态无此字段时默认空，兼容续接 */
+  games: z.array(z.object({
+    name: z.string().min(1).max(200),
+    sets: z.number().int().positive().max(10_000_000).nullable(),
+  })).max(50).default([]),
   componentsText: z.string().max(2000).nullable(),
   deliveryText: z.string().max(200).nullable(),
   amountText: z.string().max(200).nullable(),
@@ -40,6 +45,7 @@ export function emptyDialogue(): OrderDialogueState {
     customerName: null,
     gameName: null,
     sets: null,
+    games: [],
     componentsText: null,
     deliveryText: null,
     amountText: null,
@@ -54,8 +60,10 @@ const OPTIONAL: ReadonlySet<OrderDialogueStep> = new Set(['components', 'deliver
 export function stepValue(s: OrderDialogueState, step: OrderDialogueStep): string | number | null {
   switch (step) {
     case 'customer': return s.customerName
-    case 'game': return s.gameName
-    case 'sets': return s.sets
+    case 'game': return s.games.length ? s.games.map((g) => g.name).join('、') : s.gameName
+    case 'sets': return s.games.length
+      ? (s.games.every((g) => g.sets !== null) ? s.games.map((g) => `${g.name} ${g.sets} 套`).join('，') : null)
+      : s.sets
     case 'components': return s.componentsText
     case 'delivery': return s.deliveryText
     case 'amount': return s.amountText
@@ -87,7 +95,10 @@ export function dialogueProgressLines(s: OrderDialogueState): string[] {
   }
   return ORDER_DIALOGUE_STEPS.map((step) => {
     const v = stepValue(s, step)
-    const shown = v !== null ? String(v) : s.skipped.includes(step) ? '已跳过' : '待填写'
+    const shown = v !== null ? String(v)
+      : step === 'sets' && s.games.some((g) => g.sets !== null)
+        ? s.games.map((g) => `${g.name} ${g.sets ?? '待填写'}${g.sets ? ' 套' : ''}`).join('，')
+        : s.skipped.includes(step) ? '已跳过' : '待填写'
     return `${label[step]}：${shown}`
   })
 }
@@ -103,7 +114,79 @@ const SKIP_RE = /^(跳过|没有|无|暂无|不填|以后再说)[。.!！]?$/
 const BACK_RE = /^(改上一项|上一项|返回上一步|上一步)[。.!！]?$/
 
 function cleanAnswer(text: string): string {
-  return text.trim().replace(/^(客户|客人|游戏|名称|套数|数量|交期|金额|备注)(是|叫|:|：)\s*/, '').trim()
+  return text.trim()
+    .replace(/^(?:客人的名称|客户的名称|客户名称|客人名称|客户|客人|游戏的话|游戏的名称|游戏名称|游戏|名称|套数|数量|交期|金额|备注)(?:是|叫|为|:|：)?\s*/, '')
+    .replace(/[。.!！]+$/, '').trim()
+}
+
+export function cleanCustomerName(text: string): string {
+  return cleanAnswer(text).replace(/^(?:叫|是)\s*/, '').trim()
+}
+
+/** 清洗并拆分游戏名：「游戏的话是 POP 加 OG」→ [POP, OG]；带套数时一并带出 */
+export function parseGameAnswer(text: string): { name: string; sets: number | null }[] {
+  const cleaned = cleanAnswer(text)
+  const parts = cleaned.split(/\s*(?:加|和|与|、|,|，|\+|\/|;)\s*/).map((x) => x.trim()).filter(Boolean)
+  const out: { name: string; sets: number | null }[] = []
+  for (const part of parts) {
+    const m = part.match(/^(.+?)\s*(\d[\d,]*(?:\.\d+)?)\s*(万|千)?\s*(?:套|sets?|units?)$/i)
+    const name = cleanAnswer(m ? m[1] : part)
+    if (!name || /^(?:套|sets?)$/i.test(name)) continue
+    if (!out.some((g) => g.name.toLowerCase() === name.toLowerCase())) {
+      out.push({ name, sets: m ? parseSetsAnswer(`${m[2]}${m[3] ?? ''}套`) : null })
+    }
+  }
+  return out
+}
+
+function syncLegacyGameFields(s: OrderDialogueState) {
+  s.gameName = s.games.length ? s.games.map((g) => g.name).join('、') : null
+  s.sets = s.games.length === 1 ? s.games[0].sets : null
+}
+
+/** 解析逐游戏套数；返回错误文案表示歧义/缺项，不猜 */
+export function applySetsAnswer(s: OrderDialogueState, value: string): string | null {
+  if (!s.games.length) {
+    const sets = parseSetsAnswer(value)
+    if (!sets) return '套数要填正整数，例如 5000 套。要做多少套？'
+    s.sets = sets
+    return null
+  }
+  const each = value.match(/各\s*(\d[\d,]*(?:\.\d+)?)\s*(万|千)?\s*(?:套|sets?|units?)/i)
+  if (each) {
+    const sets = parseSetsAnswer(`${each[1]}${each[2] ?? ''}套`)
+    if (!sets) return '套数要填正整数，例如各 5000 套。'
+    s.games.forEach((g) => { g.sets = sets })
+    syncLegacyGameFields(s)
+    return null
+  }
+  const pairs = [...value.matchAll(/([^,，、;；]+?)\s*(\d[\d,]*(?:\.\d+)?)\s*(万|千)?\s*(?:套|sets?|units?)/gi)]
+    .map((m) => ({ name: cleanAnswer(m[1]), sets: parseSetsAnswer(`${m[2]}${m[3] ?? ''}套`) }))
+    .filter((x) => x.name && x.sets)
+  if (pairs.length) {
+    const unknown = pairs.filter((x) => !s.games.some((g) => g.name.toLowerCase() === x.name.toLowerCase()))
+    if (unknown.length) {
+      return `套数里有未在游戏清单中的名称「${unknown.map((x) => x.name).join('、')}」，请确认游戏名称，或先修改游戏为 ${s.games.map((g) => g.name).join('、')}。`
+    }
+    for (const pair of pairs) {
+      const game = s.games.find((g) => g.name.toLowerCase() === pair.name.toLowerCase())!
+      game.sets = pair.sets
+    }
+    const missing = s.games.filter((g) => g.sets === null)
+    syncLegacyGameFields(s)
+    if (missing.length) return `还缺 ${missing.map((g) => g.name).join('、')} 的套数，请按「${missing[0].name} 3000 套」这样回复。`
+    return null
+  }
+  const single = parseSetsAnswer(value)
+  if (single && s.games.length === 1) {
+    s.games[0].sets = single
+    syncLegacyGameFields(s)
+    return null
+  }
+  if (single) {
+    return `有 ${s.games.length} 个游戏（${s.games.map((g) => g.name).join('、')}），请逐个说套数，例如「${s.games.map((g, i) => `${g.name} ${i === 0 ? single : 3000} 套`).join('，')}」；相同可说「各 ${single} 套」。`
+  }
+  return `套数要逐游戏填，例如「${s.games.map((g) => `${g.name} 5000 套`).join('，')}」。`
 }
 
 export function parseSetsAnswer(text: string): number | null {
@@ -117,7 +200,7 @@ export function parseSetsAnswer(text: string): number | null {
 export function advanceDialogue(state: OrderDialogueState, rawAnswer: string): DialogueAdvance {
   const answer = rawAnswer.trim()
   if (CANCEL_RE.test(answer)) return { kind: 'cancelled' }
-  const s: OrderDialogueState = { ...state, skipped: [...state.skipped], sourceNotes: [...state.sourceNotes] }
+  const s: OrderDialogueState = { ...state, games: (state.games ?? []).map((g) => ({ ...g })), skipped: [...state.skipped], sourceNotes: [...state.sourceNotes] }
 
   // 修改指定项：「修改客户为 X」「套数改成 5000」
   const edit = answer.match(/^(?:修改|改)(客户|客人|游戏|套数|数量|规格|交期|金额|备注)(?:为|成|:|：)?\s*(.+)$/)
@@ -146,8 +229,8 @@ export function advanceDialogue(state: OrderDialogueState, rawAnswer: string): D
 function setStep(s: OrderDialogueState, step: OrderDialogueStep, value: string | number | null) {
   switch (step) {
     case 'customer': s.customerName = value as string | null; break
-    case 'game': s.gameName = value as string | null; break
-    case 'sets': s.sets = value as number | null; break
+    case 'game': s.gameName = value as string | null; if (value === null) s.games = []; break
+    case 'sets': s.sets = value as number | null; if (value === null) s.games.forEach((g) => { g.sets = null }); break
     case 'components': s.componentsText = value as string | null; break
     case 'delivery': s.deliveryText = value as string | null; break
     case 'amount': s.amountText = value as string | null; break
@@ -167,10 +250,17 @@ function applyAnswer(s: OrderDialogueState, answer: string): DialogueAdvance {
   }
   const value = cleanAnswer(answer)
   if (!value) return { kind: 'invalid', state: s, message: `没听清。${STEP_QUESTIONS[step]}` }
-  if (step === 'sets') {
-    const sets = parseSetsAnswer(value)
-    if (!sets) return { kind: 'invalid', state: s, message: '套数要填正整数，例如 5000 套。要做多少套？' }
-    s.sets = sets
+  if (step === 'customer') {
+    s.customerName = cleanCustomerName(answer).slice(0, 200)
+    if (!s.customerName) return { kind: 'invalid', state: s, message: `没听清。${STEP_QUESTIONS[step]}` }
+  } else if (step === 'game') {
+    const games = parseGameAnswer(answer)
+    if (!games.length) return { kind: 'invalid', state: s, message: `没听清。${STEP_QUESTIONS[step]}` }
+    s.games = games
+    syncLegacyGameFields(s)
+  } else if (step === 'sets') {
+    const err = applySetsAnswer(s, value)
+    if (err) return { kind: 'invalid', state: s, message: err }
   } else if (step === 'amount' && !/\d/.test(value)) {
     return { kind: 'invalid', state: s, message: '金额要带数字，例如 USD 12000；不填可回复「跳过」。' }
   } else {
@@ -192,6 +282,7 @@ export function dialogueFromKnown(known: {
   customerName?: string | null
   gameName?: string | null
   sets?: number | null
+  games?: { name: string; sets: number | null }[]
   componentsText?: string | null
   deliveryText?: string | null
   amountText?: string | null
@@ -199,9 +290,13 @@ export function dialogueFromKnown(known: {
   sourceNotes?: string[]
 }): OrderDialogueState {
   const s = emptyDialogue()
-  s.customerName = known.customerName ?? null
-  s.gameName = known.gameName ?? null
-  s.sets = known.sets ?? null
+  s.customerName = known.customerName ? cleanCustomerName(known.customerName) : null
+  s.games = known.games?.length
+    ? known.games.map((g) => ({ name: cleanAnswer(g.name), sets: g.sets })).filter((g) => g.name)
+    : known.gameName ? parseGameAnswer(known.gameName) : []
+  if (s.games.length === 1 && s.games[0].sets === null && known.sets) s.games[0].sets = known.sets
+  syncLegacyGameFields(s)
+  if (!s.games.length) { s.gameName = known.gameName ?? null; s.sets = known.sets ?? null }
   s.componentsText = known.componentsText ?? null
   s.deliveryText = known.deliveryText ?? null
   s.amountText = known.amountText ?? null
@@ -219,7 +314,9 @@ export function isDialogueComplete(s: OrderDialogueState): boolean {
 export function composeOrderSentence(s: OrderDialogueState): string {
   const parts = [
     s.customerName ? `给 ${s.customerName} 创建订单` : '创建订单',
-    s.gameName && s.sets ? `${s.gameName} ${s.sets} 套` : s.gameName ?? '',
+    s.games.length
+      ? s.games.map((g) => g.sets ? `${g.name} ${g.sets} 套` : g.name).join('，')
+      : s.gameName && s.sets ? `${s.gameName} ${s.sets} 套` : s.gameName ?? '',
     s.componentsText ?? '',
     s.deliveryText ? `预计出货 ${s.deliveryText}` : '',
     s.amountText ? `总金额 ${s.amountText}` : '',

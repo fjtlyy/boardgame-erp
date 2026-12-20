@@ -1494,7 +1494,7 @@ export function MobileChat({
                       </p>
                       {card.products.map((p, i) => (
                         <p key={i} className="text-xs">
-                          {p.name} {p.sets.toLocaleString()} 套
+                          {p.name} {p.sets > 0 ? `${p.sets.toLocaleString()} 套` : '套数待填写'}
                           {p.components.length ? `（${p.components.join(' + ')}）` : ''}
                         </p>
                       ))}

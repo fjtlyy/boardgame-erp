@@ -1083,7 +1083,10 @@ async function runDashboardAssistantInner(input: {
         const known = dialogueFromKnown({
           customerName: f0.customerNameHint,
           gameName: prod0?.name ?? f0.productName,
-          sets: prod0?.sets ?? f0.sets,
+          sets: prod0 && prod0.sets > 0 ? prod0.sets : f0.sets,
+          games: (draft.products?.length ? draft.products : prod0 ? [prod0] : [])
+            .filter((prod) => prod.name)
+            .map((prod) => ({ name: prod.name!, sets: prod.sets > 0 ? prod.sets : null })),
           componentsText: hasSpec ? text : null,
           deliveryText: f0.expectedShipDate,
           amountText: f0.totalAmount ? `${f0.currency ?? ''} ${f0.totalAmount}`.trim() : null,
@@ -1112,7 +1115,7 @@ async function runDashboardAssistantInner(input: {
             })
             .join(' + ')
           const historyLabel = draft.sources[`products[${prodIndex}].history`]
-          return `${prod.name ?? '未命名商品'} ${prod.sets.toLocaleString()} 套${comps ? `（${comps}）` : ''}${historyLabel ? `〔${historyLabel}〕` : ''}`
+          return `${prod.name ?? '未命名商品'} ${prod.sets > 0 ? `${prod.sets.toLocaleString()} 套` : '套数待填写'}${comps ? `（${comps}）` : ''}${historyLabel ? `〔${historyLabel}〕` : ''}`
         })
         .join('；')
       const parts = [

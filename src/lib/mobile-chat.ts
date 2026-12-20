@@ -89,14 +89,14 @@ export function buildDraftCard(draft: SmartParseResult): DraftCard {
   if (!f.customerId) missing.push(f.customerNameHint ? `客户「${f.customerNameHint}」未匹配到已有客户` : '客户未识别')
   if (!f.title?.trim() && !products[0]?.name) missing.push('订单标题/商品名缺失')
   if (products.length === 0 || products.every((p) => p.components.length === 0)) missing.push('配件规格缺失')
-  if (products.some((p) => !Number.isInteger(p.sets) || p.sets < 1)) missing.push('套数不合法')
+  if (products.some((p) => !Number.isInteger(p.sets) || p.sets < 1)) missing.push('套数待填写')
   return {
     customerLabel: f.customerNameHint ?? (f.customerId ? '已匹配客户' : '未识别'),
     title: f.title?.trim() || products[0]?.name || '未命名订单',
     products,
     totalSets: products.reduce((n, p) => n + (p.sets || 0), 0),
     amountLabel:
-      f.totalAmount != null ? `${f.currency ?? 'USD'} ${f.totalAmount.toLocaleString()}` : null,
+      f.totalAmount != null ? `${f.currency ?? '币种待确认'} ${f.totalAmount.toLocaleString()}` : null,
     expectedShipDate: f.expectedShipDate,
     poNumber: f.poNumber,
     missing,
@@ -159,7 +159,7 @@ export function draftToOrderInput(
       customerId: f.customerId!,
       title: card.title.slice(0, 200),
       poNumber: f.poNumber?.slice(0, 64) ?? null,
-      currency: (f.currency ?? 'USD').slice(0, 3).toUpperCase(),
+      currency: (f.currency ?? '币种待确认').slice(0, 3).toUpperCase(),
       totalAmount: f.totalAmount,
       expectedShipDate: f.expectedShipDate,
       notes: `手机聊天一问一答确认建单 ${mobileChatMarker(idempotencyKey)}`,
