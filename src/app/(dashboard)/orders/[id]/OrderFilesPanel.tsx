@@ -111,7 +111,15 @@ export function OrderFilesPanel({
     }
   }
 
-  async function act(file: OrderFileRow, action: 'delete' | 'restore' | 'rollback') {
+  async function act(file: OrderFileRow, action: 'delete' | 'restore' | 'rollback' | 'confirm_version' | 'void_version') {
+    let extra: Record<string, unknown> = {}
+    if (action === 'confirm_version') {
+      const confirmedBy = window.prompt('客户确认人（必填）')?.trim()
+      if (!confirmedBy) return
+      if (!window.confirm('已勾选核对差异清单（条码/像素热力图为第二档，未检项请人工看）？')) return
+      extra = { confirmedBy, checkedDiff: true }
+    }
+    if (action === 'void_version' && !window.confirm(`作废 v${file.version}？`)) return
     if (action === 'delete' && !window.confirm(`删除「${file.fileName}」v${file.version}？\n软删除可恢复；删当前版时上一版自动成为当前版。`)) return
     const res =
       action === 'delete'
@@ -119,14 +127,14 @@ export function OrderFilesPanel({
         : await fetch(`/api/order-files/${file.id}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action }),
+            body: JSON.stringify({ action, ...extra }),
           })
     const data = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null
     if (!res.ok || !data?.ok) {
       toast.error(data?.error ?? '操作失败')
       return
     }
-    toast.success(action === 'delete' ? '已删除（可恢复）' : action === 'restore' ? '已恢复' : '已设为当前版')
+    toast.success(action === 'delete' ? '已删除（可恢复）' : action === 'restore' ? '已恢复' : action === 'confirm_version' ? '已确认生产版' : action === 'void_version' ? '已作废' : '已设为当前版')
     await refresh()
   }
 
@@ -413,7 +421,7 @@ function FileRow({
 }: {
   file: OrderFileRow
   isAdmin: boolean
-  onAct: (file: OrderFileRow, action: 'delete' | 'restore' | 'rollback') => Promise<void>
+  onAct: (file: OrderFileRow, action: 'delete' | 'restore' | 'rollback' | 'confirm_version' | 'void_version') => Promise<void>
 }) {
   const deleted = Boolean(file.deletedAt)
   return (
@@ -431,6 +439,7 @@ function FileRow({
           <span className="truncate text-sm font-medium">{file.fileName}</span>
           <Badge variant="secondary">{ORDER_FILE_CATEGORY_LABELS[file.category]}</Badge>
           <Badge variant={file.isCurrent && !deleted ? 'default' : 'outline'}>v{file.version}</Badge>
+          {file.category==='artwork' && <Badge variant={file.versionStatus==='confirmed'?'default':file.versionStatus==='draft'?'secondary':'destructive'}>{file.versionStatus==='confirmed'?'确认生产版':file.versionStatus==='draft'?'草稿待确认':'已作废'}</Badge>}
           {file.isReference && <Badge variant="outline">引用自 {file.sourceOrderCode ?? '来源订单'}</Badge>}
           {deleted && <Badge variant="destructive">已删除</Badge>}
         </div>
@@ -442,7 +451,16 @@ function FileRow({
           {file.uploadedByName && <> · {file.uploadedByName}</>}
           <> · {file.createdAt.slice(0, 16).replace('T', ' ')}</>
           {file.note && <> · {file.note}</>}
+          {file.changeNote && <> · 更新说明：{file.changeNote}</>}
+          {file.confirmedBy && <> · 客户确认：{file.confirmedBy} {file.confirmedAt?.slice(0,16).replace('T',' ')}</>}
+          {file.externalSourceUrl && <> · 源文件登记：{file.externalSourceUrl}</>}
         </p>
+        {file.diffSummary && file.diffSummary.length > 0 && (
+          <ul className="mt-1 list-disc pl-4 text-[11px] text-muted-foreground">
+            {file.diffSummary.map((d, i) => <li key={i}>{d.label}：{d.detail}</li>)}
+          </ul>
+        )}
+        {file.aiChangeSummary && <p className="mt-1 whitespace-pre-wrap text-[11px] text-muted-foreground">{file.aiChangeSummary}</p>}
       </div>
       <div className="flex shrink-0 items-center gap-1">
         {!deleted && (
@@ -460,7 +478,13 @@ function FileRow({
             </Button>
           </>
         )}
-        {isAdmin && !deleted && !file.isCurrent && (
+{isAdmin && !deleted && file.category==='artwork' && file.versionStatus==='draft' && (
+          <Button size="sm" variant="outline" onClick={() => void onAct(file, 'confirm_version')}>客户确认生产版</Button>
+        )}
+        {isAdmin && !deleted && file.category==='artwork' && file.versionStatus!=='void' && !file.isCurrent && (
+          <Button size="sm" variant="ghost" onClick={() => void onAct(file, 'void_version')}>作废</Button>
+        )}
+        {isAdmin && !deleted && !file.isCurrent && file.versionStatus!=='void' && (
           <Button size="sm" variant="ghost" onClick={() => void onAct(file, 'rollback')}>
             <RotateCcw className="size-3.5" /> 设为当前版
           </Button>

@@ -15,6 +15,9 @@
 #   BACKUP_KEEP_MIN         无论多旧至少保留的最新份数（默认 3，防长期停机后清光）
 #   BACKUP_RSYNC_TARGET     异地目标（rsync 语法，如 user@host:/path/）；未设=未启用异地
 #   BACKUP_RCLONE_TARGET    异地目标（rclone 语法，如 remote:bucket/path）；与 rsync 二选一
+#   ERP_FILE_STORE_DIR      印刷稿磁盘目录；设了则与 DB 同时间戳打包 tar 一起备份到 NAS
+#   BACKUP_NAS_TARGET       NAS 目标（rsync 语法，如 user@nas:/volume1/erp-backup/）；优先于 RSYNC_TARGET
+#   BACKUP_ALERT_WEBHOOK    失败告警 webhook URL（只走 env，不打印）
 #   BACKUP_OFFSITE_REQUIRED 1=异地同步失败视为备份失败（默认 0：本地备份已校验通过，
 #                           异地失败只告警不阻断部署；每日 cron 建议设 1 让失败显形）
 #
@@ -34,6 +37,19 @@ BACKUP_OFFSITE_REQUIRED="${BACKUP_OFFSITE_REQUIRED:-0}"
 
 err()  { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 warn() { printf 'WARNING: %s\n' "$*" >&2; }
+STATUS_FILE="${BACKUP_STATUS_FILE:-$BACKUP_DIR/backup-status.json}"
+write_status() { # $1=ok|failed $2=message
+  mkdir -p "$BACKUP_DIR" 2>/dev/null || true
+  printf '{"status":"%s","at":"%s","message":"%s"}\n' "$1" "$(date -Iseconds)" "$2" > "$STATUS_FILE" 2>/dev/null || true
+}
+alert_fail() {
+  write_status failed "$1"
+  if [[ -n "${BACKUP_ALERT_WEBHOOK:-}" ]] && command -v curl >/dev/null 2>&1; then
+    curl -fsS -m 10 -X POST -H 'Content-Type: application/json' \
+      -d "{\"text\":\"ERP 备份失败: $1\"}" "$BACKUP_ALERT_WEBHOOK" >/dev/null 2>&1 || true
+  fi
+}
+trap 'alert_fail "backup-db.sh 异常退出（行 $LINENO）"' ERR
 
 [[ "$BACKUP_LABEL" =~ ^[A-Za-z0-9-]*$ ]] || err "BACKUP_LABEL 只允许字母数字与连字符：$BACKUP_LABEL"
 [[ "$RETAIN_DAYS" =~ ^[0-9]+$ ]] || err "RETAIN_DAYS 必须是整数天数：$RETAIN_DAYS"
@@ -60,6 +76,15 @@ FILE="$BACKUP_DIR/${PREFIX}-${STAMP}.dump"
 TMP_FILE="${FILE}.tmp.$$"
 trap 'rm -f "$TMP_FILE"' EXIT
 
+# pg_dump 客户端主版本须 >= 服务器主版本，否则明确报错不生成半成品
+if command -v psql >/dev/null 2>&1; then
+  SERVER_MAJOR="$(psql "$DATABASE_URL" -tAc 'show server_version_num' 2>/dev/null | cut -c1-2 || true)"
+  CLIENT_MAJOR="$(pg_dump --version | grep -oE '[0-9]+' | head -1 || true)"
+  if [[ -n "$SERVER_MAJOR" && -n "$CLIENT_MAJOR" && "$CLIENT_MAJOR" -lt "$SERVER_MAJOR" ]]; then
+    alert_fail "pg_dump 客户端 $CLIENT_MAJOR 低于服务器 $SERVER_MAJOR"
+    err "pg_dump 客户端主版本 $CLIENT_MAJOR 低于服务器 $SERVER_MAJOR：请安装 postgresql-client-$SERVER_MAJOR 后重试"
+  fi
+fi
 echo "备份中（pg_dump -Fc，含附件 bytea，体积随文件量增长）→ $FILE"
 pg_dump --dbname="$DATABASE_URL" -Fc -f "$TMP_FILE" \
   || err "pg_dump 失败，未生成备份"
@@ -79,12 +104,26 @@ if command -v sha256sum >/dev/null 2>&1; then
   echo "校验和：${FILE}.sha256"
 fi
 
-# ── 异地同步（可选）─────────────────────────────────────────────────────────
+# ── 文件目录同时间点打包（与 DB 同一 STAMP，恢复时配对）────────────────────
+FILES_TAR=""
+if [[ -n "${ERP_FILE_STORE_DIR:-}" && -d "${ERP_FILE_STORE_DIR}" ]]; then
+  FILES_TAR="$BACKUP_DIR/${PREFIX}-${STAMP}-files.tar.gz"
+  tar -czf "$FILES_TAR.tmp" -C "$(dirname "$ERP_FILE_STORE_DIR")" "$(basename "$ERP_FILE_STORE_DIR")" \
+    || { alert_fail "文件目录打包失败"; err "文件目录打包失败：$ERP_FILE_STORE_DIR"; }
+  mv "$FILES_TAR.tmp" "$FILES_TAR"
+  (cd "$BACKUP_DIR" && sha256sum "$(basename "$FILES_TAR")" > "$(basename "$FILES_TAR").sha256")
+  echo "文件目录备份：$FILES_TAR"
+elif [[ -n "${ERP_FILE_STORE_DIR:-}" ]]; then
+  warn "ERP_FILE_STORE_DIR 已配置但目录不存在，跳过文件打包：$ERP_FILE_STORE_DIR"
+fi
+
+# ── 异地同步（可选，NAS 优先）───────────────────────────────────────────────────────────────────────────────────────────────────────
 offsite_failed=0
+BACKUP_RSYNC_TARGET="${BACKUP_NAS_TARGET:-${BACKUP_RSYNC_TARGET:-}}"
 if [[ -n "${BACKUP_RSYNC_TARGET:-}" ]]; then
   command -v rsync >/dev/null 2>&1 || err "已配置 BACKUP_RSYNC_TARGET 但 rsync 未安装"
   echo "异地同步（rsync）→ $BACKUP_RSYNC_TARGET"
-  rsync -a "$FILE" "${FILE}.sha256" "$BACKUP_RSYNC_TARGET" 2>/dev/null \
+  rsync -a "$FILE" "${FILE}.sha256" ${FILES_TAR:+"$FILES_TAR" "${FILES_TAR}.sha256"} "$BACKUP_RSYNC_TARGET" 2>/dev/null \
     || rsync -a "$FILE" "$BACKUP_RSYNC_TARGET" \
     || offsite_failed=1
 elif [[ -n "${BACKUP_RCLONE_TARGET:-}" ]]; then
@@ -109,9 +148,11 @@ if [[ ${#ALL[@]} -gt $BACKUP_KEEP_MIN ]]; then
   for old in "${ALL[@]:$BACKUP_KEEP_MIN}"; do
     if [[ -n "$(find "$old" -mtime "+${RETAIN_DAYS}" -print 2>/dev/null)" ]]; then
       echo "清理过期备份（>${RETAIN_DAYS} 天）：$old"
-      rm -f "$old" "${old}.sha256"
+      rm -f "$old" "${old}.sha256" "${old%.dump}-files.tar.gz" "${old%.dump}-files.tar.gz.sha256"
     fi
   done
 fi
 
+write_status ok "备份完成 $FILE"
+trap - ERR
 echo "备份目录现有同标签备份 ${#ALL[@]} 份（保留 ${RETAIN_DAYS} 天、至少 ${BACKUP_KEEP_MIN} 份）：$BACKUP_DIR"

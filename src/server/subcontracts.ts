@@ -200,6 +200,14 @@ export async function createSubContract(
         )
       }
 
+      // 锁定当前确认印刷稿版本快照，出新版只提示不自动换
+      await client.query(
+        `INSERT INTO erp.subcontract_artwork_locks(sub_contract_id,order_file_id,version_group_id,locked_version,locked_sha256,locked_by)
+         SELECT $1,id,version_group_id,version,sha256,$2 FROM erp.order_files
+         WHERE order_id=$3 AND category='artwork' AND is_current AND version_status='confirmed' AND deleted_at IS NULL
+         ON CONFLICT(sub_contract_id,version_group_id) DO NOTHING`,
+        [sub.id, user.id, data.orderId],
+      ).catch(() => undefined) // 0063 未迁移时不阻断拆单
       await recordEntityAudit(client, {
         entityType: 'sub_contract',
         entityId: sub.id,

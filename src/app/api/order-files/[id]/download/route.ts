@@ -22,7 +22,8 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     const inline =
       req.nextUrl.searchParams.get('download') !== '1' &&
       (isPreviewableImage(file.mimeType) || file.mimeType === 'application/pdf')
-    return new NextResponse(new Uint8Array(file.buffer), {
+    const body = 'stream' in file ? (file.stream as unknown as BodyInit) : new Uint8Array(file.buffer)
+    return new NextResponse(body, {
       headers: {
         'Content-Type': file.mimeType,
         'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(file.fileName)}`,

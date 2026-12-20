@@ -42,7 +42,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         {
           ok: false,
           error:
-            '上传请求体过大或连接中断（单文件上限 50MB、单次请求上限 100MB）；若使用 Nginx 反向代理请同时检查 client_max_body_size',
+            '上传请求体过大或连接中断（单文件上限见 ERP_FILE_MAX_MB（默认500MB））；若使用 Nginx 反向代理请同时检查 client_max_body_size',
         },
         { status: 413 },
       )
@@ -72,7 +72,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       productName: str('productName'),
       componentId: str('componentId'),
       componentLabel: str('componentLabel'),
-      note: str('note'),
+      note: str('note'), changeNote: str('changeNote'), externalSourceUrl: str('externalSourceUrl'), externalSourceSha256: str('externalSourceSha256'),
       files,
       actorId: user.id,
     })

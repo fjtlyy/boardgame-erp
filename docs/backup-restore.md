@@ -72,3 +72,14 @@ dropdb -h <PG_HOST> -p <PG_PORT> -U <管理员> erp_restore_drill
 `BACKUP_KEEP_MIN` / `BACKUP_RSYNC_TARGET` / `BACKUP_RCLONE_TARGET` /
 `BACKUP_OFFSITE_REQUIRED`）。部署跳过迁移前备份：`SKIP_PRE_MIGRATE_BACKUP=1`
 （无回滚位，慎用）。
+
+## 印刷稿文件目录 + NAS 自动备份（0063 起）
+
+- 文件只存 ERP 服务器磁盘 `ERP_FILE_STORE_DIR`（如 `/var/lib/erp/files`），单文件上限 `ERP_FILE_MAX_MB`（默认 500）。
+- NAS 只做备份目标：env 设 `BACKUP_NAS_TARGET=user@nas:/volume1/erp-backup/`（rsync 语法，凭据走 SSH 密钥，不写死不打印），
+  `BACKUP_OFFSITE_REQUIRED=1` 让 NAS 同步失败显形；`RETAIN_DAYS`/`BACKUP_KEEP_MIN` 控制保留。
+- 每日计划：cron 例 `17 3 * * * ENV_FILE=/etc/erp.env /opt/erp/deploy/backup-db.sh >>/var/log/erp-backup.log 2>&1`
+  （路径按主机实际部署目录改）。部署迁移前备份自动复用同一脚本。
+- 同一时间戳的 `.dump` 与 `-files.tar.gz` 配对恢复；各自 `.sha256` 校验。状态写 `backup-status.json`（最近成功/失败），
+  失败可经 `BACKUP_ALERT_WEBHOOK` 告警。pg_dump 客户端低于服务器主版本时脚本明确报错中止。
+- 恢复演练：`deploy/restore-drill.sh` 只对空的演练库执行；文件包解到临时目录核对哈希后再切换，禁止直接覆盖生产。

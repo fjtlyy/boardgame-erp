@@ -6,6 +6,9 @@ import type { PoolClient } from 'pg'
 
 import { query, withTransaction } from '@/lib/db'
 import { recordEntityAudit } from './entity-audit'
+import { buildDiff, aiSummarizeDiff } from './print-file-diff'
+import { fileStoreDir, maxFileBytes, readFromStore, writeToStore } from './order-file-storage'
+import { Readable } from 'node:stream'
 import { containsLikePattern } from '@/lib/like-pattern'
 import {
   ORDER_FILE_CATEGORY_LABELS,
@@ -62,6 +65,14 @@ export type OrderFileRow = {
   sourceOrderCode: string | null
   sourceFileId: string | null
   note: string | null
+  versionStatus: 'draft'|'confirmed'|'void'
+  changeNote: string | null
+  confirmedBy: string | null
+  confirmedAt: string | null
+  externalSourceUrl: string | null
+  storageKind: string
+  diffSummary: Array<{kind:string;label:string;detail:string}> | null
+  aiChangeSummary: string | null
   uploadedByName: string | null
   deletedAt: string | null
   createdAt: string
@@ -90,6 +101,14 @@ type DbRow = {
   source_order_code: string | null
   source_file_id: string | null
   note: string | null
+  version_status: string | null
+  change_note: string | null
+  confirmed_by: string | null
+  confirmed_at: string | null
+  external_source_url: string | null
+  storage_kind: string | null
+  diff_summary: Array<{kind:string;label:string;detail:string}> | null
+  ai_change_summary: string | null
   uploaded_by_name: string | null
   deleted_at: string | null
   created_at: string
@@ -101,7 +120,7 @@ const SELECT_FILE = `
          f.category, f.product_group, f.product_name, f.component_id, f.component_type, f.component_label,
          f.file_name, f.mime_type, f.size_bytes::text AS size_bytes, f.sha256,
          f.source_order_id, so.code AS source_order_code, f.source_file_id,
-         f.note, u.username AS uploaded_by_name,
+         f.note, f.version_status, f.change_note, f.confirmed_by, f.confirmed_at::text AS confirmed_at, f.external_source_url, f.storage_kind, f.diff_summary, f.ai_change_summary, u.username AS uploaded_by_name,
          f.deleted_at::text AS deleted_at, f.created_at::text AS created_at
   FROM erp.order_files f
   JOIN erp.orders o ON o.id = f.order_id
@@ -135,6 +154,10 @@ function toRow(r: DbRow): OrderFileRow {
     sourceOrderCode: r.source_order_code,
     sourceFileId: r.source_file_id,
     note: r.note,
+    versionStatus: (r.version_status as 'draft'|'confirmed'|'void') ?? 'confirmed',
+    changeNote: r.change_note, confirmedBy: r.confirmed_by, confirmedAt: r.confirmed_at,
+    externalSourceUrl: r.external_source_url, storageKind: r.storage_kind ?? 'bytea',
+    diffSummary: r.diff_summary, aiChangeSummary: r.ai_change_summary,
     uploadedByName: r.uploaded_by_name,
     deletedAt: r.deleted_at,
     createdAt: r.created_at,
@@ -264,6 +287,9 @@ export async function uploadOrderFiles(input: {
   componentId?: string | null
   componentLabel?: string | null
   note?: string | null
+  changeNote?: string | null
+  externalSourceUrl?: string | null
+  externalSourceSha256?: string | null
   files: UploadFileInput[]
   actorId: string
 }): Promise<UploadResult[]> {
@@ -279,6 +305,7 @@ export async function uploadOrderFiles(input: {
       fileName: f.fileName,
       mimeType: f.mimeType,
       sizeBytes: f.buffer.byteLength,
+      maxBytes: maxFileBytes(),
     })
     if (!meta.ok) throw new OrderFileError(meta.error, 422)
     if (!validateFileSignature(meta.extension, f.buffer.subarray(0, 1024))) {
@@ -356,18 +383,41 @@ export async function uploadOrderFiles(input: {
       }
       const groupId =
         plan.action === 'new_group' ? randomUUID() : existing.rows[0].version_group_id
-      if (plan.action === 'new_version') {
+      const isArtwork = input.category === 'artwork'
+      // 印刷稿新版先草稿，不顶生产版；其他类别保持原行为
+      if (plan.action === 'new_version' && !isArtwork) {
         await client.query(
           'UPDATE erp.order_files SET is_current = false WHERE version_group_id = $1 AND deleted_at IS NULL',
           [groupId],
         )
       }
+      // 差异清单：与当前确认版比对（PDF 确定性检测 + AI 摘要降级）
+      let diffSummary: unknown = null; let aiSummary: string | null = null
+      if (isArtwork) {
+        const cur = existing.rows.find((r) => r.is_current)
+        let beforeBuf: Buffer | null = null
+        if (cur) {
+          const b = await client.query<{ content: Buffer | null }>('SELECT content FROM erp.order_files WHERE id=$1',[cur.id])
+          beforeBuf = b.rows[0]?.content ?? null
+        }
+        const items = await buildDiff(beforeBuf, f.fileName, f.buffer, f.fileName)
+        diffSummary = items; aiSummary = await aiSummarizeDiff(items)
+      }
+      // 磁盘存储：配置目录后大文件落盘，旧 bytea 兼容
+      let storageKind = 'bytea'; let storagePath: string | null = null; let content: Buffer | null = Buffer.from(f.buffer)
+      if (fileStoreDir() && f.buffer.byteLength > 10 * 1024 * 1024) {
+        const ext = f.fileName.split('.').pop() ?? ''
+        const written = await writeToStore(Readable.from(Buffer.from(f.buffer)), ext)
+        if (written.sha256 !== f.sha256) throw new OrderFileError('文件落盘哈希校验失败', 500)
+        storageKind = 'disk'; storagePath = written.relPath; content = null
+      }
       const ins = await client.query<{ id: string }>(
         `INSERT INTO erp.order_files
            (order_id, version_group_id, version, is_current, category, product_group, product_name,
             component_id, component_type, component_label, file_name, mime_type, size_bytes, sha256,
-            content, note, uploaded_by)
-         VALUES ($1,$2,$3,true,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+            content, note, uploaded_by, version_status, change_note, external_source_url,
+            external_source_sha256, storage_kind, storage_path, diff_summary, ai_change_summary)
+         VALUES ($1,$2,$3,$17,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$18,$19,$20,$21,$22,$23,$24,$25)
          RETURNING id`,
         [
           input.orderId,
@@ -383,9 +433,16 @@ export async function uploadOrderFiles(input: {
           f.mimeType,
           f.buffer.byteLength,
           f.sha256,
-          Buffer.from(f.buffer),
+          content,
           input.note ?? null,
           input.actorId,
+          !isArtwork,
+          isArtwork ? 'draft' : 'confirmed',
+          input.changeNote ?? input.note ?? null,
+          input.externalSourceUrl ?? null,
+          input.externalSourceSha256 ?? null,
+          storageKind, storagePath,
+          diffSummary ? JSON.stringify(diffSummary) : null, aiSummary,
         ],
       )
       await audit(
@@ -406,18 +463,21 @@ export async function uploadOrderFiles(input: {
 
 export async function downloadOrderFile(
   fileId: string,
-): Promise<{ buffer: Buffer; fileName: string; mimeType: string } | null> {
+): Promise<{ buffer: Buffer; fileName: string; mimeType: string } | { stream: ReturnType<typeof readFromStore>; fileName: string; mimeType: string; sizeBytes: number } | null> {
   let currentId: string | null = fileId
   // 引用链至多跟随 10 跳，防环
   for (let hop = 0; hop < 10 && currentId; hop++) {
-    const r: { rows: Array<{ content: Buffer | null; source_file_id: string | null; file_name: string; mime_type: string; deleted_at: string | null }> } =
+    const r: { rows: Array<{ content: Buffer | null; storage_kind: string | null; storage_path: string | null; size_bytes: string; source_file_id: string | null; file_name: string; mime_type: string; deleted_at: string | null }> } =
       await query(
-        `SELECT content, source_file_id, file_name, mime_type, deleted_at::text AS deleted_at
+        `SELECT content, storage_kind, storage_path, size_bytes::text AS size_bytes, source_file_id, file_name, mime_type, deleted_at::text AS deleted_at
          FROM erp.order_files WHERE id = $1`,
         [currentId],
       )
     const row = r.rows[0]
     if (!row || row.deleted_at) return null
+    if (row.storage_kind === 'disk' && row.storage_path) {
+      return { stream: readFromStore(row.storage_path), fileName: row.file_name, mimeType: row.mime_type, sizeBytes: Number(row.size_bytes) }
+    }
     if (row.content) {
       return { buffer: row.content, fileName: row.file_name, mimeType: row.mime_type }
     }
@@ -1068,3 +1128,48 @@ export async function missingForOrder(
     return []
   }
 }
+
+// ─── 印刷稿版本确认 / 作废 / 子订单锁定 ─────────────────────────────────────
+export async function confirmPrintVersion(fileId:string,input:{confirmedBy:string;evidenceFileId?:string|null;checkedDiff:boolean;changeNote?:string|null},actorId:string){
+  if(!input.confirmedBy?.trim())throw new OrderFileError('请填写客户确认人')
+  if(!input.checkedDiff)throw new OrderFileError('请先勾选核对差异清单')
+  await withTransaction(async(client)=>{
+    const f=await getFileForUpdate(client,fileId);if(!f)throw new OrderFileError('文件不存在',404)
+    await client.query('UPDATE erp.order_files SET is_current=false WHERE version_group_id=$1 AND deleted_at IS NULL',[f.version_group_id])
+    await client.query(`UPDATE erp.order_files SET is_current=true,version_status='confirmed',confirmed_by=$2,confirmed_at=now(),
+      confirm_evidence_file_id=$3,change_note=COALESCE($4,change_note),diff_checked_by=$5,diff_checked_at=now() WHERE id=$1`,
+      [fileId,input.confirmedBy.trim(),input.evidenceFileId??null,input.changeNote??null,actorId])
+    await audit(client,fileId,f.order_id,'confirm_version',actorId,`客户确认「${f.file_name}」v${f.version} 为生产版，确认人 ${input.confirmedBy}`)
+  })
+}
+export async function voidPrintVersion(fileId:string,actorId:string){
+  await withTransaction(async(client)=>{
+    const f=await getFileForUpdate(client,fileId);if(!f)throw new OrderFileError('文件不存在',404)
+    if(f.is_current)throw new OrderFileError('当前生产版不能作废，请先确认新版或回滚',409)
+    await client.query("UPDATE erp.order_files SET version_status='void' WHERE id=$1",[fileId])
+    await audit(client,fileId,f.order_id,'void_version',actorId,`作废「${f.file_name}」v${f.version}`)
+  })
+}
+export async function lockArtworkForSubcontract(subContractId:string,actorId:string){
+  return withTransaction(async(client)=>{
+    const sc=await client.query<{order_id:string}>('SELECT order_id FROM erp.sub_contracts WHERE id=$1',[subContractId])
+    if(!sc.rows[0])throw new OrderFileError('子订单不存在',404)
+    const files=await client.query<{id:string;version_group_id:string;version:number;sha256:string}>(
+      `SELECT id,version_group_id,version,sha256 FROM erp.order_files
+       WHERE order_id=$1 AND category='artwork' AND is_current AND version_status='confirmed' AND deleted_at IS NULL`,[sc.rows[0].order_id])
+    for(const f of files.rows){
+      await client.query(`INSERT INTO erp.subcontract_artwork_locks(sub_contract_id,order_file_id,version_group_id,locked_version,locked_sha256,locked_by)
+        VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(sub_contract_id,version_group_id) DO NOTHING`,
+        [subContractId,f.id,f.version_group_id,f.version,f.sha256,actorId])
+    }
+    return {locked:files.rows.length}
+  })
+}
+export async function listSubcontractArtworkLocks(subContractId:string){
+  const r=await query<{id:string;order_file_id:string;locked_version:number;file_name:string;current_version:number|null}>(
+    `SELECT l.id,l.order_file_id,l.locked_version,f.file_name,
+       (SELECT version FROM erp.order_files c WHERE c.version_group_id=l.version_group_id AND c.is_current AND c.deleted_at IS NULL) AS current_version
+     FROM erp.subcontract_artwork_locks l JOIN erp.order_files f ON f.id=l.order_file_id WHERE l.sub_contract_id=$1`,[subContractId])
+  return r.rows.map(x=>({...x,hasNewer:x.current_version!=null&&x.current_version!==x.locked_version}))
+}
+export { maxFileBytes }

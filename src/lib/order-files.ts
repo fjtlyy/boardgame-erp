@@ -99,16 +99,18 @@ export function validateOrderFileMeta(input: {
   fileName: string
   mimeType: string
   sizeBytes: number
+  maxBytes?: number
 }): OrderFileValidation {
   const name = sanitizeFileName(input.fileName)
   if (!name) return { ok: false, error: '文件名为空' }
   if (!Number.isFinite(input.sizeBytes) || input.sizeBytes <= 0) {
     return { ok: false, error: `文件「${name}」为空文件` }
   }
-  if (input.sizeBytes > ORDER_FILE_MAX_BYTES) {
+  const maxBytes=input.maxBytes??ORDER_FILE_MAX_BYTES
+  if (input.sizeBytes > maxBytes) {
     return {
       ok: false,
-      error: `文件「${name}」${formatFileSize(input.sizeBytes)}，超过单文件上限 ${formatFileSize(ORDER_FILE_MAX_BYTES)}；请压缩或拆分后再传`,
+      error: `文件「${name}」${formatFileSize(input.sizeBytes)}，超过单文件上限 ${formatFileSize(maxBytes)}；请压缩或拆分后再传`,
     }
   }
   const extension = fileExtension(name)
