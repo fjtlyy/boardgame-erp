@@ -200,15 +200,59 @@ export type MindmapCategoryKey = 'components' | 'subcontracts' | 'shipments' | '
 
 export type MindmapOpenCategory = MindmapCategoryKey | 'all'
 
+export type MindmapLeafTone = 'default' | 'spec' | 'paper_order' | 'paper_metric'
+
 export type MindmapLeaf = {
   id: string
   title: string
   sub: string
   warn?: boolean
-  /** 点击叶节点跳转（订单详情锚点 / 订单文件筛选 / 刀线工具等） */
+  /** 点击叶节点跳转（订单详情锚点 / 订单文件筛选 / 刀线工具 / 订纸工单等） */
   href: string
-  /** 游戏节点下挂的配件叶节点（先按游戏名称分类，再按配件） */
+  /** 可选右侧短徽章（如工单状态） */
+  badge?: string
+  /** 视觉区分：默认 / 配件规格项 / 订纸工单 / 订纸工单数量指标 */
+  tone?: MindmapLeafTone
+  /** 点击该叶节点向右展开的子分支 */
   children?: MindmapLeaf[]
+}
+
+/** 订纸工单在思维导图中的摘要（仅数量、纸张与工艺字段，严禁含任何金额/成本） */
+export type MindmapPaperOrderSummary = {
+  id: string
+  code: string
+  plateName: string | null
+  status: string
+  statusLabel: string
+  sourceLabel: string | null
+  paperName: string | null
+  paperWeightGsm: number | null
+  sheetSize: string | null
+  cutSize: string | null
+  imposition: number | null
+  frontPlates: number | null
+  backPlates: number | null
+  orderSets: number | null
+  cardsPerSet: number | null
+  totalCards: number | null
+  /** 印刷数量（正数；新工单 good_sheets，兼容 print_sheets） */
+  goodSheets: number | null
+  /** 历史工单文本印刷数量兜底 */
+  printQuantityText: string | null
+  productionWasteSheets: number | null
+  /** 分工序生产放数文字说明 */
+  productionWasteDetail: string | null
+  debugSheets: number | null
+  /** 订纸总数量（张） */
+  totalSheets: number | null
+  /** 下单张数（按整令取整等） */
+  orderQuantitySheets: number | null
+  orderReams: number | null
+  paperReams: number | null
+  paperWeightKg: number | null
+  deliveryDate: string | null
+  isStale: boolean
+  staleReason: string | null
 }
 
 export type MindmapCategory = {
@@ -235,6 +279,10 @@ export type MindmapDetailInput = {
     spec: string
     quantityPerSet: number | null
     productSets: number | null
+    /** 结构化配件规格条目（用于点击配件向右展开子分支） */
+    specItems?: Array<{ label: string; value: string }>
+    /** 卡牌关联的订纸工单（已脱敏，不含金额） */
+    paperOrders?: MindmapPaperOrderSummary[]
   }>
   subcontracts: Array<{
     id: string
@@ -271,38 +319,249 @@ export type MindmapDetailInput = {
   dieSummary: string
 }
 
+function parseSpecItemsFallback(spec: string): Array<{ label: string; value: string }> {
+  const trimmed = spec.trim()
+  if (!trimmed || trimmed === '—') return []
+  return trimmed
+    .split(/[；;]/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => {
+      const idx = part.search(/[:：]/)
+      if (idx > 0) {
+        return {
+          label: part.slice(0, idx).trim(),
+          value: part.slice(idx + 1).trim() || '—',
+        }
+      }
+      return { label: '规格', value: part }
+    })
+}
+
+function buildPaperOrderLeaf(componentId: string, po: MindmapPaperOrderSummary): MindmapLeaf {
+  const href = `/paper-orders/${po.id}`
+  const metrics: MindmapLeaf[] = []
+
+  // 1. 订纸总数量（含下单整令 / 理论令数 / 纸重）
+  const totalParts: string[] = []
+  if (po.totalSheets != null) totalParts.push(`${po.totalSheets.toLocaleString()} 张`)
+  if (po.orderQuantitySheets != null && po.orderQuantitySheets !== po.totalSheets) {
+    totalParts.push(`下单 ${po.orderQuantitySheets.toLocaleString()} 张`)
+  }
+  if (po.orderReams != null) totalParts.push(`${po.orderReams.toLocaleString()} 令`)
+  else if (po.paperReams != null) totalParts.push(`${po.paperReams} 令`)
+  if (po.paperWeightKg != null) totalParts.push(`约 ${po.paperWeightKg} kg`)
+  if (totalParts.length > 0) {
+    metrics.push({
+      id: `comp:${componentId}:po:${po.id}:total`,
+      title: '订纸总数量',
+      sub: totalParts.join(' · '),
+      href,
+      tone: 'paper_metric',
+    })
+  }
+
+  // 2. 印刷数量（正数 + 套数×张数）
+  if (po.goodSheets != null) {
+    const formula =
+      po.orderSets != null && po.cardsPerSet != null
+        ? `（${po.orderSets.toLocaleString()} 套 × ${po.cardsPerSet} 张${po.totalCards != null ? ` = ${po.totalCards.toLocaleString()} 张卡` : ''}）`
+        : ''
+    metrics.push({
+      id: `comp:${componentId}:po:${po.id}:good`,
+      title: '印刷数量',
+      sub: `${po.goodSheets.toLocaleString()} 张${formula}`,
+      href,
+      tone: 'paper_metric',
+    })
+  } else if (po.printQuantityText?.trim()) {
+    metrics.push({
+      id: `comp:${componentId}:po:${po.id}:good`,
+      title: '印刷数量',
+      sub: po.printQuantityText.trim(),
+      href,
+      tone: 'paper_metric',
+    })
+  }
+
+  // 3. 生产放数及分工序明细
+  if (po.productionWasteSheets != null) {
+    metrics.push({
+      id: `comp:${componentId}:po:${po.id}:waste`,
+      title: '生产放数',
+      sub: `${po.productionWasteSheets.toLocaleString()} 张${po.productionWasteDetail ? ` · ${po.productionWasteDetail}` : ''}`,
+      href,
+      tone: 'paper_metric',
+    })
+  }
+
+  // 4. 调机数量
+  if (po.debugSheets != null) {
+    metrics.push({
+      id: `comp:${componentId}:po:${po.id}:debug`,
+      title: '调机数量',
+      sub: `${po.debugSheets.toLocaleString()} 张`,
+      href,
+      tone: 'paper_metric',
+    })
+  }
+
+  // 5. 纸张与开数
+  const paperParts = [
+    po.paperName ? `${po.paperWeightGsm ? `${po.paperWeightGsm}g ` : ''}${po.paperName}` : '',
+    po.sheetSize ? `备纸 ${po.sheetSize}` : '',
+    po.cutSize ? `裁切 ${po.cutSize}` : '',
+    po.imposition != null ? `开数 ${po.imposition}` : po.sheetSize && po.cutSize ? '开数 待确认' : '',
+  ].filter(Boolean)
+  if (paperParts.length > 0) {
+    metrics.push({
+      id: `comp:${componentId}:po:${po.id}:paper`,
+      title: '纸张与开数',
+      sub: paperParts.join(' · '),
+      href,
+      tone: 'paper_metric',
+    })
+  }
+
+  // 6. 版数、交期与来源
+  const platePart =
+    po.frontPlates != null || po.backPlates != null
+      ? `正 ${po.frontPlates ?? 0} 版 / 背 ${po.backPlates ?? 0} 版`
+      : ''
+  const metaParts = [
+    platePart,
+    po.deliveryDate ? `交期 ${po.deliveryDate}` : '',
+    po.sourceLabel ? `来源：${po.sourceLabel}` : '',
+  ].filter(Boolean)
+  if (metaParts.length > 0) {
+    metrics.push({
+      id: `comp:${componentId}:po:${po.id}:meta`,
+      title: '版数与交期',
+      sub: metaParts.join(' · '),
+      href,
+      tone: 'paper_metric',
+    })
+  }
+
+  if (po.isStale) {
+    metrics.push({
+      id: `comp:${componentId}:po:${po.id}:stale`,
+      title: '工单待重新核算',
+      sub: po.staleReason || '关联订单卡牌规格已变更，请进入工单核对',
+      warn: true,
+      href,
+      tone: 'paper_metric',
+    })
+  }
+
+  const summaryParts = [
+    po.totalSheets != null
+      ? `订纸 ${po.totalSheets.toLocaleString()} 张`
+      : po.goodSheets != null
+        ? `印刷 ${po.goodSheets.toLocaleString()} 张`
+        : po.printQuantityText?.trim() ?? '',
+    po.orderReams != null
+      ? `${po.orderReams.toLocaleString()} 令`
+      : po.paperReams != null
+        ? `${po.paperReams} 令`
+        : '',
+    po.paperName ? `${po.paperWeightGsm ? `${po.paperWeightGsm}g ` : ''}${po.paperName}` : '',
+    po.isStale ? '需重算' : '',
+  ].filter(Boolean)
+
+  return {
+    id: `comp:${componentId}:po:${po.id}`,
+    title: po.plateName ? `订纸工单 · ${po.code}（${po.plateName}）` : `订纸工单 · ${po.code}`,
+    sub: summaryParts.join(' · ') || po.statusLabel,
+    badge: po.statusLabel,
+    warn: po.isStale,
+    href,
+    tone: 'paper_order',
+    children: metrics.length > 0 ? metrics : undefined,
+  }
+}
+
 export function buildMindmapDetail(input: MindmapDetailInput): MindmapDetail {
   const detailHref = (anchor: string) => `/orders/${input.orderId}#${anchor}`
 
-  // 游戏/部件：先按游戏名称分类（游戏节点），再按配件挂在游戏下，全量展示不截断
-  const gameGroups = new Map<string, typeof input.components>()
-  for (const c of input.components) {
+  // 游戏/部件：按 productName 分游戏，标题带游戏名（多游戏不合并），全量展示不截断
+  const productNames = [
+    ...new Set(input.components.map((c) => c.productName?.trim()).filter(Boolean)),
+  ] as string[]
+  const flatComponentLeaves: MindmapLeaf[] = input.components.map((c) => {
+    const qtyParts: string[] = []
+    if (c.quantityPerSet !== null) qtyParts.push(`单套用量 ${c.quantityPerSet}`)
+    if (c.productSets !== null) qtyParts.push(`${c.productSets.toLocaleString()} 套`)
+
+    const rawSpecItems =
+      c.specItems && c.specItems.length > 0 ? c.specItems : parseSpecItemsFallback(c.spec)
+    const children: MindmapLeaf[] = []
+
+    if (c.quantityPerSet !== null || c.productSets !== null) {
+      const totalUnit =
+        c.quantityPerSet !== null && c.productSets !== null
+          ? `（合计 ${(c.quantityPerSet * c.productSets).toLocaleString()}）`
+          : ''
+      children.push({
+        id: `comp:${c.id}:qty`,
+        title: '数量 / 套数',
+        sub: `${qtyParts.join(' · ')}${totalUnit}`,
+        href: detailHref('components'),
+        tone: 'spec',
+      })
+    }
+
+    let specCount = 0
+    for (const item of rawSpecItems) {
+      if (item.label === '数量' && c.quantityPerSet !== null) continue
+      children.push({
+        id: `comp:${c.id}:spec:${specCount}`,
+        title: item.label,
+        sub: item.value,
+        href: detailHref('components'),
+        tone: 'spec',
+      })
+      specCount += 1
+    }
+
+    const paperOrders = c.paperOrders ?? []
+    for (const po of paperOrders) {
+      children.push(buildPaperOrderLeaf(c.id, po))
+    }
+
+    const totalSpecNodes = children.length - paperOrders.length
+    const hintParts: string[] = []
+    if (paperOrders.length > 0) hintParts.push(`含 ${paperOrders.length} 张订纸工单`)
+    if (totalSpecNodes > 0) hintParts.push(`点击展开 ${totalSpecNodes} 项详情`)
+    else if (paperOrders.length > 0) hintParts.push('点击展开工单')
+
+    return {
+      id: `comp:${c.id}`,
+      title: c.label,
+      sub: [...qtyParts, ...hintParts].filter(Boolean).join(' · ') || '未填规格',
+      href: detailHref('components'),
+      children: children.length > 0 ? children : undefined,
+    }
+  })
+  // 先按游戏名称分类，再按配件挂在游戏节点下；配件再展开规格与订纸工单
+  const gameGroups = new Map<string, MindmapLeaf[]>()
+  input.components.forEach((c, i) => {
     const game = c.productName?.trim() || '未归属游戏'
     const arr = gameGroups.get(game) ?? []
-    arr.push(c)
+    arr.push(flatComponentLeaves[i])
     gameGroups.set(game, arr)
-  }
-  const productNames = [...gameGroups.keys()].filter((n) => n !== '未归属游戏')
-  const componentLeaves: MindmapLeaf[] = [...gameGroups.entries()].map(([game, comps]) => {
-    const sets = comps.find((c) => c.productSets !== null)?.productSets ?? null
+  })
+  const componentLeaves: MindmapLeaf[] = [...gameGroups.entries()].map(([game, leaves]) => {
+    const sets =
+      input.components.find(
+        (c) => (c.productName?.trim() || '未归属游戏') === game && c.productSets !== null,
+      )?.productSets ?? null
     return {
       id: `game:${game}`,
       title: game,
-      sub: `${comps.length} 项配件${sets !== null ? ` · ${sets.toLocaleString()} 套` : ''}`,
+      sub: `${leaves.length} 项配件${sets !== null ? ` · ${sets.toLocaleString()} 套` : ''} · 点击展开配件`,
       href: detailHref('components'),
-      children: comps.map((c) => {
-        const qtyParts: string[] = []
-        if (c.quantityPerSet !== null) qtyParts.push(`单套用量 ${c.quantityPerSet}`)
-        if (c.productSets !== null) qtyParts.push(`${c.productSets.toLocaleString()} 套`)
-        return {
-          id: `comp:${c.id}`,
-          title: c.label,
-          sub:
-            [c.spec !== '—' ? c.spec : '', qtyParts.join(' · ')].filter(Boolean).join(' · ') ||
-            '未填规格',
-          href: detailHref('components'),
-        }
-      }),
+      children: leaves,
     }
   })
   const componentsCategory: MindmapCategory = {
@@ -457,65 +716,45 @@ export const MINDMAP_GEOMETRY = {
   categoryGap: 10,
   leafX: 996,
   leafW: 300,
-  gameW: 220,
-  childX: 1240,
-  childW: 300,
   leafH: 46,
   leafGap: 8,
+  subLeafGapX: 46,
+  subLeafW: 286,
+  subLeafH: 44,
+  subLeafGapY: 7,
   rowGap: 12,
   groupGap: 24,
   /** 未选中时画布内容宽度（中心→订单） */
   baseWidth: 740,
   /** 选中展开后画布内容宽度（中心→叶节点） */
-  expandedWidth: 1560,
+  expandedWidth: 1316,
 } as const
+
+export function mindmapLeafX(depth: number): number {
+  const g = MINDMAP_GEOMETRY
+  if (depth <= 0) return g.leafX
+  return g.leafX + g.leafW + g.subLeafGapX + (depth - 1) * (g.subLeafW + g.subLeafGapX)
+}
+
+export function mindmapLeafWidth(depth: number): number {
+  return depth <= 0 ? MINDMAP_GEOMETRY.leafW : MINDMAP_GEOMETRY.subLeafW
+}
+
+export function mindmapLeafHeight(depth: number): number {
+  return depth <= 0 ? MINDMAP_GEOMETRY.leafH : MINDMAP_GEOMETRY.subLeafH
+}
 
 export type MindmapCategoryLeafPlacement = {
   leaf: MindmapLeaf
+  depth: number
   x: number
   w: number
+  h: number
   y: number
   centerY: number
+  subtreeH: number
+  isExpanded: boolean
   children: MindmapCategoryLeafPlacement[]
-}
-
-function leafBandHeight(leaf: MindmapLeaf): number {
-  const g = MINDMAP_GEOMETRY
-  if (!leaf.children?.length) return g.leafH
-  return Math.max(g.leafH, leaf.children.length * (g.leafH + g.leafGap) - g.leafGap)
-}
-
-export function categoryLeavesHeight(category: MindmapCategory): number {
-  const g = MINDMAP_GEOMETRY
-  if (!category.leaves.length) return 0
-  return category.leaves.reduce((sum, l) => sum + leafBandHeight(l), 0) + (category.leaves.length - 1) * g.leafGap
-}
-
-function placeLeaves(leaves: MindmapLeaf[], startY: number): MindmapCategoryLeafPlacement[] {
-  const g = MINDMAP_GEOMETRY
-  let cursor = startY
-  return leaves.map((leaf) => {
-    const bandH = leafBandHeight(leaf)
-    const y = cursor + (bandH - g.leafH) / 2
-    const childTotal = leaf.children?.length
-      ? leaf.children.length * (g.leafH + g.leafGap) - g.leafGap
-      : 0
-    let childY = cursor + (bandH - childTotal) / 2
-    const children = (leaf.children ?? []).map((child) => {
-      const cy = childY
-      childY += g.leafH + g.leafGap
-      return { leaf: child, x: g.childX, w: g.childW, y: cy, centerY: cy + g.leafH / 2, children: [] }
-    })
-    cursor += bandH + g.leafGap
-    return {
-      leaf,
-      x: g.leafX,
-      w: leaf.children?.length ? g.gameW : g.leafW,
-      y,
-      centerY: y + g.leafH / 2,
-      children,
-    }
-  })
 }
 
 export type MindmapCategoryPlacement = {
@@ -527,12 +766,105 @@ export type MindmapCategoryPlacement = {
 }
 
 const ALL_CATEGORY_BAND_GAP = 16
+const EMPTY_OPEN_LEAVES: ReadonlySet<string> = new Set()
 
-/** 计算选中订单右侧五大分类与叶节点的位置（支持单分类或全部分类展开） */
+function measureLeafSubtreeHeight(
+  leaf: MindmapLeaf,
+  depth: number,
+  openLeafIds: ReadonlySet<string>,
+): number {
+  const h = mindmapLeafHeight(depth)
+  if (!leaf.children?.length || !openLeafIds.has(leaf.id)) return h
+  const gap = MINDMAP_GEOMETRY.subLeafGapY
+  const childrenH =
+    leaf.children.reduce(
+      (sum, child) => sum + measureLeafSubtreeHeight(child, depth + 1, openLeafIds),
+      0,
+    ) +
+    Math.max(0, leaf.children.length - 1) * gap
+  return Math.max(h, childrenH)
+}
+
+function measureLeafListHeight(
+  leaves: readonly MindmapLeaf[],
+  openLeafIds: ReadonlySet<string>,
+): number {
+  if (leaves.length === 0) return 0
+  return (
+    leaves.reduce((sum, leaf) => sum + measureLeafSubtreeHeight(leaf, 0, openLeafIds), 0) +
+    Math.max(0, leaves.length - 1) * MINDMAP_GEOMETRY.leafGap
+  )
+}
+
+function placeLeafSubtree(
+  leaf: MindmapLeaf,
+  depth: number,
+  slotTop: number,
+  openLeafIds: ReadonlySet<string>,
+): MindmapCategoryLeafPlacement {
+  const x = mindmapLeafX(depth)
+  const w = mindmapLeafWidth(depth)
+  const h = mindmapLeafHeight(depth)
+  const subtreeH = measureLeafSubtreeHeight(leaf, depth, openLeafIds)
+  const centerY = slotTop + subtreeH / 2
+  const y = centerY - h / 2
+  const isExpanded = Boolean(leaf.children?.length && openLeafIds.has(leaf.id))
+
+  const children: MindmapCategoryLeafPlacement[] = []
+  if (isExpanded && leaf.children?.length) {
+    const gap = MINDMAP_GEOMETRY.subLeafGapY
+    const childrenTotalH =
+      leaf.children.reduce(
+        (sum, child) => sum + measureLeafSubtreeHeight(child, depth + 1, openLeafIds),
+        0,
+      ) +
+      Math.max(0, leaf.children.length - 1) * gap
+    let cursorY = centerY - childrenTotalH / 2
+    for (const child of leaf.children) {
+      const childPlacement = placeLeafSubtree(child, depth + 1, cursorY, openLeafIds)
+      children.push(childPlacement)
+      cursorY += childPlacement.subtreeH + gap
+    }
+  }
+
+  return { leaf, depth, x, w, h, y, centerY, subtreeH, isExpanded, children }
+}
+
+function detailMaxLeafDepth(
+  detail: MindmapDetail | null,
+  openCategory: MindmapOpenCategory,
+  openLeafIds: ReadonlySet<string>,
+): number {
+  if (!detail || openLeafIds.size === 0) return 0
+  const cats =
+    openCategory === 'all'
+      ? detail.categories
+      : detail.categories.filter((c) => c.key === openCategory)
+  const visit = (leaf: MindmapLeaf, depth: number): number => {
+    if (!leaf.children?.length || !openLeafIds.has(leaf.id)) return depth
+    let best = depth + 1
+    for (const child of leaf.children) {
+      const d = visit(child, depth + 1)
+      if (d > best) best = d
+    }
+    return best
+  }
+  let maxD = 0
+  for (const cat of cats) {
+    for (const leaf of cat.leaves) {
+      const d = visit(leaf, 0)
+      if (d > maxD) maxD = d
+    }
+  }
+  return maxD
+}
+
+/** 计算选中订单右侧五大分类与叶节点的位置（支持单分类或全部分类展开及子分支递归展开） */
 export function computeCategoryPlacements(
   detail: MindmapDetail,
   openCategory: MindmapOpenCategory,
   centerY: number,
+  openLeafIds: ReadonlySet<string> = EMPTY_OPEN_LEAVES,
 ): MindmapCategoryPlacement[] {
   const g = MINDMAP_GEOMETRY
   const cats = detail.categories
@@ -540,7 +872,7 @@ export function computeCategoryPlacements(
 
   if (openCategory === 'all') {
     const bands = cats.map((category) => {
-      const leavesH = categoryLeavesHeight(category)
+      const leavesH = measureLeafListHeight(category.leaves, openLeafIds)
       const bandH = Math.max(g.categoryH, leavesH)
       return { category, bandH, leavesH }
     })
@@ -551,7 +883,12 @@ export function computeCategoryPlacements(
     return bands.map(({ category, bandH, leavesH }) => {
       const bandCenterY = cursorY + bandH / 2
       const catY = bandCenterY - g.categoryH / 2
-      const leaves = placeLeaves(category.leaves, bandCenterY - leavesH / 2)
+      let leafY = bandCenterY - leavesH / 2
+      const leaves: MindmapCategoryLeafPlacement[] = category.leaves.map((leaf) => {
+        const placed = placeLeafSubtree(leaf, 0, leafY, openLeafIds)
+        leafY += placed.subtreeH + g.leafGap
+        return placed
+      })
       cursorY += bandH + ALL_CATEGORY_BAND_GAP
       return {
         category,
@@ -572,7 +909,13 @@ export function computeCategoryPlacements(
     const isOpen = category.key === openCategory
     const leaves: MindmapCategoryLeafPlacement[] = []
     if (isOpen && category.leaves.length > 0) {
-      leaves.push(...placeLeaves(category.leaves, centerY - categoryLeavesHeight(category) / 2))
+      const leafTotal = measureLeafListHeight(category.leaves, openLeafIds)
+      let leafY = centerY - leafTotal / 2
+      for (const leaf of category.leaves) {
+        const placed = placeLeafSubtree(leaf, 0, leafY, openLeafIds)
+        leaves.push(placed)
+        leafY += placed.subtreeH + g.leafGap
+      }
     }
     return {
       category,
@@ -609,18 +952,21 @@ export type MindmapLayout = {
   totalH: number
   centerY: number
   selected: MindmapOrderPlacement | null
+  maxLeafDepth: number
+  contentW: number
 }
 
-/** 选中订单行块高度：分类列与叶节点列取高者，明细未加载时给占位高度 */
+/** 选中订单行块高度：分类列与叶节点树取高者，明细未加载时给占位高度 */
 export function mindmapSelectedBlockHeight(
   detail: MindmapDetail | null,
   openCategory: MindmapOpenCategory,
+  openLeafIds: ReadonlySet<string> = EMPTY_OPEN_LEAVES,
 ): number {
   const g = MINDMAP_GEOMETRY
   if (!detail) return Math.max(g.selectedOrderH, 280)
   if (openCategory === 'all') {
     const bandsH = detail.categories.reduce((sum, cat) => {
-      const leavesH = categoryLeavesHeight(cat)
+      const leavesH = measureLeafListHeight(cat.leaves, openLeafIds)
       return sum + Math.max(g.categoryH, leavesH)
     }, 0)
     const gapsH = Math.max(0, detail.categories.length - 1) * ALL_CATEGORY_BAND_GAP
@@ -629,7 +975,7 @@ export function mindmapSelectedBlockHeight(
   const categoryH =
     detail.categories.length * (g.categoryH + g.categoryGap) - g.categoryGap
   const open = detail.categories.find((c) => c.key === openCategory) ?? detail.categories[0]
-  const leafH = open ? categoryLeavesHeight(open) : 0
+  const leafH = open ? measureLeafListHeight(open.leaves, openLeafIds) : 0
   return Math.max(categoryH, leafH, g.selectedOrderH) + 16
 }
 
@@ -639,9 +985,11 @@ export function computeMindmapLayout(input: {
   selectedId: string | null
   detail: MindmapDetail | null
   openCategory: MindmapOpenCategory
+  openLeafIds?: ReadonlySet<string>
 }): MindmapLayout {
   const g = MINDMAP_GEOMETRY
   const collapsedKeys = input.collapsedKeys ?? new Set<string>()
+  const openLeafIds = input.openLeafIds ?? EMPTY_OPEN_LEAVES
   const placements: MindmapGroupPlacement[] = []
   let y = 10
   let selected: MindmapOrderPlacement | null = null
@@ -654,7 +1002,7 @@ export function computeMindmapLayout(input: {
       for (const order of group.orders) {
         const isSelected = order.id === input.selectedId
         const bh = isSelected
-          ? mindmapSelectedBlockHeight(input.detail, input.openCategory)
+          ? mindmapSelectedBlockHeight(input.detail, input.openCategory, openLeafIds)
           : g.orderH
         const nodeH = isSelected ? g.selectedOrderH : g.orderH
         const placement: MindmapOrderPlacement = {
@@ -682,7 +1030,18 @@ export function computeMindmapLayout(input: {
     y += blockH + g.groupGap
   }
   const totalH = placements.length ? y - g.groupGap + 10 : 120
-  return { groups: placements, totalH, centerY: totalH / 2, selected }
+  const maxLeafDepth = selected
+    ? detailMaxLeafDepth(input.detail, input.openCategory, openLeafIds)
+    : 0
+  const contentW = !selected
+    ? g.baseWidth
+    : maxLeafDepth <= 0
+      ? g.expandedWidth
+      : Math.max(
+          g.expandedWidth,
+          mindmapLeafX(maxLeafDepth) + mindmapLeafWidth(maxLeafDepth) + 24,
+        )
+  return { groups: placements, totalH, centerY: totalH / 2, selected, maxLeafDepth, contentW }
 }
 
 // ─── 风险汇总、筛选、默认折叠与视口变换 ────────────────────────────────────────
@@ -704,13 +1063,9 @@ export function summarizeMindmapGroup(
 
 export function countCategoryWarnings(category: MindmapCategory): number {
   let count = 0
-  const walk = (leaves: MindmapLeaf[]) => {
-    for (const leaf of leaves) {
-      if (leaf.warn) count += 1
-      if (leaf.children) walk(leaf.children)
-    }
+  for (const leaf of category.leaves) {
+    if (leaf.warn) count += 1
   }
-  walk(category.leaves)
   return count
 }
 
@@ -851,27 +1206,31 @@ export function computeGroupFocusTransform(input: {
   return { scale, tx, ty }
 }
 
-/** 聚焦选中订单：桌面端展示订单→分类→叶节点，窄屏聚焦订单→分类（叶节点在底部抽屉可读） */
+/** 聚焦选中订单：桌面端展示订单→分类→叶节点及展开子分支，窄屏聚焦订单→分类（叶节点在底部抽屉可读） */
 export function computeFocusTransform(input: {
   viewW: number
   viewH: number
   selected: MindmapOrderPlacement
   isCompact: boolean
+  contentW?: number
+  focusLeft?: number
 }): MindmapTransform {
   const g = MINDMAP_GEOMETRY
   const viewW = Math.max(160, input.viewW)
   const viewH = Math.max(160, input.viewH)
+  const focusLeft = input.focusLeft ?? g.orderX - 8
+  const targetRight = input.contentW ?? g.expandedWidth
   const focusW = input.isCompact
     ? g.categoryX + g.categoryW - g.orderX + 24
-    : g.expandedWidth - g.orderX + 20
+    : Math.max(300, targetRight - focusLeft + 12)
   const scaleByW = (viewW - 20) / focusW
   const scaleByH = (viewH - 24) / Math.max(g.selectedOrderH, input.selected.blockH)
   // 叶节点全量展开后可能较高，保证字体最小可读性（不小于 0.56，窄屏 0.45，且不超过宽度上限）
-  const comfortFloor = Math.min(scaleByW, input.isCompact ? 0.45 : 0.56)
+  const comfortFloor = Math.min(scaleByW, input.isCompact ? 0.45 : 0.52)
   const scale = clampScale(Math.max(Math.min(scaleByW, scaleByH), comfortFloor), 0.28, 1.08)
   return {
     scale,
-    tx: 14 - (g.orderX - 8) * scale,
+    tx: 14 - focusLeft * scale,
     ty: viewH / 2 - input.selected.centerY * scale,
   }
 }
@@ -914,13 +1273,15 @@ export function buildMindmapExportSvg(input: {
   selectedGroupKey?: string | null
   detail: MindmapDetail | null
   openCategory: MindmapOpenCategory
+  openLeafIds?: ReadonlySet<string>
   showAmount?: boolean
   theme?: MindmapTheme
 }): string {
   const g = MINDMAP_GEOMETRY
   const theme: MindmapTheme = input.theme ?? 'space'
   const hasDetail = Boolean(input.selectedId && input.detail)
-  const width = (hasDetail ? g.expandedWidth : g.baseWidth) + 28
+  const openLeafIds = input.openLeafIds ?? EMPTY_OPEN_LEAVES
+  const width = (hasDetail ? input.layout.contentW : g.baseWidth) + 28
   const height = Math.max(180, input.layout.totalH + 28)
   const focusingOrder = input.selectedId !== null
   const focusingGroup = !focusingOrder && Boolean(input.selectedGroupKey)
@@ -1008,7 +1369,54 @@ export function buildMindmapExportSvg(input: {
 
       if (isSelected && input.detail) {
         const cy = op.centerY
-        const catPlacements = computeCategoryPlacements(input.detail, input.openCategory, cy)
+        const catPlacements = computeCategoryPlacements(
+          input.detail,
+          input.openCategory,
+          cy,
+          openLeafIds,
+        )
+        const renderExportLeaf = (
+          lp: MindmapCategoryLeafPlacement,
+          parentRightX: number,
+          parentCenterY: number,
+          catColor: string,
+        ) => {
+          const leaf = lp.leaf
+          const isPaper = leaf.tone === 'paper_order' || leaf.tone === 'paper_metric'
+          const lineStroke = isPaper ? '#fbbf24' : leaf.warn ? '#fb7185' : catColor
+          const boxStroke = leaf.warn
+            ? '#f43f5e'
+            : isPaper
+              ? '#fbbf24'
+              : lp.isExpanded
+                ? '#38bdf8'
+                : '#334155'
+          const boxFill = leaf.warn ? '#2a0f18' : isPaper ? '#1f180b' : cardBg
+          lines.push(
+            `<path d="${svgBezier(parentRightX, parentCenterY, lp.x, lp.centerY)}" fill="none" stroke="${lineStroke}" stroke-width="${lp.isExpanded || lp.depth > 0 ? 1.9 : 1.8}" opacity="0.75"/>`,
+          )
+          const titleFill = leaf.warn
+            ? '#fda4af'
+            : leaf.tone === 'spec'
+              ? '#7dd3fc'
+              : isPaper
+                ? '#fde68a'
+                : '#f8fafc'
+          const subFill = lp.depth > 0 ? '#e2e8f0' : '#94a3b8'
+          const maxTitle = lp.depth > 0 ? 22 : 24
+          const maxSub = lp.depth > 0 ? 30 : 34
+          boxes.push(
+            `<g>` +
+              `<rect x="${lp.x}" y="${lp.y}" width="${lp.w}" height="${lp.h}" rx="11" fill="${boxFill}" stroke="${boxStroke}" stroke-width="${lp.isExpanded ? 1.8 : 1.3}"/>` +
+              `<text x="${lp.x + 12}" y="${lp.y + (lp.depth > 0 ? 17 : 19)}" fill="${titleFill}" font-size="${lp.depth > 0 ? 10.5 : 11.5}" font-weight="600">${escapeXml(clipText(leaf.title, maxTitle))}</text>` +
+              `<text x="${lp.x + 12}" y="${lp.y + (lp.depth > 0 ? 33 : 36)}" fill="${subFill}" font-size="${lp.depth > 0 ? 11 : 10.5}">${escapeXml(clipText(leaf.sub, maxSub))}</text>` +
+              `</g>`,
+          )
+          for (const child of lp.children) {
+            renderExportLeaf(child, lp.x + lp.w, lp.centerY, catColor)
+          }
+        }
+
         for (const cp of catPlacements) {
           const cat = cp.category
           const catColor = EXPORT_CATEGORY_COLORS[cat.key]
@@ -1024,21 +1432,9 @@ export function buildMindmapExportSvg(input: {
               `<text x="${g.categoryX + 26}" y="${cp.y + 38}" fill="#94a3b8" font-size="10.5">${escapeXml(clipText(cat.summary, 18))}</text>` +
               `</g>`,
           )
-          const exportLeaf = (lp: MindmapCategoryLeafPlacement, fromX: number, fromY: number) => {
-            const leaf = lp.leaf
-            lines.push(
-              `<path d="${svgBezier(fromX, fromY, lp.x, lp.centerY)}" fill="none" stroke="${catColor}" stroke-width="1.8" opacity="0.7"/>`,
-            )
-            boxes.push(
-              `<g>` +
-                `<rect x="${lp.x}" y="${lp.y}" width="${lp.w}" height="${g.leafH}" rx="11" fill="${cardBg}" stroke="${leaf.warn ? '#f43f5e' : leaf.children?.length ? catColor : '#334155'}" stroke-width="${leaf.children?.length ? 1.8 : 1.3}"/>` +
-                `<text x="${lp.x + 12}" y="${lp.y + 19}" fill="${leaf.warn ? '#fda4af' : '#f8fafc'}" font-size="11.5" font-weight="600">${escapeXml(clipText(leaf.title, 26))}</text>` +
-                `<text x="${lp.x + 12}" y="${lp.y + 36}" fill="#94a3b8" font-size="10.5">${escapeXml(clipText(leaf.sub, 34))}</text>` +
-                `</g>`,
-            )
-            for (const child of lp.children) exportLeaf(child, lp.x + lp.w, lp.centerY)
+          for (const lp of cp.leaves) {
+            renderExportLeaf(lp, g.categoryX + g.categoryW, cp.centerY, catColor)
           }
-          for (const lp of cp.leaves) exportLeaf(lp, g.categoryX + g.categoryW, cp.centerY)
         }
       }
     }

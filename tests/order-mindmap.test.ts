@@ -19,6 +19,10 @@ vi.mock('@/server/order-files', () => ({
 vi.mock('@/server/card-dies', () => ({ matchCardDies: serverMocks.matchCardDies }))
 
 import {
+  accessorySpecEntries,
+  accessorySpecPlainText,
+} from '@/lib/accessory-spec-summary'
+import {
   assistantCardToMindmapOrder,
   buildMindmapDetail,
   buildMindmapExportSvg,
@@ -340,7 +344,8 @@ describe('buildMindmapDetail', () => {
         },
       }),
     )
-    expect(detail.categories[0].leaves.reduce((n, l) => n + (l.children?.length ?? 0), 0)).toBe(15)
+    expect(detail.categories[0].leaves).toHaveLength(1)
+    expect(detail.categories[0].leaves[0].children).toHaveLength(15)
     expect(detail.categories[1].leaves).toHaveLength(12)
     expect(detail.categories[2].leaves).toHaveLength(10)
     expect(detail.categories[3].leaves).toHaveLength(11)
@@ -724,5 +729,304 @@ describe('服务端 getOrderMindmapDetail（kindCode 对齐与并行加载）', 
     const dies = detail!.categories.find((c) => c.key === 'dies')!
     expect(dies.leaves.filter((l) => l.id.startsWith('die:project:'))).toHaveLength(8)
     expect(dies.leaves.filter((l) => l.id.startsWith('die:card:'))).toHaveLength(4)
+  })
+
+  it('卡牌关联订纸工单时挂接订纸工单与数量子分支且不含任何金额字段', async () => {
+    serverMocks.getOrder.mockResolvedValue({
+      id: 'ord-3',
+      code: 'ORD-003',
+      status: 'in_production',
+      components: {
+        items: [
+          {
+            id: 'comp-box-1',
+            type: 'box',
+            kindCode: 'box',
+            alias: '抽屉盒',
+            productName: '桌游Z',
+            productSets: 3000,
+            values: {
+              quantity: 1,
+              boxType: 'drawer',
+              outerSizeMm: '200x150x50',
+              finish: '哑膜',
+            },
+          },
+          {
+            id: 'comp-card-1',
+            type: 'card',
+            kindCode: 'card',
+            alias: '主牌组',
+            productName: '桌游Z',
+            productSets: 3000,
+            values: {
+              quantity: 151,
+              sizeMm: '63x88',
+              paperType: '300g铜版纸',
+              colorMode: '4c4c',
+            },
+          },
+        ],
+      },
+      subContracts: [],
+      shipments: [],
+    })
+    serverMocks.listOrderFiles.mockResolvedValue([])
+    serverMocks.missingComponentLabelsForOrder.mockResolvedValue([])
+    serverMocks.matchCardDies.mockResolvedValue({
+      result: { kind: 'none', widthMm: 63, heightMm: 88, sameOrientation: [], swapped: [] },
+    })
+    serverMocks.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('paper_orders')) {
+        return {
+          rows: [
+            {
+              component_id: 'comp-card-1',
+              id: 'po-1',
+              code: 'PO-2026-001',
+              plate_name: '桌游Z主牌组',
+              status: 'confirmed',
+              source: 'cost_calc',
+              paper_name: '300g铜版纸',
+              paper_weight_gsm: 300,
+              sheet_size: '889x1194',
+              cut_size: '440x590',
+              imposition: 4,
+              front_plates: 2,
+              back_plates: 2,
+              order_sets: 3000,
+              cards_per_set: 151,
+              total_cards: '453000',
+              good_sheets: 12000,
+              print_sheets: 12000,
+              print_quantity: null,
+              production_waste_sheets: 450,
+              debug_sheets: 200,
+              total_sheets: 12650,
+              paper_total: 12650,
+              order_quantity_sheets: 13000,
+              order_reams: 26,
+              paper_reams: '25.3',
+              paper_weight_kg: '1950',
+              delivery_date: '2026-12-28',
+              is_stale: false,
+              stale_reason: null,
+              generation_basis: null,
+            },
+          ],
+        }
+      }
+      return { rows: [] }
+    })
+
+    const detail = await getOrderMindmapDetail('ord-3')
+    expect(detail).not.toBeNull()
+    const compCat = detail!.categories.find((c) => c.key === 'components')!
+    const boxLeaf = compCat.leaves[0].children![0]
+    expect(boxLeaf.children?.some((c) => c.title === '外尺寸 (L×W×H mm)' || c.sub.includes('200x150x50'))).toBe(true)
+
+    const cardLeaf = compCat.leaves[0].children![1]
+    expect(cardLeaf.sub).toContain('含 1 张订纸工单')
+    const poLeaf = cardLeaf.children?.find((c) => c.tone === 'paper_order')
+    expect(poLeaf).toBeDefined()
+    expect(poLeaf?.title).toContain('PO-2026-001')
+    expect(poLeaf?.href).toBe('/paper-orders/po-1')
+    expect(poLeaf?.badge).toBe('已确认')
+    expect(poLeaf?.children?.map((m) => m.title)).toEqual([
+      '订纸总数量',
+      '印刷数量',
+      '生产放数',
+      '调机数量',
+      '纸张与开数',
+      '版数与交期',
+    ])
+    expect(poLeaf?.children?.[0].sub).toContain('12,650 张')
+    expect(poLeaf?.children?.[0].sub).toContain('26 令')
+    // 确认无任何金额字段泄露
+    const serialized = JSON.stringify(detail)
+    expect(serialized).not.toMatch(/costCents|estimated_cost|paper_cost|unitPrice|totalAmount/i)
+  })
+
+  it('订纸工单表未迁移（42P01）时安全降级不影响导图', async () => {
+    serverMocks.getOrder.mockResolvedValue({
+      id: 'ord-4',
+      code: 'ORD-004',
+      status: 'draft',
+      components: {
+        items: [
+          {
+            id: 'comp-card-x',
+            type: 'card',
+            kindCode: 'card',
+            alias: '牌组',
+            productName: '测试游戏',
+            productSets: 500,
+            values: { quantity: 54, sizeMm: '63x88' },
+          },
+        ],
+      },
+      subContracts: [],
+      shipments: [],
+    })
+    serverMocks.listOrderFiles.mockResolvedValue([])
+    serverMocks.missingComponentLabelsForOrder.mockResolvedValue([])
+    serverMocks.matchCardDies.mockResolvedValue({
+      result: { kind: 'none', widthMm: 63, heightMm: 88, sameOrientation: [], swapped: [] },
+    })
+    serverMocks.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('paper_orders')) {
+        const err = new Error('relation does not exist') as Error & { code?: string }
+        err.code = '42P01'
+        throw err
+      }
+      return { rows: [] }
+    })
+
+    const detail = await getOrderMindmapDetail('ord-4')
+    expect(detail).not.toBeNull()
+    expect(detail!.categories[0].leaves[0].children?.length).toBeGreaterThan(0)
+  })
+})
+
+describe('配件规格结构化提取与多级展开布局/SVG导出', () => {
+  it('accessorySpecEntries 提取结构化键值对且与 accessorySpecPlainText 口径一致', () => {
+    const values = {
+      quantity: 1,
+      boxType: 'drawer',
+      outerSizeMm: '210x160x55',
+      finish: '触感膜',
+    }
+    const entries = accessorySpecEntries('box', values)
+    expect(entries.length).toBeGreaterThanOrEqual(4)
+    expect(entries.map((e) => `${e.label}：${e.value}`).join('；')).toBe(
+      accessorySpecPlainText('box', values),
+    )
+  })
+
+  it('点击配件与订纸工单展开后，树形布局不重叠且扩展画布与 SVG 导出内容完整', () => {
+    const detail = buildMindmapDetail(
+      detailInput({
+        components: [
+          {
+            id: 'c1',
+            label: '盒子（抽屉盒）',
+            productName: '游戏A',
+            spec: '外尺寸：200x150x50；表面处理：哑膜',
+            specItems: [
+              { label: '盒型', value: '抽屉盒' },
+              { label: '外尺寸', value: '200x150x50' },
+              { label: '表面处理', value: '哑膜' },
+            ],
+            quantityPerSet: 1,
+            productSets: 2000,
+          },
+          {
+            id: 'c2',
+            label: '卡牌（主牌组）',
+            productName: '游戏A',
+            spec: '尺寸：63x88；纸张：300g铜版纸',
+            specItems: [
+              { label: '尺寸 (mm)', value: '63x88' },
+              { label: '纸张', value: '300g铜版纸' },
+            ],
+            quantityPerSet: 151,
+            productSets: 2000,
+            paperOrders: [
+              {
+                id: 'po-99',
+                code: 'PO-099',
+                plateName: '主牌组',
+                status: 'ordered',
+                statusLabel: '已下单',
+                sourceLabel: '成本计算生成',
+                paperName: '铜版纸',
+                paperWeightGsm: 300,
+                sheetSize: '889x1194',
+                cutSize: '440x590',
+                imposition: 4,
+                frontPlates: 2,
+                backPlates: 1,
+                orderSets: 2000,
+                cardsPerSet: 151,
+                totalCards: 302000,
+                goodSheets: 8000,
+                printQuantityText: null,
+                productionWasteSheets: 320,
+                productionWasteDetail: '印刷放数 200 + 表面处理 120',
+                debugSheets: 150,
+                totalSheets: 8470,
+                orderQuantitySheets: 8500,
+                orderReams: 17,
+                paperReams: 16.94,
+                paperWeightKg: 1300,
+                deliveryDate: '2026-12-30',
+                isStale: false,
+                staleReason: null,
+              },
+            ],
+          },
+        ],
+      }),
+    )
+
+    const gameLeaf = detail.categories[0].leaves[0]
+    const compLeaves = gameLeaf.children!
+    const openLeafIds = new Set([gameLeaf.id, compLeaves[0].id, compLeaves[1].id, compLeaves[1].children!.find((c) => c.tone === 'paper_order')!.id])
+    const groups = groupMindmapOrders(ORDERS, 'customer')
+    const collapsedLayout = computeMindmapLayout({
+      groups,
+      selectedId: '1',
+      detail,
+      openCategory: 'components',
+    })
+    const expandedLayout = computeMindmapLayout({
+      groups,
+      selectedId: '1',
+      detail,
+      openCategory: 'components',
+      openLeafIds,
+    })
+
+    expect(expandedLayout.maxLeafDepth).toBe(3)
+    expect(expandedLayout.contentW).toBeGreaterThan(collapsedLayout.contentW)
+    expect(expandedLayout.selected!.blockH).toBeGreaterThan(collapsedLayout.selected!.blockH)
+
+    const placements = computeCategoryPlacements(
+      detail,
+      'components',
+      expandedLayout.selected!.centerY,
+      openLeafIds,
+    )
+    const gamePlacement = placements[0].leaves[0]
+    const leafPlacements = gamePlacement.children
+    expect(leafPlacements[1].y).toBeGreaterThanOrEqual(
+      leafPlacements[0].y + leafPlacements[0].h,
+    )
+    const l6 = leafPlacements[1].children
+    for (let i = 1; i < l6.length; i++) {
+      expect(l6[i].y).toBeGreaterThanOrEqual(l6[i - 1].y + l6[i - 1].h)
+    }
+    const poPlacement = l6.find((c) => c.leaf.tone === 'paper_order')!
+    expect(poPlacement.children.length).toBeGreaterThanOrEqual(5)
+    for (let i = 1; i < poPlacement.children.length; i++) {
+      expect(poPlacement.children[i].y).toBeGreaterThanOrEqual(
+        poPlacement.children[i - 1].y + poPlacement.children[i - 1].h,
+      )
+    }
+
+    const svg = buildMindmapExportSvg({
+      centerTitle: '订单导图',
+      centerSub: '测试',
+      layout: expandedLayout,
+      today: '2026-12-20',
+      selectedId: '1',
+      detail,
+      openCategory: 'components',
+      openLeafIds,
+    })
+    expect(svg).toContain('PO-099')
+    expect(svg).toContain('订纸总数量')
+    expect(svg).toContain('8,470 张')
+    expect(svg).toContain('抽屉盒')
   })
 })

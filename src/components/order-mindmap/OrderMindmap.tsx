@@ -46,6 +46,7 @@ import {
   MINDMAP_GROUP_BY_LABELS,
   MINDMAP_ORDER_SORT_LABELS,
   type MindmapCategoryKey,
+  type MindmapCategoryLeafPlacement,
   type MindmapDetail,
   type MindmapGroupBy,
   type MindmapGroupPlacement,
@@ -106,6 +107,30 @@ type ContextMenuPayload =
   | { kind: 'leaf'; leaf: MindmapLeaf }
 
 type ContextMenuState = ContextMenuPayload & { x: number; y: number }
+
+function collectDescendantIds(leaf: MindmapLeaf, out: string[] = []): string[] {
+  if (!leaf.children?.length) return out
+  for (const child of leaf.children) {
+    out.push(child.id)
+    collectDescendantIds(child, out)
+  }
+  return out
+}
+
+function formatLeafFullCopyText(leaf: MindmapLeaf): string {
+  const head = `${leaf.title}：${leaf.sub}`
+  if (!leaf.children?.length) return head
+  const lines = [head]
+  for (const child of leaf.children) {
+    lines.push(`- ${child.title}：${child.sub}`)
+    if (child.children?.length) {
+      for (const grand of child.children) {
+        lines.push(`  · ${grand.title}：${grand.sub}`)
+      }
+    }
+  }
+  return lines.join('\n')
+}
 
 function formatOrderSummary(order: MindmapOrder, showAmount: boolean): string {
   const parts = [
@@ -174,6 +199,7 @@ export function OrderMindmap({
   const [selectedGroupKey, setSelectedGroupKey] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [openCategory, setOpenCategory] = useState<MindmapOpenCategory>('components')
+  const [openLeafIds, setOpenLeafIds] = useState<Set<string>>(() => new Set())
   const [selectedLeaf, setSelectedLeaf] = useState<string | null>(null)
   const [hoveredLeaf, setHoveredLeaf] = useState<{
     leaf: MindmapLeaf
@@ -324,6 +350,7 @@ export function OrderMindmap({
     lastSignatureRef.current = signature
     setSelectedGroupKey(null)
     setSelectedId(null)
+    setOpenLeafIds(new Set())
     setSelectedLeaf(null)
     setHoveredLeaf(null)
     setContextMenu(null)
@@ -337,6 +364,22 @@ export function OrderMindmap({
   const selectedDetailState = selectedId ? details[selectedId] : undefined
   const selectedDetail =
     selectedDetailState?.status === 'ready' ? selectedDetailState.detail : null
+
+  // 明细加载后默认展开游戏节点（先游戏、再配件），配件规格/订纸仍点击展开
+  const detailGameIds = selectedDetail
+    ? (selectedDetail.categories.find((c) => c.key === 'components')?.leaves ?? [])
+        .filter((l) => l.id.startsWith('game:'))
+        .map((l) => l.id)
+        .join(',')
+    : ''
+  useEffect(() => {
+    if (!detailGameIds) return
+    setOpenLeafIds((prev) => {
+      const next = new Set(prev)
+      for (const id of detailGameIds.split(',')) next.add(id)
+      return next.size === prev.size ? prev : next
+    })
+  }, [detailGameIds])
   const layout = useMemo(
     () =>
       computeMindmapLayout({
@@ -344,9 +387,30 @@ export function OrderMindmap({
         selectedId,
         detail: selectedDetail,
         openCategory,
+        openLeafIds,
       }),
-    [groups, selectedId, selectedDetail, openCategory],
+    [groups, selectedId, selectedDetail, openCategory, openLeafIds],
   )
+
+  const toggleLeaf = useCallback((leaf: MindmapLeaf) => {
+    if (!leaf.children?.length) return
+    setSelectedLeaf(leaf.id)
+    setOpenLeafIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(leaf.id)) {
+        next.delete(leaf.id)
+        for (const id of collectDescendantIds(leaf)) next.delete(id)
+      } else {
+        next.add(leaf.id)
+        for (const child of leaf.children ?? []) {
+          if (child.tone === 'paper_order' && child.children?.length) {
+            next.add(child.id)
+          }
+        }
+      }
+      return next
+    })
+  }, [])
 
   const selectedOrder = filteredOrders.find((o) => o.id === selectedId) ?? null
   const selectedGroupPlacement =
@@ -359,7 +423,7 @@ export function OrderMindmap({
     (expanded: boolean) => {
       const view = viewRef.current
       if (!view) return
-      const contentW = expanded ? G.expandedWidth : G.baseWidth
+      const contentW = expanded ? Math.max(G.expandedWidth, layout.contentW) : G.baseWidth
       setTransform(
         computeFitTransform({
           viewW: view.clientWidth,
@@ -370,7 +434,7 @@ export function OrderMindmap({
         }),
       )
     },
-    [layout.totalH],
+    [layout.totalH, layout.contentW],
   )
 
   const focusGroup = useCallback((groupPlacement: MindmapGroupPlacement) => {
@@ -388,15 +452,19 @@ export function OrderMindmap({
   const focusSelected = useCallback(() => {
     const view = viewRef.current
     if (!view || !layout.selected) return
+    const focusLeft =
+      layout.maxLeafDepth >= 2 && view.clientWidth < 1380 ? G.categoryX - 16 : G.orderX - 8
     setTransform(
       computeFocusTransform({
         viewW: view.clientWidth,
         viewH: view.clientHeight,
         selected: layout.selected,
         isCompact,
+        contentW: layout.contentW,
+        focusLeft,
       }),
     )
-  }, [layout.selected, isCompact])
+  }, [layout.selected, layout.contentW, layout.maxLeafDepth, isCompact])
 
   // 监听画布尺寸变化（侧边栏折叠、手机横竖屏、切换全屏）
   useEffect(() => {
@@ -449,9 +517,9 @@ export function OrderMindmap({
     }
   }, [isFullscreen])
 
-  // 选中/明细加载完成/切换分类后自动居中聚焦
+  // 选中/明细加载完成/切换分类/展开深度变化后自动居中聚焦
   const focusKey = selectedId
-    ? `${selectedId}:${selectedDetailState?.status ?? 'none'}:${openCategory}:${isCompact ? 'c' : 'w'}`
+    ? `${selectedId}:${selectedDetailState?.status ?? 'none'}:${openCategory}:${layout.maxLeafDepth}:${isCompact ? 'c' : 'w'}`
     : null
   const lastFocusKeyRef = useRef<string | null>(null)
   useEffect(() => {
@@ -498,6 +566,7 @@ export function OrderMindmap({
   const exitFocus = useCallback(() => {
     setSelectedId(null)
     setSelectedGroupKey(null)
+    setOpenLeafIds(new Set())
     setSelectedLeaf(null)
     setHoveredLeaf(null)
     setContextMenu(null)
@@ -508,6 +577,7 @@ export function OrderMindmap({
 
   const clearOrderOnly = useCallback(() => {
     setSelectedId(null)
+    setOpenLeafIds(new Set())
     setSelectedLeaf(null)
     setHoveredLeaf(null)
     setContextMenu(null)
@@ -527,6 +597,7 @@ export function OrderMindmap({
         return
       }
       setSelectedId(null)
+      setOpenLeafIds(new Set())
       setSelectedLeaf(null)
       setHoveredLeaf(null)
       setGroupOverdueOnly(false)
@@ -549,6 +620,7 @@ export function OrderMindmap({
       setGroupOverdueOnly(false)
       setSelectedId(orderId)
       setOpenCategory('components')
+      setOpenLeafIds(new Set())
       setSelectedLeaf(null)
       setHoveredLeaf(null)
       lastFocusKeyRef.current = null
@@ -602,6 +674,9 @@ export function OrderMindmap({
         if (contextMenu) {
           e.preventDefault()
           setContextMenu(null)
+        } else if (openLeafIds.size > 0) {
+          e.preventDefault()
+          setOpenLeafIds(new Set())
         } else if (selectedId) {
           e.preventDefault()
           exitFocus()
@@ -654,6 +729,7 @@ export function OrderMindmap({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [
     contextMenu,
+    openLeafIds.size,
     selectedId,
     selectedGroupKey,
     isFullscreen,
@@ -754,6 +830,7 @@ export function OrderMindmap({
       selectedGroupKey,
       detail: selectedDetail,
       openCategory,
+      openLeafIds,
       showAmount,
       theme,
     })
@@ -812,6 +889,7 @@ export function OrderMindmap({
     selectedGroupKey,
     selectedDetail,
     openCategory,
+    openLeafIds,
     showAmount,
     theme,
   ])
@@ -1080,7 +1158,213 @@ export function OrderMindmap({
             />,
           )
         } else if (selectedDetail) {
-          const catPlacements = computeCategoryPlacements(selectedDetail, openCategory, cy)
+          const catPlacements = computeCategoryPlacements(
+            selectedDetail,
+            openCategory,
+            cy,
+            openLeafIds,
+          )
+          const renderLeafSubtree = (
+            lp: MindmapCategoryLeafPlacement,
+            parentRightX: number,
+            parentCenterY: number,
+            categoryName: string,
+            catColor: string,
+          ) => {
+            const leaf = lp.leaf
+            const leafCopyId = `leaf:${leaf.id}`
+            const leafCopied = copiedKey === leafCopyId
+            const hasChildren = Boolean(leaf.children?.length)
+            const isPaper = leaf.tone === 'paper_order' || leaf.tone === 'paper_metric'
+            const isSpec = leaf.tone === 'spec'
+            const lineStroke = isPaper ? '#fbbf24' : leaf.warn ? '#fb7185' : catColor
+            const pathD = bezier(parentRightX, parentCenterY, lp.x, lp.centerY)
+
+            paths.push(
+              <g key={`p-leaf-wrap-${leaf.id}`}>
+                <path
+                  d={pathD}
+                  fill="none"
+                  stroke={lineStroke}
+                  strokeWidth={lp.isExpanded ? 2.5 : 1.9}
+                  opacity={lp.isExpanded ? 0.92 : 0.72}
+                />
+                {lp.isExpanded ? (
+                  <path
+                    d={pathD}
+                    fill="none"
+                    stroke="#ffffff"
+                    strokeWidth={1.3}
+                    strokeLinecap="round"
+                    className="mm-path-flow"
+                    opacity={0.55}
+                  />
+                ) : null}
+              </g>,
+            )
+
+            const cardClass = cn(
+              'group absolute overflow-hidden rounded-xl border text-slate-100 shadow-[0_6px_18px_rgba(2,6,23,0.45),inset_0_1px_0_rgba(255,255,255,0.1)] backdrop-blur-md transition-all duration-200 hover:translate-x-0.5',
+              isPaper
+                ? 'bg-amber-950/35 hover:border-amber-300'
+                : isSpec
+                  ? 'bg-slate-900/90 hover:border-sky-400/80'
+                  : 'bg-slate-900/85 hover:border-sky-400/80 hover:bg-slate-900/95',
+              selectedLeaf === leaf.id &&
+                !lp.isExpanded &&
+                'z-[5] scale-[1.02] border-2 border-sky-400 shadow-[0_0_20px_rgba(56,189,248,0.28)]',
+              lp.isExpanded &&
+                (isPaper
+                  ? 'z-[6] border-2 border-amber-400 shadow-[0_0_22px_rgba(251,191,36,0.25)]'
+                  : 'z-[6] border-2 border-teal-400 shadow-[0_0_22px_rgba(45,212,191,0.24)]'),
+              leaf.warn &&
+                !lp.isExpanded &&
+                'border-rose-400/75 bg-rose-950/35 hover:border-rose-300',
+              !leaf.warn &&
+                !lp.isExpanded &&
+                selectedLeaf !== leaf.id &&
+                (isPaper ? 'border-amber-400/55' : 'border-slate-600/70'),
+            )
+
+            const titleClass = cn(
+              'block truncate',
+              lp.depth > 0
+                ? isPaper
+                  ? 'text-[10.5px] font-semibold text-amber-200'
+                  : 'text-[10.5px] font-semibold text-sky-300/90'
+                : isPaper
+                  ? 'text-xs font-semibold text-amber-100'
+                  : 'text-xs font-semibold text-slate-50',
+              leaf.warn && 'text-rose-200',
+            )
+            const subClass = cn(
+              'mt-px block truncate',
+              lp.depth > 0 ? 'text-[11.5px] font-medium text-slate-100' : 'text-[11px] text-slate-300/85',
+            )
+
+            nodes.push(
+              <div
+                key={`leaf-${leaf.id}`}
+                data-mm-node
+                onContextMenu={(e) => openContextMenu(e, { kind: 'leaf', leaf })}
+                onMouseEnter={() =>
+                  setHoveredLeaf({ leaf, categoryName, color: isPaper ? '#fbbf24' : catColor })
+                }
+                onMouseLeave={() => setHoveredLeaf(null)}
+                className={cardClass}
+                style={{ left: lp.x, top: lp.y, width: lp.w, height: lp.h }}
+              >
+                {hasChildren ? (
+                  <button
+                    type="button"
+                    onClick={() => toggleLeaf(leaf)}
+                    aria-expanded={lp.isExpanded}
+                    className="block h-full w-full px-3 py-1.5 pr-16 text-left"
+                    title={lp.isExpanded ? '点击收起详情' : '点击向右展开详情'}
+                  >
+                    <span className={cn(titleClass, 'flex items-center gap-1.5')}>
+                      <span className="truncate">{leaf.title}</span>
+                      {leaf.badge ? (
+                        <span className="shrink-0 rounded border border-amber-400/45 bg-amber-500/20 px-1 py-px text-[9.5px] font-semibold text-amber-100">
+                          {leaf.badge}
+                        </span>
+                      ) : null}
+                      {leaf.warn ? (
+                        <span className="shrink-0 rounded bg-rose-500/25 px-1 py-px text-[9.5px] font-bold text-rose-200">
+                          注意
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className={subClass}>{leaf.sub}</span>
+                  </button>
+                ) : (
+                  <Link
+                    href={leaf.href}
+                    onClick={() => setSelectedLeaf(leaf.id)}
+                    className="block h-full w-full px-3 py-1.5 pr-8"
+                    title={`${leaf.title} — ${leaf.sub}`}
+                  >
+                    <span className={titleClass}>
+                      {leaf.title}
+                      {leaf.warn ? (
+                        <span className="ml-1.5 rounded bg-rose-500/25 px-1 py-px text-[10px] font-bold text-rose-200">
+                          注意
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className={subClass}>{leaf.sub}</span>
+                  </Link>
+                )}
+
+                {hasChildren ? (
+                  <div className="absolute right-1.5 top-1/2 flex -translate-y-1/2 items-center gap-1">
+                    <Link
+                      href={leaf.href}
+                      onClick={(e) => e.stopPropagation()}
+                      title="跳转到对应页面"
+                      aria-label="跳转到对应页面"
+                      className="flex size-5 items-center justify-center rounded border border-slate-600/70 bg-slate-800/90 text-slate-300 opacity-0 transition hover:border-sky-400 hover:text-white group-hover:opacity-100 focus-visible:opacity-100"
+                    >
+                      <ExternalLink className="size-3" />
+                    </Link>
+                    <button
+                      type="button"
+                      aria-label="复制该条明细"
+                      title="复制全部明细"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        void copyText(formatLeafFullCopyText(leaf), '明细内容', leafCopyId)
+                      }}
+                      className={cn(
+                        'flex size-5 items-center justify-center rounded border border-slate-600/70 bg-slate-800/90 text-slate-300 transition hover:border-sky-400 hover:text-white',
+                        leafCopied
+                          ? 'border-emerald-400/70 bg-emerald-500/25 text-emerald-200 opacity-100'
+                          : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100',
+                      )}
+                    >
+                      {leafCopied ? <Check className="size-3" /> : <Copy className="size-3" />}
+                    </button>
+                    <span
+                      onClick={() => toggleLeaf(leaf)}
+                      className={cn(
+                        'flex size-5 cursor-pointer items-center justify-center rounded border text-slate-200 transition',
+                        lp.isExpanded
+                          ? 'border-teal-400/70 bg-teal-500/25 text-teal-100'
+                          : 'border-slate-600/70 bg-slate-800/80 text-slate-300',
+                      )}
+                    >
+                      <ChevronRight
+                        className={cn('size-3.5 transition-transform duration-200', lp.isExpanded && 'rotate-90')}
+                      />
+                    </span>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    aria-label="复制该条明细"
+                    title="复制标题与规格"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      void copyText(`${leaf.title}：${leaf.sub}`, '明细内容', leafCopyId)
+                    }}
+                    className={cn(
+                      'absolute right-1.5 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center rounded-md border border-slate-600/70 bg-slate-800/90 text-slate-300 transition hover:border-sky-400 hover:text-white',
+                      leafCopied
+                        ? 'border-emerald-400/70 bg-emerald-500/25 text-emerald-200 opacity-100'
+                        : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100',
+                    )}
+                  >
+                    {leafCopied ? <Check className="size-3" /> : <Copy className="size-3" />}
+                  </button>
+                )}
+              </div>,
+            )
+
+            for (const childPlacement of lp.children) {
+              renderLeafSubtree(childPlacement, lp.x + lp.w, lp.centerY, categoryName, catColor)
+            }
+          }
+
           for (const cp of catPlacements) {
             const category = cp.category
             const catColor = CATEGORY_COLORS[category.key]
@@ -1118,6 +1402,7 @@ export function OrderMindmap({
                 data-mm-node
                 onClick={() => {
                   setOpenCategory(category.key)
+                  setOpenLeafIds(new Set())
                   setSelectedLeaf(null)
                   setHoveredLeaf(null)
                 }}
@@ -1155,80 +1440,9 @@ export function OrderMindmap({
               </button>,
             )
 
-            const renderLeaf = (lp: (typeof cp.leaves)[number], fromX: number, fromY: number) => {
-              const leaf = lp.leaf
-              const leafCopyId = `leaf:${leaf.id}`
-              const leafCopied = copiedKey === leafCopyId
-              paths.push(
-                <path
-                  key={`p-leaf-${leaf.id}`}
-                  d={bezier(fromX, fromY, lp.x, lp.centerY)}
-                  fill="none"
-                  stroke={leaf.warn ? '#fb7185' : catColor}
-                  strokeWidth={2}
-                  opacity={0.72}
-                />,
-              )
-              nodes.push(
-                <div
-                  key={`leaf-${leaf.id}`}
-                  data-mm-node
-                  onContextMenu={(e) => openContextMenu(e, { kind: 'leaf', leaf })}
-                  onMouseEnter={() =>
-                    setHoveredLeaf({ leaf, categoryName: category.name, color: catColor })
-                  }
-                  onMouseLeave={() => setHoveredLeaf(null)}
-                  className={cn(
-                    'group absolute overflow-hidden rounded-xl border bg-slate-900/85 text-slate-100 shadow-[0_6px_18px_rgba(2,6,23,0.45),inset_0_1px_0_rgba(255,255,255,0.1)] backdrop-blur-md transition-all duration-200 hover:translate-x-1 hover:border-sky-400/80 hover:bg-slate-900/95',
-                    selectedLeaf === leaf.id &&
-                      'z-[5] scale-[1.03] border-2 border-sky-400 shadow-[0_0_20px_rgba(56,189,248,0.28)]',
-                    leaf.warn &&
-                      selectedLeaf !== leaf.id &&
-                      'border-rose-400/75 bg-rose-950/35 hover:border-rose-300',
-                    !leaf.warn && selectedLeaf !== leaf.id && 'border-slate-600/70',
-                  )}
-                  style={{ left: lp.x, top: lp.y, width: lp.w, height: G.leafH }}
-                >
-                  <Link
-                    href={leaf.href}
-                    onClick={() => setSelectedLeaf(leaf.id)}
-                    className="block h-full w-full px-3 py-1.5 pr-8"
-                    title={`${leaf.title} — ${leaf.sub}`}
-                  >
-                    <span className="block truncate text-xs font-semibold text-slate-50">
-                      {leaf.title}
-                      {leaf.warn ? (
-                        <span className="ml-1.5 rounded bg-rose-500/25 px-1 py-px text-[10px] font-bold text-rose-200">
-                          注意
-                        </span>
-                      ) : null}
-                    </span>
-                    <span className="mt-px block truncate text-[11px] text-slate-300/80">
-                      {leaf.sub}
-                    </span>
-                  </Link>
-                  <button
-                    type="button"
-                    aria-label="复制该条明细"
-                    title="复制标题与规格"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      void copyText(`${leaf.title}：${leaf.sub}`, '明细内容', leafCopyId)
-                    }}
-                    className={cn(
-                      'absolute right-1.5 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center rounded-md border border-slate-600/70 bg-slate-800/90 text-slate-300 transition hover:border-sky-400 hover:text-white',
-                      leafCopied
-                        ? 'border-emerald-400/70 bg-emerald-500/25 text-emerald-200 opacity-100'
-                        : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100',
-                    )}
-                  >
-                    {leafCopied ? <Check className="size-3" /> : <Copy className="size-3" />}
-                  </button>
-                </div>,
-              )
-                          for (const child of lp.children) renderLeaf(child, lp.x + lp.w, lp.centerY)
+            for (const lp of cp.leaves) {
+              renderLeafSubtree(lp, G.categoryX + G.categoryW, cp.centerY, category.name, catColor)
             }
-            for (const lp of cp.leaves) renderLeaf(lp, G.categoryX + G.categoryW, cp.centerY)
           }
         }
       }
@@ -1399,7 +1613,7 @@ export function OrderMindmap({
   // 迷你小地图计算
   const minimapW = 164
   const minimapH = 98
-  const mapContentW = focusingOrder ? G.expandedWidth : G.baseWidth
+  const mapContentW = focusingOrder ? Math.max(G.expandedWidth, layout.contentW) : G.baseWidth
   const mapContentH = Math.max(120, layout.totalH)
   const mapScale = Math.min((minimapW - 12) / mapContentW, (minimapH - 12) / mapContentH)
   const mapOffsetX = (minimapW - mapContentW * mapScale) / 2
@@ -1440,6 +1654,7 @@ export function OrderMindmap({
                 setGroupOverdueOnly(false)
                 setSelectedGroupKey(null)
                 setSelectedId(null)
+                setOpenLeafIds(new Set())
                 setSelectedLeaf(null)
                 setHoveredLeaf(null)
                 setContextMenu(null)
@@ -1564,6 +1779,18 @@ export function OrderMindmap({
               <Layers className="size-3.5" />{' '}
               {openCategory === 'all' ? '单分类聚焦' : '展开全部分类'}
             </Button>
+            {openLeafIds.size > 0 ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 rounded-full border-teal-400/60 bg-teal-500/20 px-2.5 text-xs text-teal-100 hover:bg-teal-500/30"
+                onClick={() => setOpenLeafIds(new Set())}
+                title="收起所有已展开的配件详细规格与订纸工单"
+              >
+                <Minimize2 className="size-3.5" /> 收起详情
+              </Button>
+            ) : null}
             <Button
               type="button"
               size="sm"
@@ -1666,7 +1893,7 @@ export function OrderMindmap({
         </div>
 
         <p className="w-full text-[11px] text-slate-400">
-          全量展示无折叠；点击 2 级分组流光金边高亮；点击订单展开五大分支；双击空白适应屏幕，
+          全量展示无折叠；点击 2 级分组流光金边高亮；点击订单展开五大分支；先按游戏分类，点击配件向右展开详细规格与订纸工单；双击空白适应屏幕，
           {wheelZoomDirect || isFullscreen ? '滚轮/双指缩放' : 'Ctrl+滚轮 / 双指缩放'}（Esc 退出，0 复位，F 全屏）。
         </p>
       </div>
@@ -1805,7 +2032,7 @@ export function OrderMindmap({
           <div
             className="absolute left-0 top-0 origin-top-left"
             style={{
-              width: G.expandedWidth,
+              width: Math.max(G.expandedWidth, layout.contentW),
               height: layout.totalH,
               transform: transform
                 ? `translate(${transform.tx}px, ${transform.ty}px) scale(${transform.scale})`
@@ -1815,7 +2042,7 @@ export function OrderMindmap({
             }}
           >
             <svg
-              width={G.expandedWidth}
+              width={Math.max(G.expandedWidth, layout.contentW)}
               height={layout.totalH}
               className="absolute left-0 top-0"
               aria-hidden
@@ -2068,6 +2295,25 @@ export function OrderMindmap({
                   <div className="truncate border-b border-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200">
                     {contextMenu.leaf.title}
                   </div>
+                  {contextMenu.leaf.children?.length ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        toggleLeaf(contextMenu.leaf)
+                        setContextMenu(null)
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-teal-200 hover:bg-slate-800"
+                    >
+                      <ChevronRight
+                        className={cn(
+                          'size-3.5 transition-transform',
+                          openLeafIds.has(contextMenu.leaf.id) && 'rotate-90',
+                        )}
+                      />
+                      {openLeafIds.has(contextMenu.leaf.id) ? '收起子分支详情' : '展开子分支详情'}
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     role="menuitem"
@@ -2088,16 +2334,13 @@ export function OrderMindmap({
                     }}
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-800"
                   >
-                    <Copy className="size-3.5 text-teal-300" /> 复制规格文本
+                    <Copy className="size-3.5 text-teal-300" /> 复制摘要文本
                   </button>
                   <button
                     type="button"
                     role="menuitem"
                     onClick={() => {
-                      void copyText(
-                        `${contextMenu.leaf.title}：${contextMenu.leaf.sub}`,
-                        '完整条目',
-                      )
+                      void copyText(formatLeafFullCopyText(contextMenu.leaf), '完整条目')
                       setContextMenu(null)
                     }}
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-800"
@@ -2234,50 +2477,118 @@ export function OrderMindmap({
                 })}
               </div>
               {openCategoryObj ? (
-                <ul className="max-h-48 divide-y divide-slate-800 overflow-y-auto rounded-lg border border-slate-800 bg-slate-950/70">
-                  {openCategoryObj.leaves.flatMap((leaf) =>
-                    leaf.children?.length
-                      ? [
-                          <li key={leaf.id} className="bg-slate-900/80 px-3 py-1.5 text-xs font-bold text-teal-200">
-                            {leaf.title} · {leaf.sub}
-                          </li>,
-                          ...leaf.children.map((child) => (
-                            <li key={child.id} className="flex items-center justify-between gap-2 pl-4 pr-2">
-                              <Link href={child.href} className="min-w-0 flex-1 px-3 py-2 text-xs hover:bg-slate-800/70">
-                                <div className="font-semibold text-slate-100">{child.title}</div>
-                                <div className="truncate text-[11px] text-slate-400">{child.sub}</div>
-                              </Link>
-                            </li>
-                          )),
-                        ]
-                      : [
-                          <li key={leaf.id} className="flex items-center justify-between gap-2 pr-2">
-                      <Link
-                        href={leaf.href}
-                        className="min-w-0 flex-1 px-3 py-2 text-xs hover:bg-slate-800/70"
-                      >
-                        <div className={cn('font-semibold text-slate-100', leaf.warn && 'text-rose-300')}>
-                          {leaf.title}
+                <ul className="max-h-60 divide-y divide-slate-800 overflow-y-auto rounded-lg border border-slate-800 bg-slate-950/70">
+                  {openCategoryObj.leaves.map((leaf) => {
+                    const hasChildren = Boolean(leaf.children?.length)
+                    const isOpen = openLeafIds.has(leaf.id)
+                    return (
+                      <li key={leaf.id} className="py-1">
+                        <div className="flex items-center justify-between gap-2 pr-2">
+                          {hasChildren ? (
+                            <button
+                              type="button"
+                              onClick={() => toggleLeaf(leaf)}
+                              className="flex min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-left text-xs hover:bg-slate-800/70"
+                            >
+                              <ChevronRight
+                                className={cn(
+                                  'size-3.5 shrink-0 text-teal-300 transition-transform',
+                                  isOpen && 'rotate-90',
+                                )}
+                              />
+                              <span className="min-w-0 flex-1">
+                                <span
+                                  className={cn(
+                                    'block truncate font-semibold text-slate-100',
+                                    leaf.warn && 'text-rose-300',
+                                  )}
+                                >
+                                  {leaf.title}
+                                </span>
+                                <span className="block truncate text-[11px] text-slate-400">
+                                  {leaf.sub}
+                                </span>
+                              </span>
+                            </button>
+                          ) : (
+                            <Link
+                              href={leaf.href}
+                              className="min-w-0 flex-1 px-3 py-1.5 text-xs hover:bg-slate-800/70"
+                            >
+                              <div
+                                className={cn(
+                                  'font-semibold text-slate-100',
+                                  leaf.warn && 'text-rose-300',
+                                )}
+                              >
+                                {leaf.title}
+                              </div>
+                              <div className="truncate text-[11px] text-slate-400">{leaf.sub}</div>
+                            </Link>
+                          )}
+                          <button
+                            type="button"
+                            aria-label="复制明细"
+                            onClick={() =>
+                              void copyText(
+                                formatLeafFullCopyText(leaf),
+                                '明细内容',
+                                `mleaf:${leaf.id}`,
+                              )
+                            }
+                            className="inline-flex size-7 shrink-0 items-center justify-center rounded-md border border-slate-700/80 bg-slate-900 text-slate-300 hover:text-white"
+                          >
+                            {copiedKey === `mleaf:${leaf.id}` ? (
+                              <Check className="size-3.5 text-emerald-300" />
+                            ) : (
+                              <Copy className="size-3.5" />
+                            )}
+                          </button>
                         </div>
-                        <div className="truncate text-[11px] text-slate-400">{leaf.sub}</div>
-                      </Link>
-                      <button
-                        type="button"
-                        aria-label="复制明细"
-                        onClick={() =>
-                          void copyText(`${leaf.title}：${leaf.sub}`, '明细内容', `mleaf:${leaf.id}`)
-                        }
-                        className="inline-flex size-7 shrink-0 items-center justify-center rounded-md border border-slate-700/80 bg-slate-900 text-slate-300 hover:text-white"
-                      >
-                        {copiedKey === `mleaf:${leaf.id}` ? (
-                          <Check className="size-3.5 text-emerald-300" />
-                        ) : (
-                          <Copy className="size-3.5" />
-                        )}
-                      </button>
-                    </li>,
-                        ],
-                  )}
+                        {hasChildren && isOpen ? (
+                          <div className="ml-6 mr-2 mt-1 space-y-1 border-l border-slate-700/80 pl-2.5 pb-1">
+                            {leaf.children!.map((child) => {
+                              const isPo = child.tone === 'paper_order'
+                              return (
+                                <div
+                                  key={child.id}
+                                  className={cn(
+                                    'rounded-md border px-2 py-1 text-[11px]',
+                                    isPo
+                                      ? 'border-amber-400/45 bg-amber-950/30 text-amber-100'
+                                      : 'border-slate-800 bg-slate-900/80 text-slate-200',
+                                  )}
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="font-semibold">{child.title}</span>
+                                    {isPo ? (
+                                      <Link
+                                        href={child.href}
+                                        className="shrink-0 text-[10px] text-amber-300 underline"
+                                      >
+                                        查看工单
+                                      </Link>
+                                    ) : null}
+                                  </div>
+                                  <div className="text-[11px] text-slate-300">{child.sub}</div>
+                                  {child.children?.length ? (
+                                    <ul className="mt-1 space-y-0.5 border-t border-amber-400/20 pt-1 text-[10.5px] text-amber-100/90">
+                                      {child.children.map((m) => (
+                                        <li key={m.id}>
+                                          <span className="text-amber-300">{m.title}：</span>
+                                          {m.sub}
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  ) : null}
+                                </div>
+                              )
+                            })}
+                          </div>
+                        ) : null}
+                      </li>
+                    )
+                  })}
                 </ul>
               ) : null}
             </>
