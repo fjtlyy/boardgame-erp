@@ -191,3 +191,17 @@ export function parseChatHistory<T>(raw: string | null): T[] {
     return []
   }
 }
+
+/** 手机端助手请求错误文案：区分登录过期/参数/服务/网络，不再笼统“连接失败” */
+export function assistantErrorMessage(status: number | null, code?: string | null, requestId?: string | null): string {
+  if (status === 401 || code === 'UNAUTHORIZED') return '登录已过期，请重新登录后再发送。'
+  if (status === 400 || code === 'BAD_REQUEST') return '发送内容不合法或上下文过大，请缩短后重试。'
+  if (status != null && status >= 500) return `服务器处理失败${requestId ? `（编号 ${requestId}）` : ''}，请重试。`
+  if (status != null) return `请求失败（${status}），请重试。`
+  return '网络连接中断，已保留输入，请检查 Wi-Fi 后点发送重试。'
+}
+
+/** 流式连接失败时是否降级普通 JSON 重试一次（401/400 不重试） */
+export function shouldFallbackFromStream(status: number | null): boolean {
+  return status == null || status >= 500
+}

@@ -445,6 +445,7 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
             pendingPlan: turnsRef.current[turnsRef.current.length - 1]?.reply.clarification?.plan ?? null,
             pendingPlanText:
               turnsRef.current[turnsRef.current.length - 1]?.reply.clarification?.originalText ?? null,
+            orderDialogue: turnsRef.current[turnsRef.current.length - 1]?.reply.orderDialogue ?? null,
           },
         }),
       })

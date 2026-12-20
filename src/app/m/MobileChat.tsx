@@ -52,6 +52,8 @@ import {
   nextConfirmState,
   parseChatHistory,
   trimChatHistory,
+  assistantErrorMessage,
+  shouldFallbackFromStream,
   type ConfirmState,
 } from '@/lib/mobile-chat'
 import { assistantCardToMindmapOrder } from '@/lib/order-mindmap'
@@ -484,30 +486,54 @@ export function MobileChat({
     setShowBriefing(false)
     setShowAttachMenu(false)
     setText('')
-    try {
-      const res = await fetch('/api/dashboard-assistant?stream=1', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'text/event-stream',
-        },
-        body: JSON.stringify({
-          text: q,
-          context: {
-            lastOrderFilter: lastFilterRef.current,
-            lastOrders: lastOrdersRef.current,
-            activeDraft: activeDraftRef.current,
-            pendingPlan: turnsRef.current[turnsRef.current.length - 1]?.reply.clarification?.plan ?? null,
-            pendingPlanText:
-              turnsRef.current[turnsRef.current.length - 1]?.reply.clarification?.originalText ?? null,
+    const payload = JSON.stringify({
+      text: q,
+      context: {
+        lastOrderFilter: lastFilterRef.current,
+        lastOrders: lastOrdersRef.current?.slice(0, 20),
+        activeDraft: activeDraftRef.current,
+        pendingPlan: turnsRef.current[turnsRef.current.length - 1]?.reply.clarification?.plan ?? null,
+        pendingPlanText:
+          turnsRef.current[turnsRef.current.length - 1]?.reply.clarification?.originalText ?? null,
+        orderDialogue: turnsRef.current[turnsRef.current.length - 1]?.reply.orderDialogue ?? null,
+      },
+    })
+    async function requestAssistant(stream: boolean): Promise<AssistantReply> {
+      const controller = new AbortController()
+      const timer = window.setTimeout(() => controller.abort(), 90_000)
+      try {
+        const res = await fetch(stream ? '/api/dashboard-assistant?stream=1' : '/api/dashboard-assistant', {
+          method: 'POST',
+          credentials: 'same-origin',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: stream ? 'text/event-stream' : 'application/json',
           },
-        }),
-      })
-      if (!res.ok) {
-        const j = await res.json().catch(() => null)
-        throw new Error(j?.error ?? '请求失败')
+          body: payload,
+        })
+        if (!res.ok) {
+          const j = await res.json().catch(() => null)
+          const err = new Error(assistantErrorMessage(res.status, j?.error, j?.requestId)) as Error & { status?: number }
+          err.status = res.status
+          throw err
+        }
+        return await readAssistantReply(res)
+      } finally {
+        window.clearTimeout(timer)
       }
-      const reply = await readAssistantReply(res)
+    }
+    try {
+      let reply: AssistantReply
+      try {
+        reply = await requestAssistant(true)
+      } catch (e) {
+        const status = (e as { status?: number })?.status ?? null
+        if (!shouldFallbackFromStream(status)) throw e
+        // 局域网 HTTP 下 SSE 长连接易被代理/浏览器中断：自动降级普通 JSON 重试一次
+        setStageLabel('流式连接中断，正在普通模式重试…')
+        reply = await requestAssistant(false)
+      }
       if (reply.orderFilter) lastFilterRef.current = reply.orderFilter
       if (reply.orders?.length > 0) {
         lastOrdersRef.current = reply.orders.map((o) => ({
@@ -541,8 +567,8 @@ export function MobileChat({
         ])
       })
       speakText(buildReplySpeech(reply))
-    } catch {
-      setError('发送失败，请检查连接后重试。')
+    } catch (e) {
+      setError(e instanceof Error && e.message ? e.message : assistantErrorMessage(null))
       setText(q)
     } finally {
       setLoading(false)

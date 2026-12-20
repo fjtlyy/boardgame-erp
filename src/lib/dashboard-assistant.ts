@@ -109,6 +109,8 @@ export type AssistantContext = {
   /** 待澄清的结构化计划（用户答复选项后服务端校验续接，不信任客户端字段） */
   pendingPlan?: AiPlan | null
   pendingPlanText?: string | null
+  /** 建订单逐项问答状态（服务端 Zod 校验续接） */
+  orderDialogue?: unknown
 }
 
 export type IntentResult = {
@@ -431,7 +433,7 @@ export function mergeOrderFilters(
 
 const FOLLOW_UP_RE = /^(其中|这些|那些|只看|再|那|然后)|其中|只看/
 const CREATE_RE =
-  /^(新建|创建|生成|录入|下单|做一?个?订单|帮我(新建|创建|生成|录入))|做\s*\d+\s*套|生产\s*\d+\s*套|订\s*\d+\s*套|\d+\s*套.*(卡牌|桌游|游戏|盒)/
+  /^(新建|创建|生成|录入|下单|下个?订单|做一?个?订单|我要下|帮我(新建|创建|生成|录入))|做\s*\d+\s*套|生产\s*\d+\s*套|订\s*\d+\s*套|\d+\s*套.*(卡牌|桌游|游戏|盒)/
 const QUERY_RE = /查|看|列出|显示|有哪些|哪些|多少|几张|几个|到哪一步|进度|状态/
 const NAV_RE = /^(打开|进入|去|跳转|前往)/
 const QUOTE_ESTIMATE_RE = /估价|估个价|报价多少|大概多少钱|测算报价|算个报价/

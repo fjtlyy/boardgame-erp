@@ -57,6 +57,11 @@ import {
   type AiPlanQuestion,
 } from '@/lib/ai-plan'
 import { parseTargetDate, type OrderModification } from '@/lib/ai-control'
+import {
+  advanceDialogue, composeOrderSentence, dialogueFromKnown, dialogueProgressLines,
+  finalChecklistLines, isDialogueComplete, nextMissingStep, OrderDialogueStateSchema,
+  STEP_QUESTIONS, type OrderDialogueState,
+} from '@/lib/ai-order-dialogue'
 import { buildBulkQuantityPreview } from './ai-bulk-component-quantity'
 import {
   AUDIT_ACTION_LABELS,
@@ -135,6 +140,8 @@ export type AssistantReply = {
   dieline: DielinePreview | null
   /** 歧义澄清：计划已解析但需用户选一项，答复后凭上下文续接 */
   clarification?: { plan: AiPlan; originalText: string; questions: AiPlanQuestion[] } | null
+  /** 建订单逐项问答状态，客户端保存并回传续接 */
+  orderDialogue?: OrderDialogueState | null
 }
 
 export type DielinePreview = {
@@ -172,6 +179,7 @@ function emptyReply(partial: Partial<AssistantReply>): AssistantReply {
     contextLabels: [],
     dieline: null,
     clarification: null,
+    orderDialogue: null,
     ...partial,
   }
 }
@@ -748,6 +756,73 @@ async function tryPlanReply(
   return buildPlanReply({ ...input, plan, engine, warnings })
 }
 
+
+async function dialogueReply(state: OrderDialogueState, contextLabels: string[]): Promise<AssistantReply> {
+  const next = nextMissingStep(state)
+  if (next) {
+    state.step = next
+    return emptyReply({
+      intent: 'create_order',
+      message: STEP_QUESTIONS[next],
+      summaryLines: dialogueProgressLines(state),
+      orderDialogue: state,
+      contextLabels,
+    })
+  }
+  // 全部收集完成：合成一句话走现有智能建单（历史规格/默认/来源标注），列清单确认才创建
+  const draft = await parseSmartOrderEntry({ text: composeOrderSentence(state) })
+  const notes = [...state.sourceNotes]
+  if (draft.historySources?.length) {
+    notes.push(...draft.historySources.map((h) => `${h.productName ?? ''}规格←${h.kind === 'own' ? '自身历史' : `参照 ${h.referenceName ?? ''}`} ${h.orderCode}`))
+  } else if (draft.historyOrderCode) notes.push(`规格参考历史订单 ${draft.historyOrderCode}`)
+  const finalState = { ...state, sourceNotes: notes }
+  return emptyReply({
+    intent: 'create_order',
+    engine: draft.engine === 'llm' ? 'llm' : 'rule',
+    message: '信息收集完成，这是最终清单。草稿尚未保存，确认无误后再确认创建。',
+    summaryLines: finalChecklistLines(finalState),
+    draft,
+    links: [{ href: '/orders/new', label: '去新建订单确认' }],
+    warnings: draft.warnings,
+    contextLabels,
+  })
+}
+
+async function handleDialogueAnswer(state: OrderDialogueState, text: string, contextLabels: string[]): Promise<AssistantReply> {
+  // 客户歧义澄清：同名/包含多客户时先让用户选
+  const adv = advanceDialogue(state, text)
+  if (adv.kind === 'cancelled') {
+    return emptyReply({ intent: 'create_order', message: '已取消建单，没有创建任何订单。', contextLabels })
+  }
+  if (adv.kind === 'invalid') {
+    return emptyReply({
+      intent: 'create_order', message: adv.message,
+      summaryLines: dialogueProgressLines(adv.state), orderDialogue: adv.state, contextLabels,
+    })
+  }
+  if (adv.state.customerName && adv.state.step !== 'customer') {
+    const rows = (await query<{ id: string; name: string }>(
+      `SELECT id, name FROM erp.customers WHERE active = true AND name ILIKE $1 ORDER BY name LIMIT 6`,
+      [`%${adv.state.customerName}%`],
+    )).rows
+    const exact = rows.filter((r) => r.name === adv.state.customerName)
+    if (exact.length === 0 && rows.length > 1) {
+      const s = { ...adv.state, customerName: null, step: 'customer' as const }
+      return emptyReply({
+        intent: 'create_order',
+        message: `找到多个相近客户，请回复准确名称：${rows.map((r) => r.name).join('、')}`,
+        summaryLines: dialogueProgressLines(s), orderDialogue: s, contextLabels,
+      })
+    }
+    if (exact.length === 1 && !adv.state.sourceNotes.some((n) => n.includes('客户已匹配'))) {
+      adv.state.sourceNotes.push(`客户已匹配现有客户「${exact[0].name}」`)
+    } else if (rows.length === 0 && !adv.state.sourceNotes.some((n) => n.includes('新客户'))) {
+      adv.state.sourceNotes.push('客户未在系统找到，按新客户名记录，确认清单时请选/建客户')
+    }
+  }
+  return dialogueReply(adv.state, contextLabels)
+}
+
 async function runDashboardAssistantInner(input: {
   text: string
   context?: AssistantContext | null
@@ -766,6 +841,11 @@ async function runDashboardAssistantInner(input: {
   emit('intent', '正在理解你的需求…')
   const pageContext = input.context?.pageContext ?? null
   const contextLabels = await resolveContextLabels(pageContext)
+  // 建订单逐项问答续接：状态服务端校验，答复只推进收集，不直接建单
+  if (input.context?.orderDialogue) {
+    const parsedDialogue = OrderDialogueStateSchema.safeParse(input.context.orderDialogue)
+    if (parsedDialogue.success) return handleDialogueAnswer(parsedDialogue.data, text, contextLabels)
+  }
   // 歧义澄清续接：上一轮计划 + 本轮选项答复，服务端重新校验计划防客户端篡改
   if (input.context?.pendingPlan && input.context.pendingPlanText) {
     const validated = validateAiPlan(input.context.pendingPlan, input.context.pendingPlanText)
@@ -995,6 +1075,26 @@ async function runDashboardAssistantInner(input: {
     case 'create_order': {
       emit('parse_order', '正在抽取订单规格并匹配历史同类商品…')
       const draft = await parseSmartOrderEntry({ text })
+      // 信息不全时逐项追问；整句给全直接清单确认
+      {
+        const f0 = draft.fields
+        const prod0 = draft.products?.[0] ?? draft.product
+        const hasSpec = /盒|卡|说明书|规格|一样|同上/.test(text)
+        const known = dialogueFromKnown({
+          customerName: f0.customerNameHint,
+          gameName: prod0?.name ?? f0.productName,
+          sets: prod0?.sets ?? f0.sets,
+          componentsText: hasSpec ? text : null,
+          deliveryText: f0.expectedShipDate,
+          amountText: f0.totalAmount ? `${f0.currency ?? ''} ${f0.totalAmount}`.trim() : null,
+          remark: /备注/.test(text) ? text.split(/备注[:：]?/)[1]?.trim() || null : null,
+        })
+        if (!isDialogueComplete(known)) {
+          // 备注为最后一项可选：其余齐全时直接清单，不为备注多问一轮
+          if (nextMissingStep(known) === 'remark') known.skipped.push('remark')
+          else return dialogueReply(known, contextLabels)
+        }
+      }
       const f = draft.fields
       const productSummary = (draft.products?.length ? draft.products : draft.product ? [draft.product] : [])
         .map((prod, prodIndex) => {

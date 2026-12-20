@@ -115,6 +115,7 @@ export function GlobalAssistant({ isAdmin }: { isAdmin: boolean }) {
             pageContext,
             pendingPlan: lastReply?.clarification?.plan ?? null,
             pendingPlanText: lastReply?.clarification?.originalText ?? null,
+            orderDialogue: lastReply?.orderDialogue ?? null,
           },
         }),
       })

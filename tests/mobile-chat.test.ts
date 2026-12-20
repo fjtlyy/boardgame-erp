@@ -16,6 +16,8 @@ import {
   nextConfirmState,
   parseChatHistory,
   trimChatHistory,
+  assistantErrorMessage,
+  shouldFallbackFromStream,
 } from '@/lib/mobile-chat'
 import type { SmartParseResult } from '@/lib/smart-order-entry'
 
@@ -163,5 +165,19 @@ describe('手机一问一答：查询与权限复用助手', () => {
     expect(actionsServer).toContain('ai_action_logs')
     expect(route).toContain('text/event-stream')
     expect(migration).toContain('CREATE TABLE IF NOT EXISTS erp.ai_action_logs')
+  })
+})
+
+describe('手机端连接失败降级与报错', () => {
+  it('401/400 不降级，网络/5xx 降级普通模式', () => {
+    expect(shouldFallbackFromStream(401)).toBe(false)
+    expect(shouldFallbackFromStream(400)).toBe(false)
+    expect(shouldFallbackFromStream(null)).toBe(true)
+    expect(shouldFallbackFromStream(500)).toBe(true)
+  })
+  it('错误文案明确区分', () => {
+    expect(assistantErrorMessage(401)).toContain('登录已过期')
+    expect(assistantErrorMessage(500, 'INTERNAL', 'abc')).toContain('abc')
+    expect(assistantErrorMessage(null)).toContain('保留输入')
   })
 })

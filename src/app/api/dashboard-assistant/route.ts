@@ -41,6 +41,7 @@ const BodySchema = z.object({
       pageContext: AiPageContextSchema.nullable().optional(),
       pendingPlan: z.unknown().nullable().optional(),
       pendingPlanText: z.string().max(20_000).nullable().optional(),
+      orderDialogue: z.unknown().nullable().optional(),
     })
     .nullable()
     .optional(),
@@ -77,6 +78,7 @@ export async function POST(req: NextRequest) {
         // 待澄清计划原样透传，服务端用 AiPlanSchema+防编造重新校验，不信任客户端
         pendingPlan: (parsed.data.context.pendingPlan ?? null) as never,
         pendingPlanText: parsed.data.context.pendingPlanText ?? null,
+        orderDialogue: parsed.data.context.orderDialogue ?? null,
         // 页面上下文按 pathname 服务端重推导，不信任客户端 kind/label
         pageContext: parsed.data.context.pageContext
           ? {
@@ -100,6 +102,10 @@ export async function POST(req: NextRequest) {
   if (wantsStream) {
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
+        // 心跳防局域网代理/浏览器掐断长连接
+        const heartbeat = setInterval(() => {
+          try { controller.enqueue(new TextEncoder().encode(': ping\n\n')) } catch { /* closed */ }
+        }, 15_000)
         try {
           const reply = await runDashboardAssistant({
             text: parsed.data.text,
@@ -114,6 +120,7 @@ export async function POST(req: NextRequest) {
           const requestId = logServerError('POST /api/dashboard-assistant (stream)', e)
           controller.enqueue(sseEvent('error', { ok: false, error: 'INTERNAL', requestId }))
         } finally {
+          clearInterval(heartbeat)
           controller.close()
         }
       },
@@ -123,6 +130,7 @@ export async function POST(req: NextRequest) {
         'Content-Type': 'text/event-stream; charset=utf-8',
         'Cache-Control': 'no-cache, no-transform',
         Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
       },
     })
   }
