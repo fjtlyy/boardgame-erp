@@ -209,7 +209,7 @@ exit 0`
       bin,
     )
     expect(warnOnly.status).toBe(0)
-    expect(warnOnly.stderr).toContain('异地同步失败')
+    expect(warnOnly.stderr).toContain('同步失败')
 
     const required = runBackup(
       {
@@ -220,6 +220,66 @@ exit 0`
       bin,
     )
     expect(required.status).not.toBe(0)
+  })
+
+  it('env 文件白名单读取：文件目录打包 + NAS 本地同步 + 状态文件', () => {
+    const { base, bin, backups } = setup(okDump)
+    const store = join(base, 'files')
+    const nas = join(base, 'nas')
+    mkdirSync(store); mkdirSync(nas)
+    writeFileSync(join(store, 'artwork.pdf'), 'print-file')
+    const envFile = join(base, 'erp.env')
+    writeFileSync(envFile, [
+      'DATABASE_URL=postgres://u:p@localhost:5432/erp',
+      `ERP_FILE_STORE_DIR=${store}`,
+      `BACKUP_NAS_TARGET=${nas}`,
+      'BACKUP_OFFSITE_REQUIRED=1',
+      'BACKUP_NAS_MOUNT_CHECK=0',
+    ].join('\n'))
+    const r = runBackup({ BACKUP_DIR: backups, ENV_FILE: envFile, DATABASE_URL: '' }, bin)
+    expect(r.status).toBe(0)
+    const nasFiles = readdirSync(nas)
+    expect(nasFiles.some((f) => f.endsWith('.dump'))).toBe(true)
+    expect(nasFiles.some((f) => f.endsWith('-files.tar.gz'))).toBe(true)
+    expect(nasFiles.some((f) => f.endsWith('.sha256'))).toBe(true)
+    expect(readFileSync(join(backups, 'backup-status.json'), 'utf8')).toContain('"ok"')
+  })
+
+  it('NAS 未挂载直接失败，不写本地冒充', () => {
+    const { base, bin, backups } = setup(okDump)
+    const nas = join(base, 'not-mounted')
+    mkdirSync(nas)
+    const r = runBackup(
+      { BACKUP_DIR: backups, BACKUP_NAS_TARGET: nas, BACKUP_OFFSITE_REQUIRED: '1' },
+      bin,
+    )
+    expect(r.status).not.toBe(0)
+    expect(r.stderr).toContain('NAS 未挂载')
+    expect(readdirSync(nas)).toEqual([])
+  })
+
+  it('NAS 保留清理：7 天日备全留，之后每周 1 份，超 35 天删除', () => {
+    const { base, bin, backups } = setup(okDump)
+    const nas = join(base, 'nas')
+    mkdirSync(nas)
+    const stamp = (daysAgo: number) => {
+      const d = new Date(Date.now() - daysAgo * 24 * 3600 * 1000)
+      const pad = (n: number) => String(n).padStart(2, '0')
+      return `erp-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-031700.dump`
+    }
+    // 10 天前同周两份（只留新）、40 天前一份（删）、3 天前一份（留）
+    for (const days of [3, 10, 11, 40]) writeFileSync(join(nas, stamp(days)), 'old')
+    const r = runBackup(
+      { BACKUP_DIR: backups, BACKUP_NAS_TARGET: nas, BACKUP_NAS_MOUNT_CHECK: '0' },
+      bin,
+    )
+    expect(r.status).toBe(0)
+    const dumps = readdirSync(nas).filter((f) => f.endsWith('.dump'))
+    expect(dumps).toContain(stamp(3))
+    expect(dumps).toContain(stamp(10))
+    expect(dumps).not.toContain(stamp(40))
+    // 新备份 + 3天 + 周备1份 = 3（10/11 同周合并；跨周边界时至多 4）
+    expect(dumps.length).toBeLessThanOrEqual(4)
   })
 })
 
@@ -264,6 +324,12 @@ describe('部署与 CI 配置', () => {
     expect(src).toContain('BACKUP_LABEL=pre-migrate')
     expect(src).toContain('迁移前备份失败，部署中止')
     expect(src.indexOf('backup-db.sh')).toBeLessThan(src.indexOf('pnpm db:migrate'))
+    // 部署自动设置：目录/env 补齐/NAS 检查/fstab/每日 timer，幂等不覆盖
+    expect(src).toContain('/var/lib/erp/files')
+    expect(src).toContain('ensure_env BACKUP_NAS_TARGET')
+    expect(src).toContain('erp-backup.timer')
+    expect(src).toContain('OnCalendar=*-*-* 03:17:00')
+    expect(src).toContain('脚本不写密码')
   })
 
   it('CI 含空库冒烟 job', () => {

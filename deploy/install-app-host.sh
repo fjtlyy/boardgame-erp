@@ -20,8 +20,10 @@
 #   5. 首次：生成 /etc/erp.env（随机 SESSION_SECRET / INITIAL_ADMIN_PASSWORD）；之后保留
 #   6. 非首次：迁移前自动备份（deploy/backup-db.sh，校验通过才继续；失败中止部署）
 #      首次：pnpm db:migrate && pnpm db:seed；之后只 pnpm db:migrate
-#      备份目录 BACKUP_DIR（默认 /var/backups/erp-pg）；异地目标在 /etc/erp.env 里
-#      配 BACKUP_RSYNC_TARGET / BACKUP_RCLONE_TARGET，未配只告警不阻断。
+#      备份目录 BACKUP_DIR（默认 /var/backups/erp）；脚本自动建印刷稿目录
+#      /var/lib/erp/files 与备份目录、补齐 env 缺失的存储/NAS 备份设置（已有不覆盖）、
+#      检查 NAS 挂载 /mnt/nas-erp 与凭据文件（只提示不写密码）、补 fstab 条目、
+#      安装 erp-backup.timer 每日 03:17 自动备份（DB+印刷稿同时间戳同步 NAS）。
 #      确需跳过备份：SKIP_PRE_MIGRATE_BACKUP=1（无回滚位，慎用）
 #   7. 安装 / 刷新 /etc/systemd/system/erp.service，重启服务
 
@@ -149,6 +151,40 @@ else
   step "5) $ENV_FILE 已存在，保留"
 fi
 
+step "5c) 印刷稿目录 / 备份目录 / NAS 备份设置（自动，幂等）"
+FILE_STORE_DIR="${ERP_FILE_STORE_DIR:-/var/lib/erp/files}"
+BACKUP_DIR="${BACKUP_DIR:-/var/backups/erp}"
+NAS_MOUNT="${ERP_NAS_MOUNT:-/mnt/nas-erp}"
+NAS_SHARE="${ERP_NAS_SHARE:-//192.168.50.100/erp}"
+NAS_CRED="${ERP_NAS_CRED:-/etc/erp-nas.cred}"
+mkdir -p "$FILE_STORE_DIR" "$BACKUP_DIR" "$NAS_MOUNT"
+chown -R "$APP_USER:$APP_USER" "$(dirname "$FILE_STORE_DIR")" "$BACKUP_DIR"
+# env 缺失才补，已有值不覆盖
+ensure_env() { # $1=key $2=value
+  if ! grep -qE "^$1=" "$ENV_FILE"; then
+    printf '%s=%s\n' "$1" "$2" >> "$ENV_FILE"
+    echo "已补 $ENV_FILE: $1=$2"
+  fi
+}
+ensure_env ERP_FILE_STORE_DIR "$FILE_STORE_DIR"
+ensure_env ERP_FILE_MAX_MB 500
+ensure_env BACKUP_NAS_TARGET "$NAS_MOUNT"
+ensure_env BACKUP_OFFSITE_REQUIRED 1
+chmod 600 "$ENV_FILE"; chown "$APP_USER:$APP_USER" "$ENV_FILE"
+# fstab 缺失才补（凭据只引用文件，密码由用户自己填，脚本不写密码）
+if ! grep -qE "[[:space:]]${NAS_MOUNT}[[:space:]]" /etc/fstab 2>/dev/null; then
+  printf '%s %s cifs credentials=%s,uid=%s,gid=%s,iocharset=utf8,_netdev,nofail 0 0\n' \
+    "$NAS_SHARE" "$NAS_MOUNT" "$NAS_CRED" "$APP_USER" "$APP_USER" >> /etc/fstab
+  echo "已补 /etc/fstab NAS 挂载条目: $NAS_SHARE -> $NAS_MOUNT"
+fi
+if [[ ! -f "$NAS_CRED" ]]; then
+  echo "WARNING: NAS 凭据文件不存在: $NAS_CRED。请手工创建（username=/password= 两行，chmod 600），脚本不写密码" >&2
+elif ! mountpoint -q "$NAS_MOUNT" 2>/dev/null; then
+  echo "NAS 未挂载，尝试挂载 $NAS_MOUNT ..."
+  mount "$NAS_MOUNT" 2>/dev/null || echo "WARNING: NAS 挂载失败，请检查 $NAS_CRED 与共享 $NAS_SHARE 后手工 mount $NAS_MOUNT" >&2
+fi
+mountpoint -q "$NAS_MOUNT" 2>/dev/null && echo "NAS 已挂载: $NAS_MOUNT" || echo "WARNING: NAS 当前未挂载，备份同步会失败显形（不写本地冒充）" >&2
+
 if [[ $first_install -eq 0 ]]; then
   step "5b) 迁移前备份（失败则中止部署，不跑迁移）"
   if [[ "${SKIP_PRE_MIGRATE_BACKUP:-0}" == "1" ]]; then
@@ -156,7 +192,7 @@ if [[ $first_install -eq 0 ]]; then
   else
     command -v pg_dump >/dev/null 2>&1 && command -v pg_restore >/dev/null 2>&1 \
       || apt-get install -y postgresql-client
-    BACKUP_DIR="${BACKUP_DIR:-/var/backups/erp-pg}"
+    BACKUP_DIR="${BACKUP_DIR:-/var/backups/erp}"
     mkdir -p "$BACKUP_DIR"
     chown "$APP_USER:$APP_USER" "$BACKUP_DIR"
     # 以 APP_USER 运行：ENV_FILE 只有它可读，备份文件归属一致。
@@ -185,6 +221,36 @@ systemctl enable erp >/dev/null
 systemctl restart erp
 sleep 2
 systemctl --no-pager status erp || true
+
+step "7b) 每日自动备份 systemd timer（03:17，DB+印刷稿同步 NAS）"
+cat > /etc/systemd/system/erp-backup.service <<EOF
+[Unit]
+Description=ERP daily backup (database + print files to NAS)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=${APP_USER}
+Group=${APP_USER}
+Environment=ENV_FILE=${ENV_FILE}
+ExecStart=/bin/bash ${APP_DIR}/deploy/backup-db.sh
+EOF
+cat > /etc/systemd/system/erp-backup.timer <<'EOF'
+[Unit]
+Description=ERP daily backup timer
+
+[Timer]
+OnCalendar=*-*-* 03:17:00
+Persistent=true
+Unit=erp-backup.service
+
+[Install]
+WantedBy=timers.target
+EOF
+systemctl daemon-reload
+systemctl enable --now erp-backup.timer >/dev/null
+systemctl list-timers erp-backup.timer --no-pager || true
 
 LAN_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 cat <<EOF

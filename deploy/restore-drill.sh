@@ -10,7 +10,7 @@
 #   # 2) 演练
 #   CONFIRM_RESTORE_DRILL=1 \
 #   RESTORE_DATABASE_URL='postgres://用户:密码@主机:端口/erp_restore_drill' \
-#     deploy/restore-drill.sh /var/backups/erp-pg/erp-YYYYMMDD-HHMMSS.dump
+#     deploy/restore-drill.sh /var/backups/erp/erp-YYYYMMDD-HHMMSS.dump
 #   # 3) 演练完删临时库：dropdb ... erp_restore_drill
 #
 # 环境变量：

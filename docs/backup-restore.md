@@ -11,7 +11,7 @@ ERP 数据（含订单文件附件 bytea）都在 PostgreSQL 里，备份即整�
 | 迁移前备份 | 部署脚本跑迁移前自动 | `erp-pre-migrate-YYYYMMDD-HHMMSS.dump` | 14 天、至少 3 份 |
 | 异地同步 | 上面两者之后（需配置目标） | 同上 + `.sha256` | 由异地目标决定 |
 
-备份目录默认 `/var/backups/erp-pg`。每次备份都做非空 + `pg_restore --list`
+备份目录默认 `/var/backups/erp`。每次备份都做非空 + `pg_restore --list`
 可读校验并写 `.sha256` 校验和；校验不过视为备份失败，不留半成品文件。
 迁移前备份失败时部署直接中止：不跑迁移、不重启服务，旧版本继续运行。
 
@@ -44,7 +44,7 @@ createdb -h <PG_HOST> -p <PG_PORT> -U <管理员> erp_restore_drill
 # 2) 演练（脚本会校验备份可读+校验和、拒绝与生产同库、拒绝非空目标）
 CONFIRM_RESTORE_DRILL=1 \
 RESTORE_DATABASE_URL='postgres://用户:密码@<PG_HOST>:<PG_PORT>/erp_restore_drill' \
-  deploy/restore-drill.sh /var/backups/erp-pg/erp-YYYYMMDD-HHMMSS.dump
+  deploy/restore-drill.sh /var/backups/erp/erp-YYYYMMDD-HHMMSS.dump
 
 # 3) 核对输出的表数/迁移数/订单数与生产大致一致后删临时库
 dropdb -h <PG_HOST> -p <PG_PORT> -U <管理员> erp_restore_drill
@@ -76,10 +76,17 @@ dropdb -h <PG_HOST> -p <PG_PORT> -U <管理员> erp_restore_drill
 ## 印刷稿文件目录 + NAS 自动备份（0063 起）
 
 - 文件只存 ERP 服务器磁盘 `ERP_FILE_STORE_DIR`（如 `/var/lib/erp/files`），单文件上限 `ERP_FILE_MAX_MB`（默认 500）。
-- NAS 只做备份目标：env 设 `BACKUP_NAS_TARGET=user@nas:/volume1/erp-backup/`（rsync 语法，凭据走 SSH 密钥，不写死不打印），
-  `BACKUP_OFFSITE_REQUIRED=1` 让 NAS 同步失败显形；`RETAIN_DAYS`/`BACKUP_KEEP_MIN` 控制保留。
-- 每日计划：cron 例 `17 3 * * * ENV_FILE=/etc/erp.env /opt/erp/deploy/backup-db.sh >>/var/log/erp-backup.log 2>&1`
-  （路径按主机实际部署目录改）。部署迁移前备份自动复用同一脚本。
+- NAS 只做备份目标：共享挂载到 ERP 服务器后，env 设 `BACKUP_NAS_TARGET=/mnt/nas-erp/erp-backup`
+  （本地挂载目录；也支持 rsync 语法 `user@nas:/volume1/erp-backup/`，凭据走 SSH 密钥）。
+  脚本预检挂载：NAS 未挂载直接失败，不把备份写进本地空目录冒充同步成功。
+  `BACKUP_OFFSITE_REQUIRED=1` 让 NAS 同步失败显形。NAS 保留：日备 7 天全留
+  （`BACKUP_NAS_RETAIN_DAYS`），之后每周留最新 1 份、保留 4 周（`BACKUP_NAS_KEEP_WEEKS`），更旧自动清理。
+- 配置只写 `/etc/erp.env` 一处：脚本白名单读取 `ERP_FILE_STORE_DIR` / `BACKUP_DIR`
+  （默认 `/var/backups/erp`）/ `BACKUP_NAS_TARGET` / 保留与告警设置，cron 不用重复传。
+- 每日计划（ERP 服务器，服务用户 erp）：`sudo crontab -u erp -e` 加一行
+  `17 3 * * * ENV_FILE=/etc/erp.env /bin/bash ~/ERP/deploy/backup-db.sh >>/var/log/erp-backup.log 2>&1`
+  （脚本路径按主机 checkout 改；日志文件需预先建好并给 erp 写权限）。
+  部署迁移前备份自动复用同一脚本。
 - 同一时间戳的 `.dump` 与 `-files.tar.gz` 配对恢复；各自 `.sha256` 校验。状态写 `backup-status.json`（最近成功/失败），
   失败可经 `BACKUP_ALERT_WEBHOOK` 告警。pg_dump 客户端低于服务器主版本时脚本明确报错中止。
 - 恢复演练：`deploy/restore-drill.sh` 只对空的演练库执行；文件包解到临时目录核对哈希后再切换，禁止直接覆盖生产。

@@ -8,9 +8,9 @@
 #   - 复制 deploy/pg-backup.example.sh + backup-db.sh 到 /usr/local/bin/
 #   - 写 /etc/erp-backup.env（DATABASE_URL，mode 600，所有者 postgres）
 #   - 注册 /etc/cron.d/erp-backup（每日 02:00，postgres 用户跑）
-#   - mkdir -p /var/backups/erp-pg，所有权 postgres:postgres
+#   - mkdir -p /var/backups/erp，所有权 postgres:postgres
 #
-# 备份目录：/var/backups/erp-pg；保留 14 天且至少 3 份（改 RETAIN_DAYS/BACKUP_KEEP_MIN）。
+# 备份目录：/var/backups/erp；保留 14 天且至少 3 份（改 RETAIN_DAYS/BACKUP_KEEP_MIN）。
 # 异地备份：安装时传 BACKUP_RSYNC_TARGET=user@host:/path/ 或
 #           BACKUP_RCLONE_TARGET=remote:bucket/path，未传则只在本机并在日志告警。
 #           每日备份异地失败默认视为失败（BACKUP_OFFSITE_REQUIRED=1 写入 env）。
@@ -21,11 +21,13 @@ DB_USER="${DB_USER:-erp_app}"
 DB_NAME="${DB_NAME:-postgres}"
 DB_HOST="${DB_HOST:-127.0.0.1}"
 DB_PORT="${DB_PORT:-5433}"
-BACKUP_DIR="${BACKUP_DIR:-/var/backups/erp-pg}"
+BACKUP_DIR="${BACKUP_DIR:-/var/backups/erp}"
 RETAIN_DAYS="${RETAIN_DAYS:-14}"
 BACKUP_KEEP_MIN="${BACKUP_KEEP_MIN:-3}"
 BACKUP_RSYNC_TARGET="${BACKUP_RSYNC_TARGET:-}"
 BACKUP_RCLONE_TARGET="${BACKUP_RCLONE_TARGET:-}"
+BACKUP_NAS_TARGET="${BACKUP_NAS_TARGET:-}"
+ERP_FILE_STORE_DIR="${ERP_FILE_STORE_DIR:-}"
 # 本脚本与 pg-backup.example.sh 同目录（可单独 scp 整个 deploy/ 到 /tmp/erp-deploy）
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
 
@@ -51,12 +53,16 @@ RETAIN_DAYS=${RETAIN_DAYS}
 BACKUP_KEEP_MIN=${BACKUP_KEEP_MIN}
 BACKUP_RSYNC_TARGET=${BACKUP_RSYNC_TARGET}
 BACKUP_RCLONE_TARGET=${BACKUP_RCLONE_TARGET}
+BACKUP_NAS_TARGET=${BACKUP_NAS_TARGET}
+ERP_FILE_STORE_DIR=${ERP_FILE_STORE_DIR}
+BACKUP_NAS_RETAIN_DAYS=7
+BACKUP_NAS_KEEP_WEEKS=4
 BACKUP_OFFSITE_REQUIRED=1
 EOF
 chmod 600 /etc/erp-backup.env
 chown postgres:postgres /etc/erp-backup.env
 
-if [[ -z "$BACKUP_RSYNC_TARGET" && -z "$BACKUP_RCLONE_TARGET" ]]; then
+if [[ -z "$BACKUP_NAS_TARGET" && -z "$BACKUP_RSYNC_TARGET" && -z "$BACKUP_RCLONE_TARGET" ]]; then
   echo "WARNING: 未配置异地备份目标，备份只在本机。建议重跑并传 BACKUP_RSYNC_TARGET 或 BACKUP_RCLONE_TARGET" >&2
 fi
 

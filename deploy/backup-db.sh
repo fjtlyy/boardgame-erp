@@ -7,16 +7,23 @@
 #                                        # 部署迁移前备份，文件 erp-pre-migrate-*.dump
 #
 # 环境变量：
-#   DATABASE_URL            连接串；未设时从 ENV_FILE（默认 /etc/erp.env）读取
+#   以下变量未在进程环境设置时，统一从 ENV_FILE（默认 /etc/erp.env）白名单读取
+#   （只取 KEY= 行，不 source 执行文件内容；进程环境优先于文件）
+#   DATABASE_URL            连接串
 #   ENV_FILE                环境文件路径（默认 /etc/erp.env）
-#   BACKUP_DIR              备份目录（默认 /var/backups/erp-pg）
+#   BACKUP_DIR              本地备份目录（默认 /var/backups/erp）
 #   BACKUP_LABEL            文件名标签（默认空；只允许字母数字与连字符）
 #   RETAIN_DAYS             本机保留天数（默认 14；只清理同标签的过期备份）
 #   BACKUP_KEEP_MIN         无论多旧至少保留的最新份数（默认 3，防长期停机后清光）
 #   BACKUP_RSYNC_TARGET     异地目标（rsync 语法，如 user@host:/path/）；未设=未启用异地
 #   BACKUP_RCLONE_TARGET    异地目标（rclone 语法，如 remote:bucket/path）；与 rsync 二选一
 #   ERP_FILE_STORE_DIR      印刷稿磁盘目录；设了则与 DB 同时间戳打包 tar 一起备份到 NAS
-#   BACKUP_NAS_TARGET       NAS 目标（rsync 语法，如 user@nas:/volume1/erp-backup/）；优先于 RSYNC_TARGET
+#   BACKUP_NAS_TARGET       NAS 目标：本地挂载目录（如 /mnt/nas-erp/erp-backup，优先）
+#                           或 rsync 语法 user@nas:/volume1/erp-backup/；优先于 RSYNC_TARGET
+#   BACKUP_NAS_RETAIN_DAYS  NAS 日备保留天数（默认 7；之后每周留最新 1 份）
+#   BACKUP_NAS_KEEP_WEEKS   NAS 周备保留周数（默认 4；超期删除，至少保留最新 1 份）
+#   BACKUP_NAS_MOUNT_CHECK  1=本地 NAS 目标必须是已挂载文件系统（默认 1；未挂载直接失败，
+#                           不把备份写进本地空目录冒充已同步 NAS；仅测试/特殊场景设 0）
 #   BACKUP_ALERT_WEBHOOK    失败告警 webhook URL（只走 env，不打印）
 #   BACKUP_OFFSITE_REQUIRED 1=异地同步失败视为备份失败（默认 0：本地备份已校验通过，
 #                           异地失败只告警不阻断部署；每日 cron 建议设 1 让失败显形）
@@ -29,11 +36,34 @@
 set -euo pipefail
 
 ENV_FILE="${ENV_FILE:-/etc/erp.env}"
-BACKUP_DIR="${BACKUP_DIR:-/var/backups/erp-pg}"
+
+# 从 ENV_FILE 白名单读取未在进程环境设置的变量（不 source，避免执行任意内容）。
+# cron 只需 ENV_FILE=/etc/erp.env 一项，文件目录/NAS/保留/告警配置都在 erp.env 里生效。
+read_env_file() {
+  [[ -f "$ENV_FILE" ]] || return 0
+  local key val
+  for key in DATABASE_URL ERP_FILE_STORE_DIR BACKUP_DIR BACKUP_NAS_TARGET \
+             BACKUP_RSYNC_TARGET BACKUP_RCLONE_TARGET BACKUP_OFFSITE_REQUIRED \
+             RETAIN_DAYS BACKUP_KEEP_MIN BACKUP_NAS_RETAIN_DAYS \
+             BACKUP_NAS_KEEP_WEEKS BACKUP_NAS_MOUNT_CHECK BACKUP_ALERT_WEBHOOK \
+             BACKUP_STATUS_FILE; do
+    [[ -n "${!key:-}" ]] && continue
+    val="$(grep -E "^${key}=" "$ENV_FILE" | tail -n 1 | cut -d= -f2- || true)"
+    val="${val%\"}"; val="${val#\"}"; val="${val%\'}"; val="${val#\'}"
+    if [[ -n "$val" ]]; then printf -v "$key" '%s' "$val"; fi
+  done
+  return 0
+}
+read_env_file
+
+BACKUP_DIR="${BACKUP_DIR:-/var/backups/erp}"
 BACKUP_LABEL="${BACKUP_LABEL:-}"
 RETAIN_DAYS="${RETAIN_DAYS:-14}"
 BACKUP_KEEP_MIN="${BACKUP_KEEP_MIN:-3}"
 BACKUP_OFFSITE_REQUIRED="${BACKUP_OFFSITE_REQUIRED:-0}"
+BACKUP_NAS_RETAIN_DAYS="${BACKUP_NAS_RETAIN_DAYS:-7}"
+BACKUP_NAS_KEEP_WEEKS="${BACKUP_NAS_KEEP_WEEKS:-4}"
+BACKUP_NAS_MOUNT_CHECK="${BACKUP_NAS_MOUNT_CHECK:-1}"
 
 err()  { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 warn() { printf 'WARNING: %s\n' "$*" >&2; }
@@ -49,22 +79,43 @@ alert_fail() {
       -d "{\"text\":\"ERP 备份失败: $1\"}" "$BACKUP_ALERT_WEBHOOK" >/dev/null 2>&1 || true
   fi
 }
+fail() { alert_fail "$1"; err "$1"; }
 trap 'alert_fail "backup-db.sh 异常退出（行 $LINENO）"' ERR
 
 [[ "$BACKUP_LABEL" =~ ^[A-Za-z0-9-]*$ ]] || err "BACKUP_LABEL 只允许字母数字与连字符：$BACKUP_LABEL"
 [[ "$RETAIN_DAYS" =~ ^[0-9]+$ ]] || err "RETAIN_DAYS 必须是整数天数：$RETAIN_DAYS"
 [[ "$BACKUP_KEEP_MIN" =~ ^[0-9]+$ ]] || err "BACKUP_KEEP_MIN 必须是整数：$BACKUP_KEEP_MIN"
+[[ "$BACKUP_NAS_RETAIN_DAYS" =~ ^[0-9]+$ ]] || err "BACKUP_NAS_RETAIN_DAYS 必须是整数：$BACKUP_NAS_RETAIN_DAYS"
+[[ "$BACKUP_NAS_KEEP_WEEKS" =~ ^[0-9]+$ ]] || err "BACKUP_NAS_KEEP_WEEKS 必须是整数：$BACKUP_NAS_KEEP_WEEKS"
 
 command -v pg_dump >/dev/null 2>&1 || err "pg_dump 未安装；apt-get install -y postgresql-client"
 command -v pg_restore >/dev/null 2>&1 || err "pg_restore 未安装（备份校验需要）；apt-get install -y postgresql-client"
 
-if [[ -z "${DATABASE_URL:-}" && -f "$ENV_FILE" ]]; then
-  # 只取 DATABASE_URL 一行，不整体 source 环境文件（避免执行其中任意内容）
-  DATABASE_URL="$(grep -E '^DATABASE_URL=' "$ENV_FILE" | tail -n 1 | cut -d= -f2- || true)"
-  DATABASE_URL="${DATABASE_URL%\"}"; DATABASE_URL="${DATABASE_URL#\"}"
-  DATABASE_URL="${DATABASE_URL%\'}"; DATABASE_URL="${DATABASE_URL#\'}"
-fi
 [[ -n "${DATABASE_URL:-}" ]] || err "DATABASE_URL 未设置且 $ENV_FILE 中没有"
+
+# ── NAS 目标预检：本地挂载目录必须真的挂载，未挂载直接失败 ──────────────────
+# 否则备份会写进本地空挂载点目录，看似同步成功、实际 NAS 上什么都没有。
+NAS_LOCAL_DIR=""
+if [[ -n "${BACKUP_NAS_TARGET:-}" && "$BACKUP_NAS_TARGET" == /* ]]; then
+  NAS_LOCAL_DIR="${BACKUP_NAS_TARGET%/}"
+  if [[ "$BACKUP_NAS_MOUNT_CHECK" == "1" ]]; then
+    # NAS 目录本身或其祖先（至少两级路径，如 /mnt/nas-erp）必须是挂载点；
+    # 只查到 / 或 /tmp 这类系统挂载不算 NAS 已挂载。
+    probe="$NAS_LOCAL_DIR"; mounted=0
+    while [[ "$probe" =~ ^/[^/]+/[^/]+ ]]; do
+      if command -v mountpoint >/dev/null 2>&1 && mountpoint -q "$probe" 2>/dev/null; then mounted=1; break; fi
+      probe="$(dirname "$probe")"
+    done
+    [[ $mounted -eq 1 ]] || fail "NAS 未挂载：$NAS_LOCAL_DIR 不在已挂载文件系统上，备份中止（先挂载 NAS 再跑，不要写本地目录冒充）"
+  fi
+  mkdir -p "$NAS_LOCAL_DIR" || fail "NAS 备份目录不可创建：$NAS_LOCAL_DIR"
+  [[ -w "$NAS_LOCAL_DIR" ]] || fail "NAS 备份目录不可写：$NAS_LOCAL_DIR"
+fi
+
+# 文件目录已配置却不存在 = 配置错误，失败显形，不静默只备数据库
+if [[ -n "${ERP_FILE_STORE_DIR:-}" && ! -d "${ERP_FILE_STORE_DIR}" ]]; then
+  fail "ERP_FILE_STORE_DIR 已配置但目录不存在：$ERP_FILE_STORE_DIR（印刷稿不会被备份，视为失败）"
+fi
 
 mkdir -p "$BACKUP_DIR"
 [[ -w "$BACKUP_DIR" ]] || err "备份目录不可写：$BACKUP_DIR"
@@ -77,7 +128,9 @@ TMP_FILE="${FILE}.tmp.$$"
 trap 'rm -f "$TMP_FILE"' EXIT
 
 # pg_dump 客户端主版本须 >= 服务器主版本，否则明确报错不生成半成品
-if command -v psql >/dev/null 2>&1; then
+if ! command -v psql >/dev/null 2>&1; then
+  warn "psql 未安装，跳过 pg_dump 客户端/服务器主版本预检（建议安装 postgresql-client）"
+elif true; then
   SERVER_MAJOR="$(psql "$DATABASE_URL" -tAc 'show server_version_num' 2>/dev/null | cut -c1-2 || true)"
   CLIENT_MAJOR="$(pg_dump --version | grep -oE '[0-9]+' | head -1 || true)"
   if [[ -n "$SERVER_MAJOR" && -n "$CLIENT_MAJOR" && "$CLIENT_MAJOR" -lt "$SERVER_MAJOR" ]]; then
@@ -113,31 +166,69 @@ if [[ -n "${ERP_FILE_STORE_DIR:-}" && -d "${ERP_FILE_STORE_DIR}" ]]; then
   mv "$FILES_TAR.tmp" "$FILES_TAR"
   (cd "$BACKUP_DIR" && sha256sum "$(basename "$FILES_TAR")" > "$(basename "$FILES_TAR").sha256")
   echo "文件目录备份：$FILES_TAR"
-elif [[ -n "${ERP_FILE_STORE_DIR:-}" ]]; then
-  warn "ERP_FILE_STORE_DIR 已配置但目录不存在，跳过文件打包：$ERP_FILE_STORE_DIR"
 fi
 
-# ── 异地同步（可选，NAS 优先）───────────────────────────────────────────────────────────────────────────────────────────────────────
+# ── 异地同步（NAS 本地挂载优先，其次 rsync/rclone）──────────────────────────
 offsite_failed=0
-BACKUP_RSYNC_TARGET="${BACKUP_NAS_TARGET:-${BACKUP_RSYNC_TARGET:-}}"
-if [[ -n "${BACKUP_RSYNC_TARGET:-}" ]]; then
-  command -v rsync >/dev/null 2>&1 || err "已配置 BACKUP_RSYNC_TARGET 但 rsync 未安装"
+if [[ -n "$NAS_LOCAL_DIR" ]]; then
+  echo "同步到 NAS（挂载目录）→ $NAS_LOCAL_DIR"
+  if cp -a "$FILE" "${FILE}.sha256" "$NAS_LOCAL_DIR/" \
+     && { [[ -z "$FILES_TAR" ]] || cp -a "$FILES_TAR" "${FILES_TAR}.sha256" "$NAS_LOCAL_DIR/"; }; then
+    # 在 NAS 上验校验和，确认落盘内容完整
+    if ! (cd "$NAS_LOCAL_DIR" && sha256sum -c "$(basename "$FILE").sha256" >/dev/null 2>&1); then
+      offsite_failed=1
+      warn "NAS 上校验和验证失败：$NAS_LOCAL_DIR/$(basename "$FILE")"
+    fi
+  else
+    offsite_failed=1
+  fi
+elif [[ -n "${BACKUP_NAS_TARGET:-}" || -n "${BACKUP_RSYNC_TARGET:-}" ]]; then
+  BACKUP_RSYNC_TARGET="${BACKUP_NAS_TARGET:-${BACKUP_RSYNC_TARGET:-}}"
+  command -v rsync >/dev/null 2>&1 || fail "已配置异地目标但 rsync 未安装"
   echo "异地同步（rsync）→ $BACKUP_RSYNC_TARGET"
   rsync -a "$FILE" "${FILE}.sha256" ${FILES_TAR:+"$FILES_TAR" "${FILES_TAR}.sha256"} "$BACKUP_RSYNC_TARGET" 2>/dev/null \
     || rsync -a "$FILE" "$BACKUP_RSYNC_TARGET" \
     || offsite_failed=1
 elif [[ -n "${BACKUP_RCLONE_TARGET:-}" ]]; then
-  command -v rclone >/dev/null 2>&1 || err "已配置 BACKUP_RCLONE_TARGET 但 rclone 未安装"
+  command -v rclone >/dev/null 2>&1 || fail "已配置 BACKUP_RCLONE_TARGET 但 rclone 未安装"
   echo "异地同步（rclone）→ $BACKUP_RCLONE_TARGET"
-  rclone copy "$FILE" "$BACKUP_RCLONE_TARGET" || offsite_failed=1
+  rclone copy "$FILE" "$BACKUP_RCLONE_TARGET" ${FILES_TAR:+"$FILES_TAR"} || offsite_failed=1
 else
-  warn "未配置异地备份（BACKUP_RSYNC_TARGET / BACKUP_RCLONE_TARGET 均未设）：备份只在本机，本机磁盘损坏即丢失。配置方法见 docs/backup-restore.md"
+  warn "未配置异地备份（BACKUP_NAS_TARGET / BACKUP_RSYNC_TARGET / BACKUP_RCLONE_TARGET 均未设）：备份只在本机，本机磁盘损坏即丢失。配置方法见 docs/backup-restore.md"
 fi
 if [[ $offsite_failed -eq 1 ]]; then
   if [[ "$BACKUP_OFFSITE_REQUIRED" == "1" ]]; then
-    err "异地同步失败（BACKUP_OFFSITE_REQUIRED=1，视为备份失败；本地备份保留在 $FILE）"
+    fail "异地/NAS 同步失败（BACKUP_OFFSITE_REQUIRED=1，视为备份失败；本地备份保留在 $FILE）"
   fi
-  warn "异地同步失败，本地备份已校验通过保留在 $FILE；请检查异地目标连通性"
+  warn "异地/NAS 同步失败，本地备份已校验通过保留在 $FILE；请检查 NAS 挂载与连通性"
+fi
+
+# ── NAS 保留清理：日备 BACKUP_NAS_RETAIN_DAYS 天全留，之后每周留最新 1 份 ──
+# 保留 BACKUP_NAS_KEEP_WEEKS 周，更旧删除；至少保留最新 1 份。仅本地挂载目录可清理。
+if [[ -n "$NAS_LOCAL_DIR" && $offsite_failed -eq 0 ]]; then
+  now_epoch="$(date +%s)"
+  declare -A week_kept=()
+  mapfile -t NAS_ALL < <(ls "$NAS_LOCAL_DIR/${PREFIX}-"*.dump 2>/dev/null | sort -r || true)
+  idx=0
+  for old in "${NAS_ALL[@]}"; do
+    idx=$((idx+1))
+    base="$(basename "$old")"
+    stamp="${base#"${PREFIX}-"}"; stamp="${stamp%.dump}"
+    file_epoch="$(date -d "${stamp:0:4}-${stamp:4:2}-${stamp:6:2} ${stamp:9:2}:${stamp:11:2}:${stamp:13:2}" +%s 2>/dev/null || echo "")"
+    [[ -n "$file_epoch" ]] || continue
+    age_days=$(( (now_epoch - file_epoch) / 86400 ))
+    keep=0
+    if [[ $idx -eq 1 ]]; then keep=1
+    elif [[ $age_days -le $BACKUP_NAS_RETAIN_DAYS ]]; then keep=1
+    elif [[ $age_days -le $((BACKUP_NAS_RETAIN_DAYS + BACKUP_NAS_KEEP_WEEKS * 7)) ]]; then
+      week_key="$(date -d "@$file_epoch" +%G-%V)"
+      if [[ -z "${week_kept[$week_key]:-}" ]]; then week_kept[$week_key]=1; keep=1; fi
+    fi
+    if [[ $keep -eq 0 ]]; then
+      echo "清理 NAS 过期备份（日备 ${BACKUP_NAS_RETAIN_DAYS} 天 + 周备 ${BACKUP_NAS_KEEP_WEEKS} 周之外）：$old"
+      rm -f "$old" "${old}.sha256" "${old%.dump}-files.tar.gz" "${old%.dump}-files.tar.gz.sha256"
+    fi
+  done
 fi
 
 # ── 保留策略：只清理同标签、超过 RETAIN_DAYS、且不在最新 KEEP_MIN 份之内的 ──
