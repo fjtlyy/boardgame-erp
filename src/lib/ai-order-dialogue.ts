@@ -19,6 +19,7 @@ export const ORDER_DIALOGUE_STEPS = [
 export type OrderDialogueStep = (typeof ORDER_DIALOGUE_STEPS)[number]
 
 export const OrderDialogueStateSchema = z.object({
+  kind: z.enum(['order','sample']).default('order'),
   step: z.enum(ORDER_DIALOGUE_STEPS),
   customerName: z.string().max(200).nullable(),
   gameName: z.string().max(200).nullable(),
@@ -41,6 +42,7 @@ export type OrderDialogueState = z.infer<typeof OrderDialogueStateSchema>
 
 export function emptyDialogue(): OrderDialogueState {
   return {
+    kind: 'order',
     step: 'customer',
     customerName: null,
     gameName: null,

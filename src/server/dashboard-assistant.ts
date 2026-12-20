@@ -62,6 +62,7 @@ import {
   finalChecklistLines, isDialogueComplete, nextMissingStep, OrderDialogueStateSchema,
   STEP_QUESTIONS, type OrderDialogueState,
 } from '@/lib/ai-order-dialogue'
+import { isSampleIntent, samplePrefillHref } from '@/lib/sample-order'
 import { buildBulkQuantityPreview } from './ai-bulk-component-quantity'
 import {
   AUDIT_ACTION_LABELS,
@@ -769,6 +770,15 @@ async function dialogueReply(state: OrderDialogueState, contextLabels: string[])
       contextLabels,
     })
   }
+  if (state.kind === 'sample') {
+    return emptyReply({
+      intent: 'create_order',
+      message: '打样单信息收集完成，这是最终清单。点下方去确认创建，确认前不会保存。',
+      summaryLines: dialogueProgressLines(state),
+      links: [{ href: samplePrefillHref({customerName:state.customerName,gameName:state.games[0]?.name??state.gameName,quantity:state.games[0]?.sets??state.sets,remark:[state.componentsText,state.deliveryText?`交期 ${state.deliveryText}`:null,state.amountText?`费用 ${state.amountText}`:null,state.remark].filter(Boolean).join('；')}), label: '去确认创建打样单' }],
+      contextLabels,
+    })
+  }
   // 全部收集完成：合成一句话走现有智能建单（历史规格/默认/来源标注），列清单确认才创建
   const draft = await parseSmartOrderEntry({ text: composeOrderSentence(state) })
   const notes = [...state.sourceNotes]
@@ -863,6 +873,11 @@ async function runDashboardAssistantInner(input: {
         warnings: [],
       })
     }
+  }
+  if (isSampleIntent(text)) {
+    const st = dialogueFromKnown({})
+    st.kind = 'sample'
+    return dialogueReply(st, contextLabels)
   }
   // 全覆盖总控第一批：覆盖清单 / 刀线生成 / 订单修改走确定性规则，不依赖模型
   if (isCoverageQuestion(text)) {

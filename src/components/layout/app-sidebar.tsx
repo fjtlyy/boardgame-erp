@@ -42,6 +42,7 @@ const mainNav = [
   { href: '/tools/card-cost', label: '成本计算器', icon: Calculator, match: (p: string) => p.startsWith('/tools/card-cost') },
   { href: '/tools/pack', label: '装箱装托', icon: Package, match: (p: string) => p.startsWith('/tools/pack') },
   { href: '/tools/box-3d', label: '盒型3D预览', icon: Box, match: (p: string) => p.startsWith('/tools/box-3d') },
+  { href: '/sample-orders', label: '打样单', icon: Package, match: (p: string) => p.startsWith('/sample-orders') },
   { href: '/paper-orders', label: '订纸工单', icon: FileText, match: (p: string) => p.startsWith('/paper-orders') },
   { href: '/customers', label: '客户', icon: Users, match: (p: string) => p.startsWith('/customers') },
   { href: '/suppliers', label: '供应商', icon: Factory, match: (p: string) => p.startsWith('/suppliers') },

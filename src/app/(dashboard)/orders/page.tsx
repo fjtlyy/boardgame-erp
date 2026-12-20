@@ -149,11 +149,12 @@ export default async function OrdersListPage(props: {
             )}
           </p>
         </div>
+        <div className="flex gap-2"><Button variant="outline" asChild><Link href="/sample-orders/new">新建打样单</Link></Button>
         <Button asChild>
           <Link href="/orders/new">
             <Plus className="size-4" /> 新建订单
           </Link>
-        </Button>
+        </Button></div>
       </div>
 
       <form method="get" action="/orders" className="flex flex-wrap items-center gap-2">

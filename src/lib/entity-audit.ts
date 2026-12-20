@@ -44,6 +44,7 @@ export type AuditEntityType =
   | 'order_file'
   | 'quote'
   | 'paper_order'
+  | 'sample_order'
 
 export const AUDIT_SOURCE_LABELS: Record<AuditSource, string> = {
   manual: '人工',
@@ -82,6 +83,7 @@ export const AUDIT_ENTITY_LABELS: Record<AuditEntityType, string> = {
   order_file: '订单文件',
   quote: '报价',
   paper_order: '订纸工单',
+  sample_order: '打样单',
 }
 
 /** 单字段序列化超过此字符数即截断为摘要（BOM/明细类大 JSON） */

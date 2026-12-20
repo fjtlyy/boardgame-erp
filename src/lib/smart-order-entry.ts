@@ -45,7 +45,7 @@ export type HistoryProductCard = {
   /** 来源订单超过 6 个月，价格可能已变动 */
   stale: boolean
   /** 数据来源：商品库（erp.products，优先）/ 历史订单 / 商品模板兜底 */
-  source?: 'history' | 'template' | 'product'
+  source?: 'history' | 'template' | 'product' | 'sample'
   /** source='product' 时的商品身份 id */
   productId?: string
 }
@@ -530,7 +530,7 @@ export type ProductHistorySource = {
   /** kind='reference' 时的参照产品名 */
   referenceName?: string | null
   /** 规格来源层级：商品库 / 历史订单 / 模板 */
-  source?: 'history' | 'template' | 'product'
+  source?: 'history' | 'template' | 'product' | 'sample'
 }
 
 export function emptySmartCard(): SmartCardFields {
@@ -2363,10 +2363,11 @@ export function buildProductsDraft(
       components = mergeHistoryComponents(product, chosen, outSources, index)
       usedHistory = true
       const fromLibrary = chosen.source === 'product'
+      const fromSample = chosen.source === 'sample'
       const label =
         kind === 'own'
           ? fromLibrary
-            ? `商品库 ${chosen.productName ?? product.name ?? ''}（来源订单 ${chosen.orderCode}）`
+            ? fromSample ? `打样单 ${chosen.orderCode}（${chosen.productName ?? product.name ?? ''}，客户已确认）` : `商品库 ${chosen.productName ?? product.name ?? ''}（来源订单 ${chosen.orderCode}）`
             : `自身历史订单 ${chosen.orderCode}（${chosen.productName ?? product.name ?? ''}）`
           : reference && chosen === reference
             ? fromLibrary

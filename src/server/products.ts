@@ -164,6 +164,7 @@ export type CustomerProduct = {
   components: ProductTemplateComponent[]
   sourceOrderId: string | null
   sourceOrderCode: string | null
+  sourceSampleCode?: string | null
   usageCount: number
   lastUsedAt: string
   manuallyMaintained: boolean
@@ -187,7 +188,7 @@ type ProductRow = {
 
 const PRODUCT_COLS = `p.id, p.customer_id, c.name AS customer_name, p.name,
   p.normalized_name, p.components, p.source_order_id,
-  o.code AS source_order_code, p.usage_count, p.last_used_at, p.manually_maintained, p.active`
+  o.code AS source_order_code, p.source_sample_code, p.usage_count, p.last_used_at, p.manually_maintained, p.active`
 
 function toCustomerProduct(row: ProductRow): CustomerProduct {
   return {
@@ -199,6 +200,7 @@ function toCustomerProduct(row: ProductRow): CustomerProduct {
     components: stampProductComponents(Array.isArray(row.components) ? row.components : []),
     sourceOrderId: row.source_order_id,
     sourceOrderCode: row.source_order_code,
+    sourceSampleCode: (row as {source_sample_code?:string|null}).source_sample_code ?? null,
     usageCount: row.usage_count,
     lastUsedAt: row.last_used_at,
     manuallyMaintained: row.manually_maintained,
@@ -305,7 +307,7 @@ export async function listCustomerProducts(opts?: {
   } catch (e) {
     if ((e as { code?: string })?.code !== '42703') throw e
     // 0047 未跑：无 active 列，退回旧列集合（全部视为启用）
-    const legacyCols = PRODUCT_COLS.replace(', p.active', '')
+    const legacyCols = PRODUCT_COLS.replace(', p.active', '').replace('p.source_sample_code, ', '')
     const legacyConds = conditions.filter((c) => c !== 'p.active')
     const r = await query<ProductRow>(sql(legacyCols, legacyConds), params)
     return r.rows.map(toCustomerProduct)

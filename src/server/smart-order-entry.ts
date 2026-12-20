@@ -76,7 +76,7 @@ async function fetchProductCandidates(
     return products.map((prod) => ({
       productName: prod.name,
       orderId: prod.sourceOrderId ?? `product:${prod.id}`,
-      orderCode: prod.sourceOrderCode ?? '商品库',
+      orderCode: prod.sourceSampleCode ?? prod.sourceOrderCode ?? '商品库',
       orderTitle: prod.name,
       orderDate: new Date(prod.lastUsedAt).toISOString().slice(0, 10),
       customerId: prod.customerId,
@@ -92,7 +92,7 @@ async function fetchProductCandidates(
           c.alias ?? (typeof c.values?.alias === 'string' ? c.values.alias : null),
         values: c.values ?? {},
       })),
-      source: 'product' as const,
+      source: (prod.sourceSampleCode ? 'sample' : 'product') as 'sample'|'product',
       productId: prod.id,
     }))
   } catch (e) {
