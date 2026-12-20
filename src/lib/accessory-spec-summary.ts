@@ -3,9 +3,14 @@ import type { ExtensionAttrNode } from '@/config/accessory-extensions-schema'
 import { resolveComponentKind } from '@/lib/component-kind'
 import { cardBackModeSpecText } from '@/lib/card-back-mode'
 
-/** 合同/导出用：配件规格纯文本（与 AccessorySpecsInline 口径一致，不含 SKU/alias） */
-export function accessorySpecPlainText(accessoryCode: string, values: Record<string, unknown>): string {
-  const parts: string[] = []
+export type AccessorySpecEntry = { label: string; value: string }
+
+/** 提取配件结构化规格键值对（与 accessorySpecPlainText 口径完全一致） */
+export function accessorySpecEntries(
+  accessoryCode: string,
+  values: Record<string, unknown>,
+): AccessorySpecEntry[] {
+  const entries: AccessorySpecEntry[] = []
   const def = getAccessoryDef(accessoryCode)
   if (def) {
     for (const section of def.sections) {
@@ -19,36 +24,45 @@ export function accessorySpecPlainText(accessoryCode: string, values: Record<str
             const mapped = v
               .map((x) => f.options.find((o) => o.value === x)?.label ?? String(x))
               .join('，')
-            parts.push(`${label}：${mapped}`)
+            entries.push({ label, value: mapped })
           } else {
-            parts.push(`${label}：${f.options.find((o) => o.value === v)?.label ?? String(v)}`)
+            entries.push({
+              label,
+              value: f.options.find((o) => o.value === v)?.label ?? String(v),
+            })
           }
           continue
         }
         if (f.kind === 'boolean') {
-          parts.push(`${label}：${v ? '是' : '否'}`)
+          entries.push({ label, value: v ? '是' : '否' })
           continue
         }
-        parts.push(`${label}：${String(v)}`)
+        entries.push({ label, value: String(v) })
       }
     }
   } else {
     for (const [k, v] of Object.entries(values)) {
       if (k === 'extensions' || k === 'alias' || k === 'sku') continue
       if (v === undefined || v === null || v === '' || v === false) continue
-      parts.push(`${k}：${String(v)}`)
+      entries.push({ label: k, value: String(v) })
     }
   }
   if (accessoryCode === 'card' && !values.cardBackMode) {
-    parts.push(`卡牌背面：${cardBackModeSpecText(values)}`)
+    entries.push({ label: '卡牌背面', value: cardBackModeSpecText(values) })
   }
   const ex = values.extensions
   if (Array.isArray(ex)) {
     for (const n of ex as ExtensionAttrNode[]) {
-      parts.push(...extensionNodeToTextParts(n))
+      entries.push(...extensionNodeToEntries(n))
     }
   }
-  const s = parts.join('；').trim()
+  return entries
+}
+
+/** 合同/导出用：配件规格纯文本（与 AccessorySpecsInline 口径一致，不含 SKU/alias） */
+export function accessorySpecPlainText(accessoryCode: string, values: Record<string, unknown>): string {
+  const entries = accessorySpecEntries(accessoryCode, values)
+  const s = entries.map((e) => `${e.label}：${e.value}`).join('；').trim()
   return s || '—'
 }
 
@@ -76,7 +90,7 @@ function findFirstImageInNode(n: ExtensionAttrNode): string | null {
   return null
 }
 
-function extensionNodeToTextParts(n: ExtensionAttrNode): string[] {
+function extensionNodeToEntries(n: ExtensionAttrNode): AccessorySpecEntry[] {
   const name = (n.name ?? '').trim()
   const children = Array.isArray(n.children) ? n.children : []
   const hasChildren = children.length > 0
@@ -89,18 +103,18 @@ function extensionNodeToTextParts(n: ExtensionAttrNode): string[] {
 
   if (!hasChildren) {
     if (!name || !valueNonempty) return []
-    return [`${name}：${String(n.value)}`]
+    return [{ label: name, value: String(n.value) }]
   }
 
   if (name && children.length >= 2) {
     const allNamed = children.every((c) => (c.name ?? '').trim())
     if (allNamed) {
-      const out: string[] = []
+      const out: AccessorySpecEntry[] = []
       for (const c of children) {
         const entry = flattenEntry(c)
         if (!entry.primary) continue
         const parts = [entry.primary, ...entry.kvs.map((kv) => `${kv.k}：${kv.v}`)]
-        out.push(`${name}：${parts.join('，')}`)
+        out.push({ label: name, value: parts.join('，') })
       }
       if (out.length) return out
     }
@@ -110,10 +124,10 @@ function extensionNodeToTextParts(n: ExtensionAttrNode): string[] {
     const kvs = flattenKVs(children)
     const parts = kvs.map((kv) => `${kv.k}：${kv.v}`)
     if (valueNonempty) parts.unshift(String(n.value))
-    if (parts.length) return [`${name}：${parts.join('，')}`]
+    if (parts.length) return [{ label: name, value: parts.join('，') }]
   }
 
-  return children.flatMap(extensionNodeToTextParts)
+  return children.flatMap(extensionNodeToEntries)
 }
 
 function flattenEntry(n: ExtensionAttrNode): { primary: string | null; kvs: Array<{ k: string; v: string }> } {

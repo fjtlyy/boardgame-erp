@@ -1,6 +1,9 @@
 import 'server-only'
 
-import { accessorySpecPlainText } from '@/lib/accessory-spec-summary'
+import {
+  accessorySpecEntries,
+  accessorySpecPlainText,
+} from '@/lib/accessory-spec-summary'
 import { resolveComponentKind } from '@/lib/component-kind'
 import { query } from '@/lib/db'
 import { SUBCONTRACT_STATUS_LABELS, type SubcontractStatus } from '@/lib/delivery-board'
@@ -14,7 +17,19 @@ import {
   buildMindmapDetail,
   type MindmapDetail,
   type MindmapLeaf,
+  type MindmapPaperOrderSummary,
 } from '@/lib/order-mindmap'
+import { paperOrderTotalSheets } from '@/lib/paper-open-count'
+import {
+  PAPER_ORDER_SOURCE_LABELS,
+  PAPER_ORDER_STATUS_LABELS,
+  type PaperOrderSource,
+  type PaperOrderStatus,
+} from '@/lib/paper-order-card-link'
+import {
+  formatProductionDetail,
+  productionDetailFromSnapshot,
+} from '@/lib/production-spoilage'
 
 import { requireUser } from './auth'
 import { matchCardDies } from './card-dies'
@@ -71,6 +86,176 @@ async function listLinkedDielineComponents(orderId: string): Promise<DielineComp
   }
 }
 
+type LinkedPaperOrderRow = {
+  component_id: string
+  id: string
+  code: string
+  plate_name: string | null
+  status: string | null
+  source: string | null
+  paper_name: string | null
+  paper_weight_gsm: number | null
+  sheet_size: string | null
+  cut_size: string | null
+  imposition: number | null
+  front_plates: number | null
+  back_plates: number | null
+  order_sets: number | null
+  cards_per_set: number | null
+  total_cards: string | number | null
+  good_sheets: number | null
+  print_sheets: number | null
+  print_quantity: string | null
+  production_waste_sheets: number | null
+  debug_sheets: number | null
+  total_sheets: number | null
+  paper_total: number | null
+  order_quantity_sheets: number | null
+  order_reams: number | null
+  paper_reams: string | number | null
+  paper_weight_kg: string | number | null
+  delivery_date: string | null
+  is_stale: boolean | null
+  stale_reason: string | null
+  generation_basis: Record<string, unknown> | null
+}
+
+function toFiniteNumber(value: string | number | null | undefined): number | null {
+  if (value === null || value === undefined || value === '') return null
+  const n = Number(value)
+  return Number.isFinite(n) ? n : null
+}
+
+function mapPaperOrderRow(row: LinkedPaperOrderRow): MindmapPaperOrderSummary {
+  const status = (row.status as PaperOrderStatus) ?? 'legacy'
+  const source = row.source ? (row.source as PaperOrderSource) : null
+  const goodSheets = row.good_sheets ?? row.print_sheets ?? null
+  const totalSheets =
+    row.total_sheets ??
+    paperOrderTotalSheets({
+      goodSheets,
+      productionWasteSheets: row.production_waste_sheets,
+      debugSheets: row.debug_sheets,
+    }) ??
+    row.paper_total ??
+    null
+  const productionDetail = productionDetailFromSnapshot(
+    row.generation_basis?.spoilage,
+    row.production_waste_sheets,
+  )
+  return {
+    id: row.id,
+    code: row.code,
+    plateName: row.plate_name ?? null,
+    status,
+    statusLabel: PAPER_ORDER_STATUS_LABELS[status] ?? row.status ?? '历史存量',
+    sourceLabel: source ? (PAPER_ORDER_SOURCE_LABELS[source] ?? row.source) : null,
+    paperName: row.paper_name ?? null,
+    paperWeightGsm: row.paper_weight_gsm ?? null,
+    sheetSize: row.sheet_size ?? null,
+    cutSize: row.cut_size ?? null,
+    imposition: row.imposition ?? null,
+    frontPlates: row.front_plates ?? null,
+    backPlates: row.back_plates ?? null,
+    orderSets: row.order_sets ?? null,
+    cardsPerSet: row.cards_per_set ?? null,
+    totalCards: toFiniteNumber(row.total_cards),
+    goodSheets,
+    printQuantityText: row.print_quantity ?? null,
+    productionWasteSheets: row.production_waste_sheets ?? null,
+    productionWasteDetail: productionDetail ? formatProductionDetail(productionDetail) : null,
+    debugSheets: row.debug_sheets ?? null,
+    totalSheets,
+    orderQuantitySheets: row.order_quantity_sheets ?? null,
+    orderReams: row.order_reams ?? null,
+    paperReams: toFiniteNumber(row.paper_reams),
+    paperWeightKg: toFiniteNumber(row.paper_weight_kg),
+    deliveryDate: row.delivery_date ?? null,
+    isStale: Boolean(row.is_stale),
+    staleReason: row.stale_reason ?? null,
+  }
+}
+
+/**
+ * 查询关联到该订单各配件的订纸工单（兼容 0061 多卡关联表与主关联列，排除已取消）。
+ * 严禁 SELECT 任何金额/成本字段；未迁移时降级为空 Map，不拖垮导图。
+ */
+async function listLinkedPaperOrdersForOrder(
+  orderId: string,
+): Promise<Map<string, MindmapPaperOrderSummary[]>> {
+  const byComponent = new Map<string, MindmapPaperOrderSummary[]>()
+  let rows: LinkedPaperOrderRow[] = []
+  try {
+    const r = await query<LinkedPaperOrderRow>(
+      `SELECT DISTINCT ON (link.component_id, po.id)
+         link.component_id,
+         po.id, po.code, po.plate_name, po.status, po.source,
+         po.paper_name, po.paper_weight_gsm, po.sheet_size, po.cut_size, po.imposition,
+         po.front_plates, po.back_plates,
+         po.order_sets, po.cards_per_set, po.total_cards::text AS total_cards,
+         po.good_sheets, po.print_sheets, po.print_quantity,
+         po.production_waste_sheets, po.debug_sheets,
+         po.total_sheets, po.paper_total,
+         po.order_quantity_sheets, po.order_reams,
+         po.paper_reams::text AS paper_reams,
+         po.paper_weight_kg::text AS paper_weight_kg,
+         po.delivery_date::text AS delivery_date,
+         po.is_stale, po.stale_reason, po.generation_basis
+       FROM (
+         SELECT paper_order_id, component_id
+         FROM erp.paper_order_card_links
+         WHERE order_id = $1
+         UNION
+         SELECT id AS paper_order_id, component_id
+         FROM erp.paper_orders
+         WHERE order_id = $1 AND component_id IS NOT NULL
+       ) link
+       JOIN erp.paper_orders po ON po.id = link.paper_order_id
+       WHERE COALESCE(po.status, 'legacy') <> 'cancelled'
+       ORDER BY link.component_id, po.id, po.created_at DESC`,
+      [orderId],
+    )
+    rows = r.rows
+  } catch (e) {
+    const code = (e as { code?: string } | null)?.code
+    if (code !== '42P01' && code !== '42703') throw e
+    try {
+      const fallback = await query<LinkedPaperOrderRow>(
+        `SELECT component_id, id, code, plate_name, status, source,
+                paper_name, paper_weight_gsm, sheet_size, cut_size, imposition,
+                front_plates, back_plates,
+                order_sets, cards_per_set, total_cards::text AS total_cards,
+                good_sheets, print_sheets, print_quantity,
+                production_waste_sheets, debug_sheets,
+                total_sheets, paper_total,
+                order_quantity_sheets, order_reams,
+                paper_reams::text AS paper_reams,
+                paper_weight_kg::text AS paper_weight_kg,
+                delivery_date::text AS delivery_date,
+                is_stale, stale_reason, generation_basis
+         FROM erp.paper_orders
+         WHERE order_id = $1 AND component_id IS NOT NULL
+           AND COALESCE(status, 'legacy') <> 'cancelled'
+         ORDER BY created_at DESC`,
+        [orderId],
+      )
+      rows = fallback.rows
+    } catch (e2) {
+      const code2 = (e2 as { code?: string } | null)?.code
+      if (code2 === '42P01' || code2 === '42703') return byComponent
+      throw e2
+    }
+  }
+
+  for (const row of rows) {
+    if (!row.id || !row.code || !row.component_id) continue
+    const list = byComponent.get(row.component_id) ?? []
+    list.push(mapPaperOrderRow(row))
+    byComponent.set(row.component_id, list)
+  }
+  return byComponent
+}
+
 /**
  * 订单思维导图深层明细（选中订单时按需加载）。
  * 只返回订单详情页同口径可见的数据；不含订单金额、拆单金额/单价——
@@ -84,15 +269,6 @@ export async function getOrderMindmapDetail(orderId: string): Promise<MindmapDet
 
   const scopeOptions = scopeOptionsFromBom(order.components.items)
   const labelByComponentId = new Map(scopeOptions.map((o) => [o.componentId, o.label]))
-  const components = order.components.items.map((it) => ({
-    id: it.id,
-    label: labelByComponentId.get(it.id) ?? it.type,
-    productName: it.productName ?? null,
-    spec: truncate(accessorySpecPlainText(it.type, it.values ?? {}), 120),
-    quantityPerSet:
-      typeof it.values?.quantity === 'number' ? (it.values.quantity as number) : null,
-    productSets: it.productSets ?? null,
-  }))
 
   const subcontracts = order.subContracts.map((sc) => ({
     id: sc.id,
@@ -128,14 +304,26 @@ export async function getOrderMindmapDetail(orderId: string): Promise<MindmapDet
 
   let filesMigrated = true
   let currentFiles: OrderFileRow[] = []
-  const [filesRes, missingRes, dielineComponents] = await Promise.all([
+  const [filesRes, missingRes, dielineComponents, paperOrdersByComponent] = await Promise.all([
     listOrderFiles(orderId, { currentOnly: true }).catch(() => {
       filesMigrated = false
       return [] as OrderFileRow[]
     }),
     missingComponentLabelsForOrder(orderId, order.status).catch(() => [] as string[]),
     listLinkedDielineComponents(orderId),
+    listLinkedPaperOrdersForOrder(orderId),
   ])
+  const components = order.components.items.map((it) => ({
+    id: it.id,
+    label: labelByComponentId.get(it.id) ?? it.type,
+    productName: it.productName ?? null,
+    spec: truncate(accessorySpecPlainText(it.type, it.values ?? {}), 120),
+    specItems: accessorySpecEntries(it.type, it.values ?? {}),
+    paperOrders: paperOrdersByComponent.get(it.id) ?? [],
+    quantityPerSet:
+      typeof it.values?.quantity === 'number' ? (it.values.quantity as number) : null,
+    productSets: it.productSets ?? null,
+  }))
   currentFiles = filesRes
   const missingLabels = filesMigrated ? missingRes : []
   const countsByCategory = ORDER_FILE_CATEGORIES.map((category) => ({
