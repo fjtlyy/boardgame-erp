@@ -37,6 +37,7 @@ function file(partial: Partial<ScopedFileLike>): ScopedFileLike {
   }
 }
 
+describe('类别明确标注', () => { it('印刷/打样稿件名称明确', () => { expect(ORDER_FILE_CATEGORY_LABELS.artwork).toBe('印刷稿件'); expect(ORDER_FILE_CATEGORY_LABELS.sample_photo).toBe('打样稿件') }) })
 describe('订单文稿按游戏/部件归属', () => {
   it('树：游戏A/B 各自盒子卡牌说明书独立，旧文件未归属，部件删除进孤儿不丢', () => {
     const files = [
@@ -60,10 +61,36 @@ describe('订单文稿按游戏/部件归属', () => {
       file({ versionGroupId: 'd', category: 'die', componentId: 'a-card' }),
     ]
     const labels = missingComponentLabels(options, files, ['artwork', 'die'], ORDER_FILE_CATEGORY_LABELS)
-    expect(labels).not.toContain('游戏A·卡牌缺图稿')
-    expect(labels).toContain('游戏B·卡牌缺图稿')
-    expect(labels).toContain('游戏A·盒子缺图稿')
+    expect(labels).not.toContain('游戏A·卡牌缺印刷稿件')
+    expect(labels).toContain('游戏B·卡牌缺印刷稿件')
+    expect(labels).toContain('游戏A·盒子缺印刷稿件')
     expect(labels).toContain('游戏B·说明书缺刀模')
+  })
+
+  it('打样稿件已上传时不误报缺失（缺失按全部文件判定，不受类别筛选影响）', () => {
+    const files = [file({ category: 'sample_photo', componentId: 'a-box', productName: '游戏A', componentLabel: '盒子' })]
+    const labels = missingComponentLabels(options, files, ['sample_photo'], ORDER_FILE_CATEGORY_LABELS)
+    expect(labels).not.toContain('游戏A·盒子缺打样稿件')
+    expect(labels).toContain('游戏B·盒子缺打样稿件')
+    const panel = readFileSync(join(__dirname, '..', 'src/app/(dashboard)/orders/[id]/OrderFilesPanel.tsx'), 'utf8')
+    expect(panel).toContain("category: 'sample_photo'")
+    expect(panel).toContain('missingByComponent')
+    expect(panel).toContain('点此上传')
+  })
+
+  it('PDF预览同源放行与Range解析', async () => {
+    const { parseRange } = await import('@/lib/order-files')
+    expect(parseRange('bytes=0-99', 1000)).toEqual({ start: 0, end: 99 })
+    expect(parseRange('bytes=900-', 1000)).toEqual({ start: 900, end: 999 })
+    expect(parseRange('bytes=-100', 1000)).toEqual({ start: 900, end: 999 })
+    expect(parseRange('bytes=1000-', 1000)).toBe('invalid')
+    expect(parseRange(null, 1000)).toBeNull()
+    const cfg = readFileSync(join(__dirname, '..', 'next.config.ts'), 'utf8')
+    expect(cfg).toContain('/api/order-files/:id/download')
+    expect(cfg).toContain('SAMEORIGIN')
+    const route = readFileSync(join(__dirname, '..', 'src/app/api/order-files/[id]/download/route.ts'), 'utf8')
+    expect(route).toContain("frame-ancestors 'self'")
+    expect(route).not.toContain('192.168')
   })
 
   it('助手识别：说清游戏+部件才归属，说不清进未归属', () => {

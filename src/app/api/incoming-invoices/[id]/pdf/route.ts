@@ -26,7 +26,10 @@ export async function GET(
         'Content-Type': pdf.mimeType,
         'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(pdf.fileName)}`,
         'Cache-Control': 'private, no-store',
-        'Content-Security-Policy': 'sandbox',
+        'X-Frame-Options': 'SAMEORIGIN',
+        'Content-Security-Policy': "frame-ancestors 'self'",
+        'Accept-Ranges': 'bytes',
+        'Content-Length': String(pdf.buffer.length),
         'X-Content-Type-Options': 'nosniff',
       },
     })

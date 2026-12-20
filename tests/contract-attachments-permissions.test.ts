@@ -124,7 +124,7 @@ describe('合同附件接口权限', () => {
 })
 
 describe('PDF/图片预览响应头', () => {
-  it('PDF inline 预览带 CSP sandbox 与 nosniff', async () => {
+  it('PDF inline 预览同源放行 frame-ancestors self 与 nosniff、Range 206', async () => {
     await loginAs('staff')
     state.downloadOrderFile.mockResolvedValue({
       fileName: 'artwork.pdf',
@@ -137,7 +137,9 @@ describe('PDF/图片预览响应头', () => {
     )
     expect(res.status).toBe(200)
     expect(res.headers.get('content-disposition')).toContain('inline')
-    expect(res.headers.get('content-security-policy')).toBe('sandbox')
+    expect(res.headers.get('content-security-policy')).toBe("frame-ancestors 'self'")
+    expect(res.headers.get('x-frame-options')).toBe('SAMEORIGIN')
+    expect(res.headers.get('accept-ranges')).toBe('bytes')
     expect(res.headers.get('x-content-type-options')).toBe('nosniff')
   })
 

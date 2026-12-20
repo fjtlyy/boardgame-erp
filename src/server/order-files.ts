@@ -495,7 +495,7 @@ export async function registerStoredOrderFile(input:{orderId:string;category:Ord
 
 export async function downloadOrderFile(
   fileId: string,
-): Promise<{ buffer: Buffer; fileName: string; mimeType: string } | { stream: ReturnType<typeof readFromStore>; fileName: string; mimeType: string; sizeBytes: number } | null> {
+): Promise<{ buffer: Buffer; fileName: string; mimeType: string } | { stream: ReturnType<typeof readFromStore>; storagePath: string; fileName: string; mimeType: string; sizeBytes: number } | null> {
   let currentId: string | null = fileId
   // 引用链至多跟随 10 跳，防环
   for (let hop = 0; hop < 10 && currentId; hop++) {
@@ -508,7 +508,7 @@ export async function downloadOrderFile(
     const row = r.rows[0]
     if (!row || row.deleted_at) return null
     if (row.storage_kind === 'disk' && row.storage_path) {
-      return { stream: readFromStore(row.storage_path), fileName: row.file_name, mimeType: row.mime_type, sizeBytes: Number(row.size_bytes) }
+      return { stream: readFromStore(row.storage_path), storagePath: row.storage_path, fileName: row.file_name, mimeType: row.mime_type, sizeBytes: Number(row.size_bytes) }
     }
     if (row.content) {
       return { buffer: row.content, fileName: row.file_name, mimeType: row.mime_type }

@@ -1,16 +1,28 @@
 import { NextResponse, type NextRequest } from 'next/server'
 
-import { isPreviewableImage } from '@/lib/order-files'
+import { isPreviewableImage, parseRange } from '@/lib/order-files'
 import { logServerError } from '@/lib/server-errors'
 import { getCurrentUser } from '@/server/auth'
 import { downloadOrderFile } from '@/server/order-files'
+import { readFromStore } from '@/server/order-file-storage'
 
 export const dynamic = 'force-dynamic'
 
+function mimeOf(fileName: string, mimeType: string): string {
+  if (mimeType && mimeType !== 'application/octet-stream') return mimeType
+  if (/\.pdf$/i.test(fileName)) return 'application/pdf'
+  if (/\.png$/i.test(fileName)) return 'image/png'
+  if (/\.jpe?g$/i.test(fileName)) return 'image/jpeg'
+  if (/\.webp$/i.test(fileName)) return 'image/webp'
+  if (/\.gif$/i.test(fileName)) return 'image/gif'
+  return mimeType || 'application/octet-stream'
+}
+
+
 /**
- * GET /api/order-files/[id]/download — 下载/预览订单文件（登录可用）。
- * 图片与 PDF inline 预览，其余 attachment；一律 CSP sandbox + nosniff，
- * 防 SVG/HTML 类内容在本站源下执行。
+ * GET /api/order-files/[id]/download — 下载/预览（登录可用，相对路径同源）。
+ * PDF/图片 inline 同源 iframe 预览（SAMEORIGIN + frame-ancestors 'self'），
+ * 支持 Range 分段（大 PDF 边下边看）；download=1 强制 attachment。
  */
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const user = await getCurrentUser()
@@ -19,19 +31,35 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     const { id } = await params
     const file = await downloadOrderFile(id)
     if (!file) return NextResponse.json({ ok: false, error: 'NOT_FOUND' }, { status: 404 })
-    const inline =
-      req.nextUrl.searchParams.get('download') !== '1' &&
-      (isPreviewableImage(file.mimeType) || file.mimeType === 'application/pdf')
+    const mimeType = mimeOf(file.fileName, file.mimeType)
+    const inline = req.nextUrl.searchParams.get('download') !== '1' &&
+      (isPreviewableImage(mimeType) || mimeType === 'application/pdf')
+    const size = 'stream' in file ? file.sizeBytes : file.buffer.length
+    const range = parseRange(req.headers.get('range'), size)
+    if (range === 'invalid') {
+      return new NextResponse(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } })
+    }
+    const headers: Record<string, string> = {
+      'Content-Type': mimeType,
+      'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(file.fileName)}`,
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Accept-Ranges': 'bytes',
+      ...(inline
+        ? { 'X-Frame-Options': 'SAMEORIGIN', 'Content-Security-Policy': "frame-ancestors 'self'" }
+        : { 'Content-Security-Policy': 'sandbox' }),
+    }
+    if (range) {
+      headers['Content-Range'] = `bytes ${range.start}-${range.end}/${size}`
+      headers['Content-Length'] = String(range.end - range.start + 1)
+      const body = 'stream' in file
+        ? (readFromStore(file.storagePath, range) as unknown as BodyInit)
+        : new Uint8Array(file.buffer.subarray(range.start, range.end + 1))
+      return new NextResponse(body, { status: 206, headers })
+    }
+    headers['Content-Length'] = String(size)
     const body = 'stream' in file ? (file.stream as unknown as BodyInit) : new Uint8Array(file.buffer)
-    return new NextResponse(body, {
-      headers: {
-        'Content-Type': file.mimeType,
-        'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(file.fileName)}`,
-        'Cache-Control': 'private, no-store',
-        'Content-Security-Policy': 'sandbox',
-        'X-Content-Type-Options': 'nosniff',
-      },
-    })
+    return new NextResponse(body, { headers })
   } catch (e) {
     const requestId = logServerError('GET /api/order-files/[id]/download', e)
     return NextResponse.json({ ok: false, error: '读取失败', requestId }, { status: 500 })

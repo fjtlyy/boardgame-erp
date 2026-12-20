@@ -16,8 +16,8 @@ export type OrderFileCategory = (typeof ORDER_FILE_CATEGORIES)[number]
 
 export const ORDER_FILE_CATEGORY_LABELS: Record<OrderFileCategory, string> = {
   die: '刀模',
-  artwork: '图稿',
-  sample_photo: '打样照片',
+  artwork: '印刷稿件',
+  sample_photo: '打样稿件',
   customer_confirm: '客户确认',
   contract: '合同',
   other: '其他',
@@ -258,3 +258,14 @@ export function planSharedLinks(componentIds:string[],selfComponentId:string|nul
 
 /** 合同插图只取产品图/打样/效果图，印刷稿(artwork)永不凑图 */
 export function isContractImageCategory(c:string|null|undefined){return c==='sample_photo'||c==='other'}
+
+export function parseRange(header: string | null, size: number): { start: number; end: number } | 'invalid' | null {
+  if (!header) return null
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim())
+  if (!m || (m[1] === '' && m[2] === '')) return 'invalid'
+  let start: number, end: number
+  if (m[1] === '') { const suffix = Number(m[2]); if (!suffix) return 'invalid'; start = Math.max(0, size - suffix); end = size - 1 }
+  else { start = Number(m[1]); end = m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1) }
+  if (start > end || start >= size) return 'invalid'
+  return { start, end }
+}

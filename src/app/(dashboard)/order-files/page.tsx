@@ -41,7 +41,7 @@ export default async function OrderFilesSearchPage(props: {
       <header>
         <h1 className="text-2xl font-semibold tracking-tight">订单文件</h1>
         <p className="text-sm text-muted-foreground">
-          跨订单搜索刀模、图稿、打样照片等文件；默认只看当前版。上传与版本管理在订单详情页。
+          跨订单搜索刀模、印刷稿件、打样稿件等文件；默认只看当前版。上传与版本管理在订单详情页。
         </p>
       </header>
 

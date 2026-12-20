@@ -11,6 +11,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import {
   ORDER_FILE_ACCEPT,
   ORDER_FILE_CATEGORIES,
@@ -25,9 +26,9 @@ import type { OrderFileRow } from '@/server/order-files'
 export type { OrderFileScopeOption }
 
 type UploadTarget =
-  | { kind: 'component'; option: OrderFileScopeOption }
-  | { kind: 'order' }
-  | { kind: 'unassigned' }
+  | { kind: 'component'; option: OrderFileScopeOption; category?: OrderFileCategory }
+  | { kind: 'order'; category?: OrderFileCategory }
+  | { kind: 'unassigned'; category?: OrderFileCategory }
 
 export function OrderFilesPanel({
   orderId,
@@ -69,17 +70,19 @@ export function OrderFilesPanel({
   }
 
   function pickFiles(target: UploadTarget) {
-    targetRef.current = target
+    const locked = { ...target, category: target.category ?? category }
+    targetRef.current = locked
+    setCategory(locked.category)
     inputRef.current?.click()
   }
 
   async function uploadChunked(f:File,target:UploadTarget){
-    const key=`erp-upload:${orderId}:${f.name}:${f.size}:${f.lastModified}`
+    const uploadCategory=target.category??category;const key=`erp-upload:${orderId}:${uploadCategory}:${target.kind==='component'?target.option.componentId:target.kind}:${f.name}:${f.size}:${f.lastModified}`
     let uploadId=localStorage.getItem(key)??'';let received=0
     if(uploadId){const r=await fetch(`/api/orders/${orderId}/files/chunk?action=status&uploadId=${uploadId}`);const d=await r.json().catch(()=>null)
       if(r.ok&&d?.ok)received=d.received;else{uploadId='';localStorage.removeItem(key)}}
     if(!uploadId){const r=await fetch(`/api/orders/${orderId}/files/chunk?action=init`,{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({fileName:f.name,mimeType:f.type,size:f.size,category,note:note.trim()||null,
+      body:JSON.stringify({fileName:f.name,mimeType:f.type,size:f.size,category:uploadCategory,note:note.trim()||null,
         componentId:target.kind==='component'?target.option.componentId:null,
         productName:target.kind==='component'?target.option.productName:null})})
       const d=await r.json().catch(()=>null);if(!r.ok||!d?.ok)throw new Error(d?.error??'初始化上传失败')
@@ -100,17 +103,17 @@ export function OrderFilesPanel({
     const d=await r.json().catch(()=>null);if(!r.ok||!d?.ok)throw new Error(d?.error??'完成上传失败')
     localStorage.removeItem(key);return d.results as Array<{fileName:string;version:number;duplicate:boolean}>}
   async function upload(fileList: FileList | File[], target: UploadTarget) {
-    const list=[...fileList];if(list.length===0)return;setUploading(true)
+    const list=[...fileList];if(list.length===0)return;const uploadCategory=target.category??category;setCategory(uploadCategory);setUploading(true)
     try{const results:Array<{id?:string;fileName:string;version:number;duplicate:boolean}>=[]
       for(const f of list){
         if(f.size>10*1024*1024){setProgress({name:f.name,done:0,total:f.size,speed:0});results.push(...await uploadChunked(f,target))}
-        else{const form=new FormData();form.set('category',category);if(note.trim())form.set('note',note.trim())
+        else{const form=new FormData();form.set('category',uploadCategory);if(note.trim())form.set('note',note.trim())
           if(target.kind==='component'){form.set('componentId',target.option.componentId);if(target.option.productName)form.set('productName',target.option.productName)}
           form.append('files',f);const res=await fetch(`/api/orders/${orderId}/files`,{method:'POST',body:form})
           const data=await res.json().catch(()=>null);if(!res.ok||!data?.ok)throw new Error(data?.error??'上传失败');results.push(...data.results)}}
       if(sharedTargets.size>0){for(const r of results as Array<{id?:string}>){if(r.id)await fetch(`/api/order-files/${r.id}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'link_shared',componentIds:[...sharedTargets]})})}}
       const dup=results.filter(r=>r.duplicate).length
-      toast.success(`已上传 ${results.length} 个文件${dup?`（${dup} 个与当前版相同）`:''}`);setNote('');await refresh()
+      toast.success(`已上传 ${results.length} 个${ORDER_FILE_CATEGORY_LABELS[uploadCategory]}${target.kind==='component'?`到${target.option.productName??''}·${target.option.label}`:''}${dup?`（${dup} 个与当前版相同）`:''}`);setNote('');setFilter(uploadCategory);await refresh();if(target.kind==='component')requestAnimationFrame(()=>document.getElementById(`order-file-component-${target.option.componentId}`)?.scrollIntoView({behavior:'smooth',block:'center'}))
     }catch(e){toast.error(e instanceof Error?e.message:'上传失败')}
     finally{setUploading(false);setProgress(null);if(inputRef.current)inputRef.current.value=''}}
   async function act(file: OrderFileRow, action: 'delete' | 'restore' | 'rollback' | 'confirm_version' | 'void_version' | 'unlink_shared') {
@@ -139,6 +142,29 @@ export function OrderFilesPanel({
     }
     toast.success(action === 'delete' ? '已删除（可恢复）' : action === 'restore' ? '已恢复' : action === 'confirm_version' ? '已确认生产版' : action === 'void_version' ? '已作废' : '已设为当前版')
     await refresh()
+  }
+
+  async function saveSharedLinks(file: OrderFileRow, selectedIds: string[], linkedRefs: Array<{ componentId: string; fileId: string }>) {
+    const toAdd = selectedIds.filter((id) => id !== file.componentId && !linkedRefs.some((r) => r.componentId === id))
+    const toRemove = linkedRefs.filter((r) => r.componentId !== file.componentId && !selectedIds.includes(r.componentId))
+    try {
+      if (toAdd.length > 0) {
+        const res = await fetch(`/api/order-files/${file.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'link_shared', componentIds: toAdd }) })
+        const data = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null
+        if (!res.ok || !data?.ok) throw new Error(data?.error ?? '关联失败')
+      }
+      for (const r of toRemove) {
+        const res = await fetch(`/api/order-files/${r.fileId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'unlink_shared' }) })
+        const data = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null
+        if (!res.ok || !data?.ok) throw new Error(data?.error ?? '取消关联失败')
+      }
+      toast.success(`关联已保存：新增 ${toAdd.length} 处，取消 ${toRemove.length} 处（只存一份文件）`)
+      await refresh()
+      return true
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : '关联保存失败')
+      return false
+    }
   }
 
   async function assign(fileIds: string[], componentId: string | null) {
@@ -172,6 +198,13 @@ export function OrderFilesPanel({
   const tree = useMemo(
     () => buildOrderFileTree(scopeOptions, visible, required),
     [scopeOptions, visible, required],
+  )
+  const missingTree = useMemo(
+    () => buildOrderFileTree(scopeOptions, files, required),
+    [scopeOptions, files, required],
+  )
+  const missingByComponent = new Map(
+    missingTree.products.flatMap((p) => p.components.map((c) => [c.option.componentId, c.missing] as const)),
   )
   const orderLevel = tree.unassigned.filter((f) => f.category === 'contract')
   const unassigned = tree.unassigned.filter((f) => f.category !== 'contract')
@@ -211,7 +244,7 @@ export function OrderFilesPanel({
                   />
                 )}
                 <div className="min-w-0 flex-1">
-                  <FileRow file={head} isAdmin={isAdmin} onAct={act} />
+                  <FileRow file={head} isAdmin={isAdmin} onAct={act} scopeOptions={scopeOptions} linkedRefs={files.filter((x) => !x.deletedAt && x.componentId && (x.id === (head.sourceFileId ?? head.id) || x.sourceFileId === (head.sourceFileId ?? head.id))).map((x) => ({ componentId: x.componentId as string, fileId: x.id }))} onSaveShared={saveSharedLinks} />
                 </div>
               </div>
               {history.length > 0 && (
@@ -235,7 +268,7 @@ export function OrderFilesPanel({
                     <ul className="mt-2 space-y-2 border-l pl-3">
                       {history.map((v) => (
                         <li key={v.id}>
-                          <FileRow file={v} isAdmin={isAdmin} onAct={act} />
+                          <FileRow file={v} isAdmin={isAdmin} onAct={act} scopeOptions={scopeOptions} linkedRefs={files.filter((x) => !x.deletedAt && x.componentId && (x.id === (head.sourceFileId ?? head.id) || x.sourceFileId === (head.sourceFileId ?? head.id))).map((x) => ({ componentId: x.componentId as string, fileId: x.id }))} onSaveShared={saveSharedLinks} />
                         </li>
                       ))}
                     </ul>
@@ -285,14 +318,14 @@ export function OrderFilesPanel({
         )}
         {!settingsPersisted && (
           <p className="text-xs text-amber-700 dark:text-amber-400">
-            文件设置/归属迁移未跑（0032/0040），必备类别暂用默认值（图稿、刀模）。
+            文件设置/归属迁移未跑（0032/0040），必备类别暂用默认值（印刷稿件、刀模）。
           </p>
         )}
 
         <div className="flex flex-wrap items-end gap-3">
           <div className="space-y-1">
-            <Label className="text-xs">上传类别（图稿=印刷稿，不作合同插图；打样照片=产品图，合同 Word/Excel 插图取此类）</Label>
-            <Select value={category} onValueChange={(v) => setCategory(v as OrderFileCategory)}>
+            <Label className="text-xs">上传类别（印刷稿件=生产用印刷稿，不作合同插图；打样稿件=产品图，合同 Word/Excel 插图取此类）</Label>
+            <Select value={category} onValueChange={(v) => { setCategory(v as OrderFileCategory); setFilter(v as OrderFileCategory) }}>
               <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
               <SelectContent>
                 {ORDER_FILE_CATEGORIES.map((c) => (
@@ -305,7 +338,7 @@ export function OrderFilesPanel({
             <Label className="text-xs">备注（可选）</Label>
             <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="如：客户确认版" className="w-48" />
           </div>
-          {scopeOptions.length>1&&(<div className="w-full text-xs text-muted-foreground"><p>几个游戏共用同一文件时，勾选同时关联到的游戏/部件（只上传一份，各处显示同一文件同一版本）：</p><div className="mt-1 flex flex-wrap gap-2">{scopeOptions.map(o=>(<label key={o.componentId} className="flex items-center gap-1"><input type="checkbox" checked={sharedTargets.has(o.componentId)} onChange={e=>setSharedTargets(prev=>{const n=new Set(prev);if(e.target.checked)n.add(o.componentId);else n.delete(o.componentId);return n})}/>{o.productName??'游戏'}·{o.label}</label>))}</div></div>)}
+          {scopeOptions.length>1&&(<div className="w-full text-xs text-muted-foreground"><p>几个游戏共用同一文件时勾选关联到的游戏/部件：勾选对下一次上传生效；文件已上传的，勾选后到该文件行点「关联到勾选部件」确定，立即共用（只存一份）：</p><div className="mt-1 flex flex-wrap gap-2">{scopeOptions.map(o=>(<label key={o.componentId} className="flex items-center gap-1"><input type="checkbox" checked={sharedTargets.has(o.componentId)} onChange={e=>setSharedTargets(prev=>{const n=new Set(prev);if(e.target.checked)n.add(o.componentId);else n.delete(o.componentId);return n})}/>{o.productName??'游戏'}·{o.label}</label>))}</div></div>)}
           {progress&&(<div className="w-64 pb-2"><div className="flex justify-between text-xs text-muted-foreground"><span className="truncate">{progress.name}</span><span>{Math.floor(progress.done/progress.total*100)}%</span></div><div className="h-2 rounded bg-muted"><div className="h-2 rounded bg-primary transition-all" style={{width:`${progress.done/progress.total*100}%`}}/></div><p className="text-xs text-muted-foreground">{formatFileSize(progress.done)} / {formatFileSize(progress.total)}{progress.speed>0?` · ${formatFileSize(progress.speed)}/s · 剩余约 ${Math.ceil((progress.total-progress.done)/progress.speed)} 秒`:''}</p></div>)}
           {uploading&&!progress&&<p className="pb-2 text-xs text-muted-foreground">上传中…</p>}
           <input
@@ -321,7 +354,7 @@ export function OrderFilesPanel({
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" variant={filter === 'all' ? 'default' : 'outline'} onClick={() => setFilter('all')}>全部</Button>
           {ORDER_FILE_CATEGORIES.map((c) => (
-            <Button key={c} size="sm" variant={filter === c ? 'default' : 'outline'} onClick={() => setFilter(c)}>
+            <Button key={c} size="sm" variant={filter === c ? 'default' : 'outline'} onClick={() => { setFilter(c); setCategory(c) }}>
               {ORDER_FILE_CATEGORY_LABELS[c]}
             </Button>
           ))}
@@ -342,20 +375,26 @@ export function OrderFilesPanel({
         {tree.products.map((product) => (
           <section key={product.key} className="space-y-2 rounded-lg border p-3">
             <h3 className="text-sm font-semibold">游戏：{product.productName}</h3>
-            {product.components.map(({ option, files: compFiles, missing: compMissing }) => (
-              <div key={option.componentId} className="space-y-2 rounded-md bg-muted/30 p-3">
+            {product.components.map(({ option, files: compFiles }) => { const compMissing = missingByComponent.get(option.componentId) ?? []; return (
+              <div key={option.componentId} id={`order-file-component-${option.componentId}`} className="space-y-2 rounded-md bg-muted/30 p-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-medium">{option.label}</span>
                   {compMissing.map((c) => (
-                    <Badge key={c} variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-400">
-                      缺{ORDER_FILE_CATEGORY_LABELS[c]}
-                    </Badge>
+                    <button key={c} type="button" title={`点击上传${ORDER_FILE_CATEGORY_LABELS[c]}到${option.label}`} onClick={() => pickFiles({ kind: 'component', option, category: c })}>
+                      <Badge variant="outline" className="border-amber-500/50 text-amber-700 hover:bg-amber-500/10 dark:text-amber-400">
+                        缺{ORDER_FILE_CATEGORY_LABELS[c]} · 点此上传
+                      </Badge>
+                    </button>
                   ))}
-                  <span className="ml-auto">{uploadButton({ kind: 'component', option }, `上传到${option.label}`)}</span>
+                  <span className="ml-auto flex gap-2">
+                    {uploadButton({ kind: 'component', option, category: 'artwork' }, '上传印刷稿件')}
+                    {uploadButton({ kind: 'component', option, category: 'sample_photo' }, '上传打样稿件')}
+                    {category !== 'artwork' && category !== 'sample_photo' && uploadButton({ kind: 'component', option, category }, `上传${ORDER_FILE_CATEGORY_LABELS[category]}到${option.label}`)}
+                  </span>
                 </div>
                 {renderGroups(compFiles)}
               </div>
-            ))}
+            )})}
           </section>
         ))}
 
@@ -423,11 +462,20 @@ function FileRow({
   file,
   isAdmin,
   onAct,
+  scopeOptions = [],
+  linkedRefs = [],
+  onSaveShared,
 }: {
   file: OrderFileRow
   isAdmin: boolean
   onAct: (file: OrderFileRow, action: 'delete' | 'restore' | 'rollback' | 'confirm_version' | 'void_version' | 'unlink_shared') => Promise<void>
+  scopeOptions?: OrderFileScopeOption[]
+  linkedRefs?: Array<{ componentId: string; fileId: string }>
+  onSaveShared?: (file: OrderFileRow, selectedIds: string[], linkedRefs: Array<{ componentId: string; fileId: string }>) => Promise<boolean>
 }) {
+  const [linkOpen, setLinkOpen] = useState(false)
+  const [linkSelected, setLinkSelected] = useState<Set<string>>(new Set())
+  const [linkSaving, setLinkSaving] = useState(false)
   const deleted = Boolean(file.deletedAt)
   return (
     <div className={`flex flex-wrap items-center gap-3 ${deleted ? 'opacity-50' : ''}`}>
@@ -442,7 +490,7 @@ function FileRow({
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
           <span className="truncate text-sm font-medium">{file.fileName}</span>
-          <Badge variant="secondary">{ORDER_FILE_CATEGORY_LABELS[file.category]}</Badge>
+          <Badge variant="secondary">类别：{ORDER_FILE_CATEGORY_LABELS[file.category]}</Badge>
           <Badge variant={file.isCurrent && !deleted ? 'default' : 'outline'}>v{file.version}</Badge>
           {file.category==='artwork' && <Badge variant={file.versionStatus==='confirmed'?'default':file.versionStatus==='draft'?'secondary':'destructive'}>{file.versionStatus==='confirmed'?'确认生产版':file.versionStatus==='draft'?'草稿待确认':'已作废'}</Badge>}
           {file.isReference && <Badge variant="outline">共用引用（同一文件）</Badge>}
@@ -466,6 +514,12 @@ function FileRow({
           </ul>
         )}
         {file.aiChangeSummary && <p className="mt-1 whitespace-pre-wrap text-[11px] text-muted-foreground">{file.aiChangeSummary}</p>}
+        {scopeOptions.length > 1 && (
+          <p className="mt-1 text-[11px] text-muted-foreground">
+            关联范围：{linkedRefs.length > 0 ? linkedRefs.map((r) => { const o = scopeOptions.find((x) => x.componentId === r.componentId); return o ? `${o.productName ?? '游戏'}·${o.label}` : r.componentId }).join('、') : '仅本处'}
+            {isAdmin && onSaveShared && !deleted ? '（点右侧「设置关联」在窗口中勾选，确认保存/取消不保存）' : ''}
+          </p>
+        )}
       </div>
       <div className="flex shrink-0 items-center gap-1">
         {!deleted && (
@@ -494,6 +548,9 @@ function FileRow({
             <RotateCcw className="size-3.5" /> 设为当前版
           </Button>
         )}
+        {isAdmin && !deleted && scopeOptions.length > 1 && onSaveShared && (
+          <Button size="sm" variant="outline" onClick={() => { setLinkSelected(new Set(linkedRefs.map((r) => r.componentId))); setLinkOpen(true) }}>设置关联</Button>
+        )}
         {isAdmin && !deleted && file.isReference && (
           <Button size="sm" variant="ghost" onClick={() => void onAct(file, 'unlink_shared')}>取消关联</Button>
         )}
@@ -508,6 +565,28 @@ function FileRow({
           </Button>
         )}
       </div>
+      <Dialog open={linkOpen} onOpenChange={setLinkOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>设置关联（游戏/部件）</DialogTitle>
+            <DialogDescription>「{file.fileName}」共用关联到勾选的游戏/部件，只存一份文件，各处显示同一版本；取消勾选已关联处将解除该处关联，实体文件保留。点取消不保存。</DialogDescription>
+          </DialogHeader>
+          <div className="max-h-[50vh] space-y-2 overflow-auto">
+            {scopeOptions.map((o) => (
+              <label key={o.componentId} className="flex items-center gap-2 rounded border px-3 py-2 text-sm">
+                <input type="checkbox" checked={linkSelected.has(o.componentId)} disabled={o.componentId === file.componentId}
+                  onChange={(e) => setLinkSelected((prev) => { const n = new Set(prev); if (e.target.checked) n.add(o.componentId); else n.delete(o.componentId); return n })} />
+                <span>{o.productName ?? '游戏'} · {o.label}{o.componentId === file.componentId ? '（文件所在处）' : ''}</span>
+              </label>
+            ))}
+          </div>
+          <p className="text-xs text-muted-foreground">影响范围：确认后勾选处立即显示此文件并消除对应缺失提示；未勾选的已关联处解除关联。</p>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setLinkOpen(false)}>取消</Button>
+            <Button disabled={linkSaving} onClick={async () => { if (!onSaveShared) return; setLinkSaving(true); const ok = await onSaveShared(file, [...linkSelected], linkedRefs); setLinkSaving(false); if (ok) setLinkOpen(false) }}>确认保存</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

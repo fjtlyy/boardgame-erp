@@ -29,7 +29,7 @@ export async function writeToStore(stream:Readable,ext:string):Promise<{relPath:
   return{relPath:rel,sha256:hash.digest('hex'),size,head:Buffer.concat(headChunks)}
 }
 export async function storeStat(rel:string){return stat(safeStorePath(rel))}
-export function readFromStore(rel:string){return createReadStream(safeStorePath(rel))}
+export function readFromStore(rel:string,range?:{start:number;end:number}){return createReadStream(safeStorePath(rel),range)}
 
 // ── 分片上传：.part 落盘追加，断点以文件实际长度为准 ──
 import { appendFile, readFile, writeFile } from 'node:fs/promises'
