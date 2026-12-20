@@ -251,3 +251,10 @@ export function parseRequiredCategories(value: unknown): OrderFileCategory[] {
   const out = value.filter(isOrderFileCategory)
   return [...new Set(out)]
 }
+
+/** 共用文件关联规划：去重、排除自身部件、限量 */
+export function planSharedLinks(componentIds:string[],selfComponentId:string|null){
+  return [...new Set(componentIds.filter(Boolean))].filter(id=>id!==selfComponentId).slice(0,50)}
+
+/** 合同插图只取产品图/打样/效果图，印刷稿(artwork)永不凑图 */
+export function isContractImageCategory(c:string|null|undefined){return c==='sample_photo'||c==='other'}

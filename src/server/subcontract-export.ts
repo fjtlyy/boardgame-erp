@@ -637,7 +637,8 @@ export async function getSubContractPrintModel(id: string): Promise<SubContractP
          AND deleted_at IS NULL
          AND component_id IS NOT NULL
          AND mime_type LIKE 'image/%'
-       ORDER BY (CASE category WHEN 'sample_photo' THEN 0 WHEN 'artwork' THEN 1 ELSE 2 END), created_at DESC`,
+         AND category IN ('sample_photo','other')
+       ORDER BY (CASE category WHEN 'sample_photo' THEN 0 ELSE 1 END), created_at DESC`,
       [row.order_id],
     )
     for (const f of fileRes.rows) {

@@ -52,10 +52,12 @@ export function OrderFilesPanel({
   const [category, setCategory] = useState<OrderFileCategory>('artwork')
   const [note, setNote] = useState('')
   const [uploading, setUploading] = useState(false)
+  const [progress,setProgress]=useState<{name:string;done:number;total:number;speed:number}|null>(null)
   const [showDeleted, setShowDeleted] = useState(false)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [required, setRequired] = useState<OrderFileCategory[]>(requiredCategories)
   const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [sharedTargets,setSharedTargets]=useState<Set<string>>(new Set())
   const [assignTarget, setAssignTarget] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
   const targetRef = useRef<UploadTarget>({ kind: 'order' })
@@ -71,55 +73,56 @@ export function OrderFilesPanel({
     inputRef.current?.click()
   }
 
+  async function uploadChunked(f:File,target:UploadTarget){
+    const key=`erp-upload:${orderId}:${f.name}:${f.size}:${f.lastModified}`
+    let uploadId=localStorage.getItem(key)??'';let received=0
+    if(uploadId){const r=await fetch(`/api/orders/${orderId}/files/chunk?action=status&uploadId=${uploadId}`);const d=await r.json().catch(()=>null)
+      if(r.ok&&d?.ok)received=d.received;else{uploadId='';localStorage.removeItem(key)}}
+    if(!uploadId){const r=await fetch(`/api/orders/${orderId}/files/chunk?action=init`,{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({fileName:f.name,mimeType:f.type,size:f.size,category,note:note.trim()||null,
+        componentId:target.kind==='component'?target.option.componentId:null,
+        productName:target.kind==='component'?target.option.productName:null})})
+      const d=await r.json().catch(()=>null);if(!r.ok||!d?.ok)throw new Error(d?.error??'初始化上传失败')
+      uploadId=d.uploadId;localStorage.setItem(key,uploadId)}
+    const CHUNK=8*1024*1024;const t0=performance.now();const startAt=received // eslint-disable-line react-hooks/purity -- 上传计时非渲染
+    while(received<f.size){const end=Math.min(f.size,received+CHUNK);let ok=false;let lastErr=''
+      for(let attempt=0;attempt<3&&!ok;attempt++){try{
+        const r=await fetch(`/api/orders/${orderId}/files/chunk?action=chunk&uploadId=${uploadId}&offset=${received}`,{method:'POST',body:f.slice(received,end)})
+        const d=await r.json().catch(()=>null)
+        if(r.ok&&d?.ok){received=d.received;ok=true}
+        else if(typeof d?.received==='number'){received=d.received;ok=true}
+        else lastErr=d?.error??`HTTP ${r.status}`
+      }catch(e){lastErr=e instanceof Error?e.message:'网络中断'}}
+      if(!ok)throw new Error(`上传中断（已传 ${formatFileSize(received)}，重新选择同一文件可续传）：${lastErr}`)
+      const secs=Math.max(0.1,(performance.now()-t0)/1000) // eslint-disable-line react-hooks/purity -- 上传计时非渲染
+      setProgress({name:f.name,done:received,total:f.size,speed:(received-startAt)/secs})}
+    const r=await fetch(`/api/orders/${orderId}/files/chunk?action=complete`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({uploadId})})
+    const d=await r.json().catch(()=>null);if(!r.ok||!d?.ok)throw new Error(d?.error??'完成上传失败')
+    localStorage.removeItem(key);return d.results as Array<{fileName:string;version:number;duplicate:boolean}>}
   async function upload(fileList: FileList | File[], target: UploadTarget) {
-    const list = [...fileList]
-    if (list.length === 0) return
-    setUploading(true)
-    try {
-      const form = new FormData()
-      form.set('category', category)
-      if (note.trim()) form.set('note', note.trim())
-      if (target.kind === 'component') {
-        // 归属由所在部件行自动带入，不用手选
-        form.set('componentId', target.option.componentId)
-        if (target.option.productName) form.set('productName', target.option.productName)
-      }
-      for (const f of list) form.append('files', f)
-      const res = await fetch(`/api/orders/${orderId}/files`, { method: 'POST', body: form })
-      const data = (await res.json().catch(() => null)) as {
-        ok?: boolean
-        error?: string
-        results?: Array<{ fileName: string; version: number; duplicate: boolean }>
-      } | null
-      if (!res.ok || !data?.ok) {
-        toast.error(data?.error ?? '上传失败')
-        return
-      }
-      const dup = data.results?.filter((r) => r.duplicate).length ?? 0
-      const where =
-        target.kind === 'component'
-          ? `到 ${target.option.productName ?? '游戏'}·${target.option.label}`
-          : target.kind === 'order'
-            ? '到整单'
-            : '到未归属（可再指派）'
-      toast.success(`已上传 ${data.results?.length ?? 0} 个文件${where}${dup ? `（${dup} 个与当前版相同，未产生新版本）` : ''}`)
-      setNote('')
-      await refresh()
-    } finally {
-      setUploading(false)
-      if (inputRef.current) inputRef.current.value = ''
-    }
-  }
-
-  async function act(file: OrderFileRow, action: 'delete' | 'restore' | 'rollback' | 'confirm_version' | 'void_version') {
+    const list=[...fileList];if(list.length===0)return;setUploading(true)
+    try{const results:Array<{id?:string;fileName:string;version:number;duplicate:boolean}>=[]
+      for(const f of list){
+        if(f.size>10*1024*1024){setProgress({name:f.name,done:0,total:f.size,speed:0});results.push(...await uploadChunked(f,target))}
+        else{const form=new FormData();form.set('category',category);if(note.trim())form.set('note',note.trim())
+          if(target.kind==='component'){form.set('componentId',target.option.componentId);if(target.option.productName)form.set('productName',target.option.productName)}
+          form.append('files',f);const res=await fetch(`/api/orders/${orderId}/files`,{method:'POST',body:form})
+          const data=await res.json().catch(()=>null);if(!res.ok||!data?.ok)throw new Error(data?.error??'上传失败');results.push(...data.results)}}
+      if(sharedTargets.size>0){for(const r of results as Array<{id?:string}>){if(r.id)await fetch(`/api/order-files/${r.id}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'link_shared',componentIds:[...sharedTargets]})})}}
+      const dup=results.filter(r=>r.duplicate).length
+      toast.success(`已上传 ${results.length} 个文件${dup?`（${dup} 个与当前版相同）`:''}`);setNote('');await refresh()
+    }catch(e){toast.error(e instanceof Error?e.message:'上传失败')}
+    finally{setUploading(false);setProgress(null);if(inputRef.current)inputRef.current.value=''}}
+  async function act(file: OrderFileRow, action: 'delete' | 'restore' | 'rollback' | 'confirm_version' | 'void_version' | 'unlink_shared') {
     let extra: Record<string, unknown> = {}
     if (action === 'confirm_version') {
       const confirmedBy = window.prompt('客户确认人（必填）')?.trim()
       if (!confirmedBy) return
-      if (!window.confirm('已勾选核对差异清单（条码/像素热力图为第二档，未检项请人工看）？')) return
+      const shared=files.filter(x=>x.sourceFileId===file.id||x.id===file.sourceFileId).length; if (!window.confirm(`已勾选核对差异清单？${shared?`此文件共用关联 ${shared} 处，确认将同步生效。`:''}`)) return
       extra = { confirmedBy, checkedDiff: true }
     }
-    if (action === 'void_version' && !window.confirm(`作废 v${file.version}？`)) return
+    if (action === 'void_version' && !window.confirm(`作废 v${file.version}？共用关联处将同步作废。`)) return
+    if (action === 'unlink_shared' && !window.confirm('只取消这一处关联，实体文件和其他关联保留。继续？')) return
     if (action === 'delete' && !window.confirm(`删除「${file.fileName}」v${file.version}？\n软删除可恢复；删当前版时上一版自动成为当前版。`)) return
     const res =
       action === 'delete'
@@ -288,7 +291,7 @@ export function OrderFilesPanel({
 
         <div className="flex flex-wrap items-end gap-3">
           <div className="space-y-1">
-            <Label className="text-xs">上传类别（对所有上传按钮生效）</Label>
+            <Label className="text-xs">上传类别（图稿=印刷稿，不作合同插图；打样照片=产品图，合同 Word/Excel 插图取此类）</Label>
             <Select value={category} onValueChange={(v) => setCategory(v as OrderFileCategory)}>
               <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
               <SelectContent>
@@ -302,7 +305,9 @@ export function OrderFilesPanel({
             <Label className="text-xs">备注（可选）</Label>
             <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="如：客户确认版" className="w-48" />
           </div>
-          {uploading && <p className="pb-2 text-xs text-muted-foreground">上传中…</p>}
+          {scopeOptions.length>1&&(<div className="w-full text-xs text-muted-foreground"><p>几个游戏共用同一文件时，勾选同时关联到的游戏/部件（只上传一份，各处显示同一文件同一版本）：</p><div className="mt-1 flex flex-wrap gap-2">{scopeOptions.map(o=>(<label key={o.componentId} className="flex items-center gap-1"><input type="checkbox" checked={sharedTargets.has(o.componentId)} onChange={e=>setSharedTargets(prev=>{const n=new Set(prev);if(e.target.checked)n.add(o.componentId);else n.delete(o.componentId);return n})}/>{o.productName??'游戏'}·{o.label}</label>))}</div></div>)}
+          {progress&&(<div className="w-64 pb-2"><div className="flex justify-between text-xs text-muted-foreground"><span className="truncate">{progress.name}</span><span>{Math.floor(progress.done/progress.total*100)}%</span></div><div className="h-2 rounded bg-muted"><div className="h-2 rounded bg-primary transition-all" style={{width:`${progress.done/progress.total*100}%`}}/></div><p className="text-xs text-muted-foreground">{formatFileSize(progress.done)} / {formatFileSize(progress.total)}{progress.speed>0?` · ${formatFileSize(progress.speed)}/s · 剩余约 ${Math.ceil((progress.total-progress.done)/progress.speed)} 秒`:''}</p></div>)}
+          {uploading&&!progress&&<p className="pb-2 text-xs text-muted-foreground">上传中…</p>}
           <input
             ref={inputRef}
             type="file"
@@ -421,7 +426,7 @@ function FileRow({
 }: {
   file: OrderFileRow
   isAdmin: boolean
-  onAct: (file: OrderFileRow, action: 'delete' | 'restore' | 'rollback' | 'confirm_version' | 'void_version') => Promise<void>
+  onAct: (file: OrderFileRow, action: 'delete' | 'restore' | 'rollback' | 'confirm_version' | 'void_version' | 'unlink_shared') => Promise<void>
 }) {
   const deleted = Boolean(file.deletedAt)
   return (
@@ -440,7 +445,7 @@ function FileRow({
           <Badge variant="secondary">{ORDER_FILE_CATEGORY_LABELS[file.category]}</Badge>
           <Badge variant={file.isCurrent && !deleted ? 'default' : 'outline'}>v{file.version}</Badge>
           {file.category==='artwork' && <Badge variant={file.versionStatus==='confirmed'?'default':file.versionStatus==='draft'?'secondary':'destructive'}>{file.versionStatus==='confirmed'?'确认生产版':file.versionStatus==='draft'?'草稿待确认':'已作废'}</Badge>}
-          {file.isReference && <Badge variant="outline">引用自 {file.sourceOrderCode ?? '来源订单'}</Badge>}
+          {file.isReference && <Badge variant="outline">共用引用（同一文件）</Badge>}
           {deleted && <Badge variant="destructive">已删除</Badge>}
         </div>
         <p className="mt-0.5 text-xs text-muted-foreground">
@@ -488,6 +493,9 @@ function FileRow({
           <Button size="sm" variant="ghost" onClick={() => void onAct(file, 'rollback')}>
             <RotateCcw className="size-3.5" /> 设为当前版
           </Button>
+        )}
+        {isAdmin && !deleted && file.isReference && (
+          <Button size="sm" variant="ghost" onClick={() => void onAct(file, 'unlink_shared')}>取消关联</Button>
         )}
         {isAdmin && !deleted && (
           <Button size="sm" variant="ghost" onClick={() => void onAct(file, 'delete')}>

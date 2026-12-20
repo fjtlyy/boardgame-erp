@@ -7,7 +7,7 @@ import type { PoolClient } from 'pg'
 import { query, withTransaction } from '@/lib/db'
 import { recordEntityAudit } from './entity-audit'
 import { buildDiff, aiSummarizeDiff } from './print-file-diff'
-import { fileStoreDir, maxFileBytes, readFromStore, writeToStore } from './order-file-storage'
+import { deleteStored, fileStoreDir, maxFileBytes, readFromStore, writeToStore } from './order-file-storage'
 import { Readable } from 'node:stream'
 import { containsLikePattern } from '@/lib/like-pattern'
 import {
@@ -18,7 +18,7 @@ import {
   normalizeFileNameKey,
   orderNeedsFiles,
   parseRequiredCategories,
-  planNextVersion,
+  planNextVersion, planSharedLinks,
   promotionAfterDelete,
   sanitizeFileName,
   validateFileSignature,
@@ -457,6 +457,38 @@ export async function uploadOrderFiles(input: {
     }
     return results
   })
+}
+
+
+// 分片落盘后登记：不把整文件读进内存；大文件差异检测跳过并注明
+export async function registerStoredOrderFile(input:{orderId:string;category:OrderFileCategory;productName?:string|null;componentId?:string|null;note?:string|null;fileName:string;mimeType:string;size:number;sha256:string;head:Buffer;storagePath:string;actorId:string}):Promise<UploadResult>{
+  const meta=validateOrderFileMeta({fileName:input.fileName,mimeType:input.mimeType,sizeBytes:input.size,maxBytes:maxFileBytes()})
+  if(!meta.ok){await deleteStored(input.storagePath);throw new OrderFileError(meta.error,422)}
+  if(!validateFileSignature(meta.extension,input.head)){await deleteStored(input.storagePath);throw new OrderFileError(`文件内容与扩展名 .${meta.extension} 不符，已拒绝`,422)}
+  const fileName=sanitizeFileName(input.fileName);const isArtwork=input.category==='artwork'
+  try{
+  return await withTransaction(async(client)=>{
+    const order=await client.query<{id:string;components:{items?:BomComponentLike[]}}>('SELECT id,components FROM erp.orders WHERE id=$1 FOR UPDATE',[input.orderId])
+    if(!order.rows[0])throw new OrderFileError('订单不存在',404)
+    const scopeOptions=scopeOptionsFromBom(order.rows[0].components?.items??[]);let scope:OrderFileScopeOption|null=null
+    if(input.componentId){scope=scopeOptions.find(o=>o.componentId===input.componentId)??null;if(!scope)throw new OrderFileError('所选部件不属于该订单',422)}
+    else if(input.productName&&scopeOptions.filter(o=>o.productName===input.productName).length===0)throw new OrderFileError('所选游戏不属于该订单',422)
+    const productName=scope?.productName??input.productName??null
+    const existing=await client.query<{id:string;version_group_id:string;version:number;sha256:string;is_current:boolean}>(
+      `SELECT id,version_group_id,version,sha256,is_current FROM erp.order_files WHERE order_id=$1 AND category=$2 AND deleted_at IS NULL AND lower(regexp_replace(file_name,'\s+',' ','g'))=$3 AND COALESCE(product_name,'')=COALESCE($4,'') AND COALESCE(component_id,'')=COALESCE($5,'') ORDER BY version`,
+      [input.orderId,input.category,normalizeFileNameKey(fileName),productName,input.componentId??null])
+    const plan=planNextVersion(existing.rows.map(r=>({version:r.version,sha256:r.sha256,isCurrent:r.is_current})),input.sha256)
+    if(plan.action==='duplicate'){const cur=existing.rows.find(r=>r.is_current)!;return{fileName,id:cur.id,version:cur.version,duplicate:true}}
+    const groupId=plan.action==='new_group'?randomUUID():existing.rows[0].version_group_id
+    if(plan.action==='new_version'&&!isArtwork)await client.query('UPDATE erp.order_files SET is_current=false WHERE version_group_id=$1 AND deleted_at IS NULL',[groupId])
+    const diff=isArtwork?[{kind:'large_file',label:'大文件未做内容差异检测',detail:'分片上传文件超过内存检测阈值，请人工核对条码/颜色'}]:null
+    const ins=await client.query<{id:string}>(
+      `INSERT INTO erp.order_files (order_id,version_group_id,version,is_current,category,product_group,product_name,component_id,component_type,component_label,file_name,mime_type,size_bytes,sha256,content,note,uploaded_by,version_status,change_note,storage_kind,storage_path,diff_summary)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NULL,$15,$16,$17,$18,'disk',$19,$20) RETURNING id`,
+      [input.orderId,groupId,plan.version,!isArtwork,input.category,scope?.productGroup??null,productName,input.componentId??null,scope?.componentType??null,scope?.label??null,fileName,meta.mimeType,input.size,input.sha256,input.note??null,input.actorId,isArtwork?'draft':'confirmed',input.note??null,input.storagePath,diff?JSON.stringify(diff):null])
+    await audit(client,ins.rows[0].id,input.orderId,'upload',input.actorId,`分片上传${ORDER_FILE_CATEGORY_LABELS[input.category]}「${fileName}」v${plan.version}`)
+    return{fileName,id:ins.rows[0].id,version:plan.version,duplicate:false}
+  })}catch(e){await deleteStored(input.storagePath);throw e}
 }
 
 // ─── 下载（登录可用，引用行解析到实体字节）──────────────────────────────────
@@ -1137,7 +1169,7 @@ export async function confirmPrintVersion(fileId:string,input:{confirmedBy:strin
     const f=await getFileForUpdate(client,fileId);if(!f)throw new OrderFileError('文件不存在',404)
     await client.query('UPDATE erp.order_files SET is_current=false WHERE version_group_id=$1 AND deleted_at IS NULL',[f.version_group_id])
     await client.query(`UPDATE erp.order_files SET is_current=true,version_status='confirmed',confirmed_by=$2,confirmed_at=now(),
-      confirm_evidence_file_id=$3,change_note=COALESCE($4,change_note),diff_checked_by=$5,diff_checked_at=now() WHERE id=$1`,
+      confirm_evidence_file_id=$3,change_note=COALESCE($4,change_note),diff_checked_by=$5,diff_checked_at=now() WHERE id=$1 OR source_file_id=$1`,
       [fileId,input.confirmedBy.trim(),input.evidenceFileId??null,input.changeNote??null,actorId])
     await audit(client,fileId,f.order_id,'confirm_version',actorId,`客户确认「${f.file_name}」v${f.version} 为生产版，确认人 ${input.confirmedBy}`)
   })
@@ -1146,7 +1178,7 @@ export async function voidPrintVersion(fileId:string,actorId:string){
   await withTransaction(async(client)=>{
     const f=await getFileForUpdate(client,fileId);if(!f)throw new OrderFileError('文件不存在',404)
     if(f.is_current)throw new OrderFileError('当前生产版不能作废，请先确认新版或回滚',409)
-    await client.query("UPDATE erp.order_files SET version_status='void' WHERE id=$1",[fileId])
+    await client.query("UPDATE erp.order_files SET version_status='void' WHERE id=$1 OR source_file_id=$1",[fileId])
     await audit(client,fileId,f.order_id,'void_version',actorId,`作废「${f.file_name}」v${f.version}`)
   })
 }
@@ -1172,4 +1204,34 @@ export async function listSubcontractArtworkLocks(subContractId:string){
      FROM erp.subcontract_artwork_locks l JOIN erp.order_files f ON f.id=l.order_file_id WHERE l.sub_contract_id=$1`,[subContractId])
   return r.rows.map(x=>({...x,hasNewer:x.current_version!=null&&x.current_version!==x.locked_version}))
 }
+
+// ─── 多游戏共用同一文件：一份字节，引用行多处显示 ───
+export async function linkSharedOrderFile(fileId:string,componentIds:string[],actorId:string){
+  return withTransaction(async(client)=>{
+    const src=await client.query<{id:string;order_id:string;version:number;category:string;file_name:string;mime_type:string;size_bytes:string;sha256:string;component_id:string|null;version_status:string;is_current:boolean;source_file_id:string|null}>(
+      `SELECT id,order_id,version,category,file_name,mime_type,size_bytes::text AS size_bytes,sha256,component_id,version_status,is_current,source_file_id FROM erp.order_files WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`,[fileId])
+    const f=src.rows[0];if(!f)throw new OrderFileError('文件不存在',404)
+    const rootId=f.source_file_id??f.id
+    const order=await client.query<{components:{items?:BomComponentLike[]}}>('SELECT components FROM erp.orders WHERE id=$1',[f.order_id])
+    const options=scopeOptionsFromBom(order.rows[0]?.components?.items??[])
+    let linked=0
+    for(const cid of planSharedLinks(componentIds,f.component_id)){
+      const opt=options.find(o=>o.componentId===cid);if(!opt)throw new OrderFileError('所选部件不属于该订单',422)
+      const dup=await client.query('SELECT id FROM erp.order_files WHERE order_id=$1 AND component_id=$2 AND (id=$3 OR source_file_id=$3) AND deleted_at IS NULL',[f.order_id,cid,rootId])
+      if(dup.rows[0])continue
+      const ins=await client.query<{id:string}>(
+        `INSERT INTO erp.order_files (order_id,version_group_id,version,is_current,category,product_group,product_name,component_id,component_type,component_label,file_name,mime_type,size_bytes,sha256,content,source_order_id,source_file_id,note,uploaded_by,version_status)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NULL,$15,$16,'多游戏共用引用（未复制文件字节）',$17,$18) RETURNING id`,
+        [f.order_id,randomUUID(),f.version,f.is_current,f.category,opt.productGroup,opt.productName,opt.componentId,opt.componentType,opt.label,f.file_name,f.mime_type,Number(f.size_bytes),f.sha256,f.order_id,rootId,actorId,f.version_status??'confirmed'])
+      await audit(client,ins.rows[0].id,f.order_id,'link_shared',actorId,`共用关联「${f.file_name}」v${f.version} 到 ${opt.productName??''}·${opt.label}`)
+      linked++}
+    return{linked}})}
+export async function unlinkSharedOrderFile(fileId:string,actorId:string){
+  return withTransaction(async(client)=>{
+    const f=await getFileForUpdate(client,fileId);if(!f)throw new OrderFileError('文件不存在',404)
+    const r=await client.query<{source_file_id:string|null}>('SELECT source_file_id FROM erp.order_files WHERE id=$1',[fileId])
+    if(!r.rows[0]?.source_file_id)throw new OrderFileError('这是实体文件不是共用引用，取消关联请用删除',409)
+    await client.query('UPDATE erp.order_files SET deleted_at=now(),deleted_by=$2,is_current=false WHERE id=$1',[fileId,actorId])
+    await audit(client,fileId,f.order_id,'unlink_shared',actorId,`取消共用关联「${f.file_name}」（实体文件保留）`)})}
+
 export { maxFileBytes }
