@@ -37,6 +37,9 @@ import {
   groupMindmapOrders,
   isMindmapOrderOverdue,
   MINDMAP_GEOMETRY,
+  firstMindmapOpenLeafIds,
+  mindmapHierarchyTrail,
+  toggleMindmapOpenLeafIds,
   mindmapSelectedBlockHeight,
   type MindmapDetailInput,
   type MindmapOrder,
@@ -82,6 +85,36 @@ const ORDERS: MindmapOrder[] = [
   }),
   order({ id: '4', customerName: '客户丙', expectedShipDate: '2026-12-05', totalSets: 500 }),
 ]
+
+describe('mindmapHierarchyTrail 客户—订单—游戏—配件', () => {
+  const ord = order({ id: '9', code: 'ORD-9', customerName: '客户甲' })
+  it('按客户分组：客户即分组，之后订单、游戏名称', () => {
+    expect(
+      mindmapHierarchyTrail({ centerTitle: '订单列表', groupBy: 'customer', groupName: '客户甲', order: ord }).map((x) => x.label),
+    ).toEqual(['订单列表', '客户甲', 'ORD-9', '游戏名称'])
+  })
+  it('按状态/出货月分组：订单前仍补客户名称', () => {
+    for (const [groupBy, groupName] of [['status', '生产中'], ['month', '2027-01 出货']] as const) {
+      expect(
+        mindmapHierarchyTrail({ centerTitle: '订单列表', groupBy, groupName, order: ord }).map((x) => x.label),
+      ).toEqual(['订单列表', groupName, '客户甲', 'ORD-9', '游戏名称'])
+    }
+  })
+  it('展开只点亮第一个：默认第一游戏第一配件，同级切换收起旧项', () => {
+    const detail = buildMindmapDetail(detailInput())
+    const games = detail.categories[0].leaves
+    const open = firstMindmapOpenLeafIds(detail)
+    expect([...open]).toEqual([games[0].id, games[0].children![0].id])
+    if (games.length > 1) {
+      const switched = toggleMindmapOpenLeafIds(open, games[1], games)
+      expect(switched.has(games[0].id)).toBe(false)
+      expect(switched.has(games[1].id)).toBe(true)
+      expect(switched.has(games[1].children![0].id)).toBe(true)
+      const closed = toggleMindmapOpenLeafIds(switched, games[1], games)
+      expect(closed.size).toBe(0)
+    }
+  })
+})
 
 describe('groupMindmapOrders', () => {
   it('按客户分组并汇总套数，保持首次出现顺序', () => {
@@ -550,7 +583,7 @@ describe('导图优化：风险汇总、筛选、默认折叠、缩放数学与�
     expect(svg).toContain('<svg xmlns="http://www.w3.org/2000/svg"')
     expect(svg).toContain('订单 &amp; 进度')
     expect(svg).toContain('桌游 &lt;A &amp; B&gt;')
-    expect(svg).toContain('游戏 / 部件')
+    expect(svg).toContain('游戏名称')
     expect(svg).toContain('#020b16')
     expect(svg).toContain('#fbbf24')
   })

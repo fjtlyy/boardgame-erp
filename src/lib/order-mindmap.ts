@@ -114,6 +114,40 @@ export function groupMindmapOrders(
   return groups
 }
 
+export type MindmapHierarchySegment = {
+  kind: 'center' | 'group' | 'customer' | 'order' | 'category'
+  label: string
+}
+
+/**
+ * 面包屑层级：客户名称 → 订单 → 游戏名称 → 配件名称。
+ * 按客户分组时分组节点即客户；按状态/出货月分组时，订单前仍补客户名称，
+ * 保证任何分组下都能读出 客户—订单—游戏—配件。
+ */
+export function mindmapHierarchyTrail(input: {
+  centerTitle: string
+  groupBy: MindmapGroupBy
+  groupName?: string | null
+  order?: Pick<MindmapOrder, 'code' | 'customerName'> | null
+  categoryName?: string | null
+}): MindmapHierarchySegment[] {
+  const segments: MindmapHierarchySegment[] = [{ kind: 'center', label: input.centerTitle }]
+  if (input.groupName) {
+    segments.push({
+      kind: input.groupBy === 'customer' ? 'customer' : 'group',
+      label: input.groupName,
+    })
+  }
+  if (input.order) {
+    if (input.groupBy !== 'customer') {
+      segments.push({ kind: 'customer', label: input.order.customerName })
+    }
+    segments.push({ kind: 'order', label: input.order.code })
+    segments.push({ kind: 'category', label: input.categoryName ?? '游戏名称' })
+  }
+  return segments
+}
+
 /** 逾期口径与交期看板一致（已确认未发完 + 预计出货日已过；草稿不算） */
 export function isMindmapOrderOverdue(order: MindmapOrder, today: string): boolean {
   return isOrderOverdue(
@@ -566,7 +600,7 @@ export function buildMindmapDetail(input: MindmapDetailInput): MindmapDetail {
   })
   const componentsCategory: MindmapCategory = {
     key: 'components',
-    name: '游戏 / 部件',
+    name: '游戏名称',
     summary:
       input.components.length === 0
         ? '暂无部件'
@@ -695,6 +729,53 @@ export function buildMindmapDetail(input: MindmapDetailInput): MindmapDetail {
     orderId: input.orderId,
     categories: [componentsCategory, subcontractsCategory, shipmentsCategory, filesCategory, diesCategory],
   }
+}
+
+function collectLeafDescendantIds(leaf: MindmapLeaf, out: string[] = []): string[] {
+  for (const child of leaf.children ?? []) {
+    out.push(child.id)
+    collectLeafDescendantIds(child, out)
+  }
+  return out
+}
+
+/** 展开某节点时默认只点亮其第一个可展开子项（游戏→第一个配件） */
+export function firstMindmapLeafChain(leaf: MindmapLeaf | undefined): string[] {
+  if (!leaf?.children?.length) return []
+  const ids = [leaf.id]
+  const firstExpandable = leaf.children.find((c) => c.children?.length)
+  if (firstExpandable) ids.push(...firstMindmapLeafChain(firstExpandable))
+  return ids
+}
+
+/** 明细默认展开：只展开第一个游戏及其第一个配件，其余折叠 */
+export function firstMindmapOpenLeafIds(detail: MindmapDetail | null): Set<string> {
+  const leaves = detail?.categories.find((c) => c.key === 'components')?.leaves ?? []
+  return new Set(firstMindmapLeafChain(leaves[0]))
+}
+
+/**
+ * 同级只点亮一个：打开某项时收起同级其他项及其子孙，
+ * 并默认展开其第一个可展开子项；再点已展开项则收起。
+ */
+export function toggleMindmapOpenLeafIds(
+  openIds: ReadonlySet<string>,
+  leaf: MindmapLeaf,
+  siblings: readonly MindmapLeaf[] = [],
+): Set<string> {
+  const next = new Set(openIds)
+  if (next.has(leaf.id)) {
+    next.delete(leaf.id)
+    for (const id of collectLeafDescendantIds(leaf)) next.delete(id)
+    return next
+  }
+  for (const sibling of siblings) {
+    if (sibling.id === leaf.id) continue
+    next.delete(sibling.id)
+    for (const id of collectLeafDescendantIds(sibling)) next.delete(id)
+  }
+  for (const id of firstMindmapLeafChain(leaf)) next.add(id)
+  return next
 }
 
 // ─── 布局（左→右树，坐标单位 px，画布整体缩放/平移由界面层做）──────────────

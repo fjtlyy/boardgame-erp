@@ -42,6 +42,10 @@ import {
   filterMindmapOrders,
   groupMindmapOrders,
   isMindmapOrderOverdue,
+  firstMindmapLeafChain,
+  firstMindmapOpenLeafIds,
+  mindmapHierarchyTrail,
+  toggleMindmapOpenLeafIds,
   MINDMAP_GEOMETRY as G,
   MINDMAP_GROUP_BY_LABELS,
   MINDMAP_ORDER_SORT_LABELS,
@@ -107,15 +111,6 @@ type ContextMenuPayload =
   | { kind: 'leaf'; leaf: MindmapLeaf }
 
 type ContextMenuState = ContextMenuPayload & { x: number; y: number }
-
-function collectDescendantIds(leaf: MindmapLeaf, out: string[] = []): string[] {
-  if (!leaf.children?.length) return out
-  for (const child of leaf.children) {
-    out.push(child.id)
-    collectDescendantIds(child, out)
-  }
-  return out
-}
 
 function formatLeafFullCopyText(leaf: MindmapLeaf): string {
   const head = `${leaf.title}：${leaf.sub}`
@@ -365,21 +360,18 @@ export function OrderMindmap({
   const selectedDetail =
     selectedDetailState?.status === 'ready' ? selectedDetailState.detail : null
 
-  // 明细加载后默认展开游戏节点（先游戏、再配件），配件规格/订纸仍点击展开
-  const detailGameIds = selectedDetail
-    ? (selectedDetail.categories.find((c) => c.key === 'components')?.leaves ?? [])
-        .filter((l) => l.id.startsWith('game:'))
-        .map((l) => l.id)
-        .join(',')
+  // 明细加载后只展开第一个游戏及其第一个配件，其余折叠淡化，点选切换
+  const detailFirstOpenKey = selectedDetail
+    ? `${selectedDetail.orderId}:${[...firstMindmapOpenLeafIds(selectedDetail)].join(',')}`
     : ''
+  const lastDetailFirstOpenRef = useRef('')
   useEffect(() => {
-    if (!detailGameIds) return
-    setOpenLeafIds((prev) => {
-      const next = new Set(prev)
-      for (const id of detailGameIds.split(',')) next.add(id)
-      return next.size === prev.size ? prev : next
-    })
-  }, [detailGameIds])
+    if (!detailFirstOpenKey || lastDetailFirstOpenRef.current === detailFirstOpenKey) return
+    lastDetailFirstOpenRef.current = detailFirstOpenKey
+    setOpenLeafIds(firstMindmapOpenLeafIds(selectedDetail))
+    setSelectedLeaf(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detailFirstOpenKey])
   const layout = useMemo(
     () =>
       computeMindmapLayout({
@@ -392,24 +384,10 @@ export function OrderMindmap({
     [groups, selectedId, selectedDetail, openCategory, openLeafIds],
   )
 
-  const toggleLeaf = useCallback((leaf: MindmapLeaf) => {
+  const toggleLeaf = useCallback((leaf: MindmapLeaf, siblings: readonly MindmapLeaf[] = []) => {
     if (!leaf.children?.length) return
     setSelectedLeaf(leaf.id)
-    setOpenLeafIds((prev) => {
-      const next = new Set(prev)
-      if (next.has(leaf.id)) {
-        next.delete(leaf.id)
-        for (const id of collectDescendantIds(leaf)) next.delete(id)
-      } else {
-        next.add(leaf.id)
-        for (const child of leaf.children ?? []) {
-          if (child.tone === 'paper_order' && child.children?.length) {
-            next.add(child.id)
-          }
-        }
-      }
-      return next
-    })
+    setOpenLeafIds((prev) => toggleMindmapOpenLeafIds(prev, leaf, siblings))
   }, [])
 
   const selectedOrder = filteredOrders.find((o) => o.id === selectedId) ?? null
@@ -946,7 +924,8 @@ export function OrderMindmap({
     const { group } = placement
     const hasSelectedOrder = group.orders.some((o) => o.id === selectedId)
     const isGroupSelected = group.key === selectedGroupKey && !focusingOrder
-    const isGroupHighlighted = isGroupSelected || hasSelectedOrder
+    const isFirstGroup = groupIndex === 0 && !focusing
+    const isGroupHighlighted = isGroupSelected || hasSelectedOrder || isFirstGroup
     const summary = summarizeMindmapGroup(group, today)
     const pathToGroupD = bezier(G.centerX + G.centerW, layout.centerY, G.groupX, placement.centerY)
 
@@ -1029,6 +1008,9 @@ export function OrderMindmap({
             />
           </span>
           <span className="min-w-0 flex-1 truncate text-[13px] font-bold tracking-tight">
+            <span className="mr-1 text-[10px] font-medium text-slate-400">
+              {groupBy === 'customer' ? '客户' : groupBy === 'status' ? '状态' : '出货月'}
+            </span>
             {group.name}
           </span>
           {isGroupSelected ? (
@@ -1068,10 +1050,11 @@ export function OrderMindmap({
       </button>,
     )
 
-    for (const orderPlacement of placement.orders) {
+    for (const [orderIndex, orderPlacement] of placement.orders.entries()) {
       const order = orderPlacement.order
       const isSelected = order.id === selectedId
-      const isOrderHighlighted = isSelected || isGroupSelected
+      const isFirstOrder = orderIndex === 0 && (isGroupSelected || isFirstGroup) && !isSelected
+      const isOrderHighlighted = isSelected || isGroupSelected || isFirstOrder
       const overdue = isMindmapOrderOverdue(order, today)
       const pathToOrderD = bezier(
         G.groupX + G.groupW,
@@ -1170,6 +1153,7 @@ export function OrderMindmap({
             parentCenterY: number,
             categoryName: string,
             catColor: string,
+            siblings: readonly MindmapLeaf[] = [],
           ) => {
             const leaf = lp.leaf
             const leafCopyId = `leaf:${leaf.id}`
@@ -1224,6 +1208,9 @@ export function OrderMindmap({
                 !lp.isExpanded &&
                 selectedLeaf !== leaf.id &&
                 (isPaper ? 'border-amber-400/55' : 'border-slate-600/70'),
+              siblings.some((sib) => sib.id !== leaf.id && openLeafIds.has(sib.id)) &&
+                !lp.isExpanded &&
+                'opacity-45',
             )
 
             const titleClass = cn(
@@ -1257,7 +1244,7 @@ export function OrderMindmap({
                 {hasChildren ? (
                   <button
                     type="button"
-                    onClick={() => toggleLeaf(leaf)}
+                    onClick={() => toggleLeaf(leaf, siblings)}
                     aria-expanded={lp.isExpanded}
                     className="block h-full w-full px-3 py-1.5 pr-16 text-left"
                     title={lp.isExpanded ? '点击收起详情' : '点击向右展开详情'}
@@ -1325,7 +1312,7 @@ export function OrderMindmap({
                       {leafCopied ? <Check className="size-3" /> : <Copy className="size-3" />}
                     </button>
                     <span
-                      onClick={() => toggleLeaf(leaf)}
+                      onClick={() => toggleLeaf(leaf, siblings)}
                       className={cn(
                         'flex size-5 cursor-pointer items-center justify-center rounded border text-slate-200 transition',
                         lp.isExpanded
@@ -1361,7 +1348,7 @@ export function OrderMindmap({
             )
 
             for (const childPlacement of lp.children) {
-              renderLeafSubtree(childPlacement, lp.x + lp.w, lp.centerY, categoryName, catColor)
+              renderLeafSubtree(childPlacement, lp.x + lp.w, lp.centerY, categoryName, catColor, lp.children.map((c) => c.leaf))
             }
           }
 
@@ -1402,7 +1389,7 @@ export function OrderMindmap({
                 data-mm-node
                 onClick={() => {
                   setOpenCategory(category.key)
-                  setOpenLeafIds(new Set())
+                  setOpenLeafIds(new Set(firstMindmapLeafChain(category.leaves[0])))
                   setSelectedLeaf(null)
                   setHoveredLeaf(null)
                 }}
@@ -1410,7 +1397,7 @@ export function OrderMindmap({
                   'absolute flex items-center gap-2 rounded-2xl border-[1.5px] px-3 text-left backdrop-blur-md transition-all duration-300',
                   cp.isOpen
                     ? 'z-[5] scale-[1.04] border-2 bg-slate-900/95 text-white shadow-[0_0_24px_rgba(56,189,248,0.2)]'
-                    : 'bg-slate-900/78 text-slate-200 hover:bg-slate-900/92',
+                    : 'bg-slate-900/78 text-slate-200 opacity-55 hover:bg-slate-900/92 hover:opacity-100',
                 )}
                 style={{
                   left: G.categoryX,
@@ -1441,7 +1428,7 @@ export function OrderMindmap({
             )
 
             for (const lp of cp.leaves) {
-              renderLeafSubtree(lp, G.categoryX + G.categoryW, cp.centerY, category.name, catColor)
+              renderLeafSubtree(lp, G.categoryX + G.categoryW, cp.centerY, category.name, catColor, category.leaves)
             }
           }
         }
@@ -1475,6 +1462,7 @@ export function OrderMindmap({
                 : focusing
                   ? 'scale-[0.96] border-slate-700/60 bg-slate-900/60 opacity-28'
                   : 'border-slate-600/70 bg-slate-900/82 shadow-[0_8px_22px_rgba(2,6,23,0.45),inset_0_1px_0_rgba(255,255,255,0.1)] hover:-translate-y-0.5 hover:border-sky-400/75 hover:bg-slate-900/95',
+            isFirstOrder && 'border-sky-400/80 shadow-[0_0_18px_rgba(56,189,248,0.25)]',
             overdue && !isSelected && 'mm-overdue-pulse border-rose-500/80',
           )}
           style={{
@@ -1893,7 +1881,7 @@ export function OrderMindmap({
         </div>
 
         <p className="w-full text-[11px] text-slate-400">
-          全量展示无折叠；点击 2 级分组流光金边高亮；点击订单展开五大分支；先按游戏分类，点击配件向右展开详细规格与订纸工单；双击空白适应屏幕，
+          层级：客户名称 → 订单 → 游戏名称 → 配件名称；点击订单展开游戏与配件，点击配件向右展开详细规格与订纸工单；双击空白适应屏幕，
           {wheelZoomDirect || isFullscreen ? '滚轮/双指缩放' : 'Ctrl+滚轮 / 双指缩放'}（Esc 退出，0 复位，F 全屏）。
         </p>
       </div>
@@ -1952,43 +1940,46 @@ export function OrderMindmap({
               className="absolute left-3 top-3 z-20 flex max-w-[calc(100%-24px)] flex-wrap items-center gap-2"
             >
               <div className="flex flex-wrap items-center gap-1 rounded-full border border-slate-700/75 bg-slate-900/80 px-3 py-1 text-[11px] text-slate-200 shadow-lg backdrop-blur-md">
-                <button
-                  type="button"
-                  onClick={exitFocus}
-                  className="flex items-center gap-1 font-medium text-sky-300 hover:text-sky-200"
-                >
-                  <Compass className="size-3" /> {centerTitle}
-                </button>
-                {selectedGroupPlacement ? (
-                  <>
-                    <ChevronRight className="size-3 text-slate-500" />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (selectedOrder) clearOrderOnly()
-                        else focusGroup(selectedGroupPlacement)
-                      }}
-                      className={cn(
-                        'max-w-[140px] truncate hover:text-amber-200',
-                        !selectedOrder ? 'font-bold text-amber-300' : 'text-slate-200',
-                      )}
-                    >
-                      {selectedGroupPlacement.group.name}
-                    </button>
-                  </>
-                ) : null}
-                {selectedOrder ? (
-                  <>
-                    <ChevronRight className="size-3 text-slate-500" />
-                    <span className="font-mono font-bold text-sky-200">{selectedOrder.code}</span>
-                    <ChevronRight className="size-3 text-slate-500" />
-                    <span className="text-slate-300">
-                      {openCategory === 'all'
-                        ? '全部分类'
-                        : openCategoryObj?.name ?? '游戏 / 部件'}
-                    </span>
-                  </>
-                ) : null}
+                {mindmapHierarchyTrail({
+                  centerTitle,
+                  groupBy,
+                  groupName: selectedGroupPlacement?.group.name,
+                  order: selectedOrder,
+                  categoryName:
+                    openCategory === 'all' ? '全部分类' : openCategoryObj?.name ?? '游戏名称',
+                }).map((segment, i) => (
+                  <span key={`${segment.kind}-${i}`} className="flex items-center gap-1">
+                    {i > 0 ? <ChevronRight className="size-3 text-slate-500" /> : null}
+                    {segment.kind === 'center' ? (
+                      <button
+                        type="button"
+                        onClick={exitFocus}
+                        className="flex items-center gap-1 font-medium text-sky-300 hover:text-sky-200"
+                      >
+                        <Compass className="size-3" /> {segment.label}
+                      </button>
+                    ) : segment.kind === 'group' || (segment.kind === 'customer' && selectedGroupPlacement && groupBy === 'customer') ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!selectedGroupPlacement) return
+                          if (selectedOrder) clearOrderOnly()
+                          else focusGroup(selectedGroupPlacement)
+                        }}
+                        className={cn(
+                          'max-w-[140px] truncate hover:text-amber-200',
+                          !selectedOrder ? 'font-bold text-amber-300' : 'text-slate-200',
+                        )}
+                      >
+                        {segment.label}
+                      </button>
+                    ) : segment.kind === 'order' ? (
+                      <span className="font-mono font-bold text-sky-200">{segment.label}</span>
+                    ) : (
+                      <span className="max-w-[140px] truncate text-slate-300">{segment.label}</span>
+                    )}
+                  </span>
+                ))}
               </div>
 
               {selectedGroupPlacement && !selectedOrder ? (
@@ -2451,7 +2442,7 @@ export function OrderMindmap({
                     <button
                       key={cat.key}
                       type="button"
-                      onClick={() => setOpenCategory(cat.key)}
+                      onClick={() => { setOpenCategory(cat.key); setOpenLeafIds(new Set(firstMindmapLeafChain(cat.leaves[0]))); setSelectedLeaf(null) }}
                       className={cn(
                         'flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-xs transition',
                         active
@@ -2482,12 +2473,12 @@ export function OrderMindmap({
                     const hasChildren = Boolean(leaf.children?.length)
                     const isOpen = openLeafIds.has(leaf.id)
                     return (
-                      <li key={leaf.id} className="py-1">
+                      <li key={leaf.id} className={cn('py-1', openCategoryObj.leaves.some((sib) => sib.id !== leaf.id && openLeafIds.has(sib.id)) && !isOpen && 'opacity-45')}>
                         <div className="flex items-center justify-between gap-2 pr-2">
                           {hasChildren ? (
                             <button
                               type="button"
-                              onClick={() => toggleLeaf(leaf)}
+                              onClick={() => toggleLeaf(leaf, openCategoryObj.leaves)}
                               className="flex min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-left text-xs hover:bg-slate-800/70"
                             >
                               <ChevronRight
