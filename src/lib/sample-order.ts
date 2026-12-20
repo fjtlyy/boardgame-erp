@@ -10,7 +10,7 @@ export const SAMPLE_TYPE_LABELS: Record<SampleType,string> = {
 }
 const FLOW: Record<SampleStatus, SampleStatus[]> = {
   pending:['sampling','void'], sampling:['shipped','void'],
-  shipped:['confirmed','sampling','void'], confirmed:[], void:[],
+  shipped:['confirmed','sampling','void'], confirmed:['sampling'], void:[],
 }
 export function canTransitionSample(from: SampleStatus, to: SampleStatus): boolean {
   return FLOW[from].includes(to)

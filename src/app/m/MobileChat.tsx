@@ -57,6 +57,7 @@ import {
   type ConfirmState,
 } from '@/lib/mobile-chat'
 import { assistantCardToMindmapOrder } from '@/lib/order-mindmap'
+import { componentKey, orderKey, selectionScopeLabel, toggleByKey, type SelectedComponentRef, type SelectedOrderRef, type SelectionMode } from '@/lib/ai-selection'
 import type { SmartParseResult } from '@/lib/smart-order-entry'
 import {
   browserSpeechFallbackHint,
@@ -209,6 +210,11 @@ export function MobileChat({
   const [expandedOrders, setExpandedOrders] = useState<Set<string>>(new Set())
   /** 哪些轮次的查询结果切到了思维导图（默认列表） */
   const [mindmapTurns, setMindmapTurns] = useState<Set<string>>(new Set())
+  const [selectionMode, setSelectionMode] = useState<SelectionMode>('single')
+  const [selectedOrders, setSelectedOrders] = useState<SelectedOrderRef[]>([])
+  const [selectedComponents, setSelectedComponents] = useState<SelectedComponentRef[]>([])
+  const selectionRef = useRef({ orders: [] as SelectedOrderRef[], components: [] as SelectedComponentRef[] })
+  useEffect(() => { selectionRef.current = { orders: selectedOrders, components: selectedComponents } }, [selectedOrders, selectedComponents])
   const [expandedDrafts, setExpandedDrafts] = useState<Set<string>>(new Set())
   const [editingDraftId, setEditingDraftId] = useState<string | null>(null)
   const [customerSearch, setCustomerSearch] = useState('')
@@ -496,6 +502,8 @@ export function MobileChat({
         pendingPlanText:
           turnsRef.current[turnsRef.current.length - 1]?.reply.clarification?.originalText ?? null,
         orderDialogue: turnsRef.current[turnsRef.current.length - 1]?.reply.orderDialogue ?? null,
+        selectedOrders: selectionRef.current.orders,
+        selectedComponents: selectionRef.current.components,
       },
     })
     async function requestAssistant(stream: boolean): Promise<AssistantReply> {
@@ -1118,6 +1126,21 @@ export function MobileChat({
           </Link>
         </div>
       </header>
+      <div className="flex flex-wrap items-center gap-1.5 border-b px-3 py-2 text-xs">
+        <span className="font-medium">选中模式</span>
+        {(['single','multi'] as const).map((m) => (
+          <button key={m} type="button" onClick={() => setSelectionMode(m)}
+            className={`rounded-full border px-2.5 py-1 ${selectionMode === m ? 'border-primary bg-primary font-semibold text-primary-foreground' : 'text-muted-foreground'}`}>
+            {m === 'single' ? '单选' : '多选'}
+          </button>
+        ))}
+        <span className="min-w-0 flex-1 truncate text-muted-foreground">
+          {selectionScopeLabel(selectedOrders, selectedComponents) || '点订单卡片选中点亮，展开后可点选配件'}
+        </span>
+        {(selectedOrders.length > 0 || selectedComponents.length > 0) && (
+          <button type="button" className="underline" onClick={() => { setSelectedOrders([]); setSelectedComponents([]) }}>清空</button>
+        )}
+      </div>
 
       {showAuditLogs && (
         <section
@@ -1421,6 +1444,8 @@ export function MobileChat({
                       }
                       centerSub={`助手查询 · ${turn.reply.orderTotal || turn.reply.orders.length} 个订单`}
                       height={440}
+                      selectedOrderIds={selectedOrders.map((o) => o.id)}
+                      onToggleOrderSelect={(order) => setSelectedOrders((list) => toggleByKey(list, { id: order.id, code: order.code, title: order.title, customerName: order.customerName }, orderKey, selectionMode))}
                       onAskOrder={(order) => {
                         setText(`查看订单 ${order.code}（${order.title}）的当前进度与风险`)
                       }}
@@ -1428,22 +1453,24 @@ export function MobileChat({
                   )}
                   {!mindmapTurns.has(turn.id) &&
                     turn.reply.orders.map((o) => (
-                    <div key={o.id} className="rounded-lg border px-3 py-2 text-left">
+                    <div key={o.id} className={`rounded-lg border px-3 py-2 text-left ${selectedOrders.some((x) => x.id === o.id) ? 'border-primary bg-primary/10 ring-2 ring-primary' : ''}`}>
                       <button
                         type="button"
-                        onClick={() =>
+                        aria-pressed={selectedOrders.some((x) => x.id === o.id)}
+                        onClick={() => {
+                          setSelectedOrders((list) => toggleByKey(list, { id: o.id, code: o.code, title: o.title, customerName: o.customerName }, orderKey, selectionMode))
                           setExpandedOrders((s) => {
                             const n = new Set(s)
                             if (n.has(o.id)) n.delete(o.id)
                             else n.add(o.id)
                             return n
                           })
-                        }
+                        }}
                         className="block w-full text-left"
                       >
                         <span className="flex items-center justify-between">
                           <span className="font-medium">
-                            {o.code} · {o.title}
+                            {selectedOrders.some((x) => x.id === o.id) ? '✓ 已选 · ' : ''}{o.code} · {o.title}
                           </span>
                           <ChevronDown className="h-4 w-4 text-muted-foreground" />
                         </span>
@@ -1464,6 +1491,21 @@ export function MobileChat({
                           <Link href={o.href} className="underline">
                             打开订单详情
                           </Link>
+                          {(o.components ?? []).length > 0 && (
+                            <span className="flex w-full flex-wrap gap-1.5 pt-1">
+                              {(o.components ?? []).map((c) => {
+                                const ref = { orderId: o.id, orderCode: o.code, componentId: c.id, productName: c.productName, label: c.label }
+                                const on = selectedComponents.some((x) => componentKey(x) === componentKey(ref))
+                                return (
+                                  <button key={c.id} type="button" aria-pressed={on}
+                                    onClick={() => setSelectedComponents((list) => toggleByKey(list, ref, componentKey, selectionMode))}
+                                    className={`rounded-full border px-2 py-1 ${on ? 'border-primary bg-primary font-semibold text-primary-foreground' : 'text-muted-foreground'}`}>
+                                    {on ? '✓ ' : ''}{c.productName ? `${c.productName} · ` : ''}{c.label}
+                                  </button>
+                                )
+                              })}
+                            </span>
+                          )}
                         </div>
                       )}
                     </div>

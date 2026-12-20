@@ -7,6 +7,7 @@ import {
 } from './ai-actions'
 import { isDraftPatchIntent } from './mobile-draft-patch'
 import type { AiPageContext } from './ai-control'
+import type { SelectedComponentRef, SelectedOrderRef } from './ai-selection'
 import type { AiPlan } from './ai-plan'
 import type { OrderStatus } from './order-status-workflow'
 
@@ -111,6 +112,9 @@ export type AssistantContext = {
   pendingPlanText?: string | null
   /** 建订单逐项问答状态（服务端 Zod 校验续接） */
   orderDialogue?: unknown
+  /** 对话中点亮选中的订单/配件（服务端复核，操作范围以此收窄） */
+  selectedOrders?: SelectedOrderRef[]
+  selectedComponents?: SelectedComponentRef[]
 }
 
 export type IntentResult = {

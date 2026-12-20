@@ -23,6 +23,9 @@ import {
 import type { Customer } from '@/server/customers'
 import type { CarryCandidate } from '@/server/order-files'
 import { createOrder } from '@/server/orders'
+import { validateOrderDraftAction } from '@/server/order-validation'
+import { OrderValidationPanel } from '@/components/forms/OrderValidationPanel'
+import type { OrderValidationResult } from '@/lib/order-validation'
 
 import { BomBuilder, type DraftProduct } from './BomBuilder'
 import { SmartEntryPanel } from './SmartEntryPanel'
@@ -56,6 +59,7 @@ export function NewOrderForm({
   const [notes, setNotes] = useState('')
   const [products, setProducts] = useState<DraftProduct[]>(initial?.products ?? [])
   const [submitting, setSubmitting] = useState(false)
+  const [validation, setValidation] = useState<OrderValidationResult | null>(null)
   // 智能带入的待确认字段（金额/套数高亮）与来源标注
   const [amountNeedsConfirm, setAmountNeedsConfirm] = useState(false)
   const [annotations, setAnnotations] = useState<string[]>(
@@ -190,7 +194,7 @@ export function NewOrderForm({
     ])
   }
 
-  async function handleSubmit() {
+  async function handleSubmit(ackCodes?: string[]) {
     if (!canSubmit) return
     setSubmitting(true)
     try {
@@ -207,6 +211,16 @@ export function NewOrderForm({
         })),
       )
 
+      if (!ackCodes) {
+        const v = await validateOrderDraftAction({
+          customerId, currency,
+          totalAmount: totalAmount ? Number(totalAmount) : null,
+          expectedShipDate: expectedShipDate || null, components: flat,
+        })
+        setValidation(v)
+        if (v.level !== 'green') return
+        ackCodes = []
+      }
       const r = await createOrder({
         customerId,
         title: title.trim(),
@@ -218,6 +232,7 @@ export function NewOrderForm({
         components: flat,
         carryFromOrderId: carrySelected.size > 0 ? carryFromOrderId : null,
         carryFileIds: [...carrySelected],
+        validationAck: ackCodes,
       })
       if (!r.ok) {
         toast.error(`订单创建失败 (${r.errors.length})`, {
@@ -375,9 +390,16 @@ export function NewOrderForm({
         onAutoloadSource={(card) => loadCarryCandidates(card.orderId, card.orderCode)}
       />
 
+      {validation && validation.level !== 'green' && (
+        <OrderValidationPanel
+          result={validation}
+          onConfirmSave={() => handleSubmit(validation.issues.map((i) => i.code))}
+          onBackToEdit={() => setValidation(null)}
+        />
+      )}
       <div className="flex items-center justify-end gap-2 sticky bottom-0 bg-background/80 backdrop-blur py-3 border-t -mx-6 px-6">
         <Button variant="ghost" onClick={() => router.push('/orders')}>取消</Button>
-        <Button onClick={handleSubmit} disabled={!canSubmit}>
+        <Button onClick={() => handleSubmit()} disabled={!canSubmit}>
           {submitting && <Loader2 className="size-4 animate-spin" />}
           创建订单
         </Button>

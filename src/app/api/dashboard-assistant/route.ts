@@ -42,6 +42,12 @@ const BodySchema = z.object({
       pendingPlan: z.unknown().nullable().optional(),
       pendingPlanText: z.string().max(20_000).nullable().optional(),
       orderDialogue: z.unknown().nullable().optional(),
+      selectedOrders: z.array(LastOrderRefSchema).max(20).optional(),
+      selectedComponents: z.array(z.object({
+        orderId: z.string().uuid(), orderCode: z.string().max(64),
+        componentId: z.string().max(100), productName: z.string().max(200).nullable(),
+        label: z.string().max(100),
+      })).max(100).optional(),
     })
     .nullable()
     .optional(),
@@ -79,6 +85,8 @@ export async function POST(req: NextRequest) {
         pendingPlan: (parsed.data.context.pendingPlan ?? null) as never,
         pendingPlanText: parsed.data.context.pendingPlanText ?? null,
         orderDialogue: parsed.data.context.orderDialogue ?? null,
+        selectedOrders: parsed.data.context.selectedOrders,
+        selectedComponents: parsed.data.context.selectedComponents,
         // 页面上下文按 pathname 服务端重推导，不信任客户端 kind/label
         pageContext: parsed.data.context.pageContext
           ? {

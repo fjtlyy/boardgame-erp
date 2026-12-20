@@ -12,6 +12,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { aiCoverage, parsePageContext } from '@/lib/ai-control'
 import type { OrderQueryFilter } from '@/lib/dashboard-assistant'
 import { assistantCardToMindmapOrder } from '@/lib/order-mindmap'
+import { componentKey, orderKey, selectionScopeLabel, toggleByKey, type SelectedComponentRef, type SelectedOrderRef, type SelectionMode } from '@/lib/ai-selection'
 import type { AssistantReply } from '@/server/dashboard-assistant'
 
 import { ActionProposalCard, DielinePreviewCard } from './ActionCards'
@@ -43,6 +44,9 @@ export function GlobalAssistant({ isAdmin }: { isAdmin: boolean }) {
   const [error, setError] = useState<string | null>(null)
   const [turns, setTurns] = useState<Turn[]>([])
   const [showCoverage, setShowCoverage] = useState(false)
+  const [selectionMode, setSelectionMode] = useState<SelectionMode>('single')
+  const [selectedOrders, setSelectedOrders] = useState<SelectedOrderRef[]>([])
+  const [selectedComponents, setSelectedComponents] = useState<SelectedComponentRef[]>([])
   const lastFilterRef = useRef<OrderQueryFilter | null>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -116,6 +120,8 @@ export function GlobalAssistant({ isAdmin }: { isAdmin: boolean }) {
             pendingPlan: lastReply?.clarification?.plan ?? null,
             pendingPlanText: lastReply?.clarification?.originalText ?? null,
             orderDialogue: lastReply?.orderDialogue ?? null,
+            selectedOrders,
+            selectedComponents,
           },
         }),
       })
@@ -183,6 +189,21 @@ export function GlobalAssistant({ isAdmin }: { isAdmin: boolean }) {
                 <X className="size-5" />
               </Button>
             </div>
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="font-medium">选中模式</span>
+              {(['single','multi'] as const).map((m) => (
+                <button key={m} type="button" onClick={() => setSelectionMode(m)}
+                  className={`rounded-full border px-2.5 py-1 ${selectionMode === m ? 'border-primary bg-primary font-semibold text-primary-foreground' : 'text-muted-foreground'}`}>
+                  {m === 'single' ? '单选' : '多选'}
+                </button>
+              ))}
+              <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                {selectionScopeLabel(selectedOrders, selectedComponents) || '点订单选中点亮，展开配件可点选；选中后对话只对选中集起效'}
+              </span>
+              {(selectedOrders.length > 0 || selectedComponents.length > 0) && (
+                <button type="button" className="underline" onClick={() => { setSelectedOrders([]); setSelectedComponents([]) }}>清空恢复全局</button>
+              )}
+            </div>
             <div className="mt-2 flex flex-wrap gap-1.5">
               {contextLabels.map((l) => (
                 <Badge key={l} variant="secondary">
@@ -216,6 +237,10 @@ export function GlobalAssistant({ isAdmin }: { isAdmin: boolean }) {
                 </p>
                 <GlobalReply
                   reply={turn.reply}
+                  selectedOrders={selectedOrders}
+                  selectedComponents={selectedComponents}
+                  onToggleOrder={(o) => setSelectedOrders((list) => toggleByKey(list, o, orderKey, selectionMode))}
+                  onToggleComponent={(c) => setSelectedComponents((list) => toggleByKey(list, c, componentKey, selectionMode))}
                   onConfirmDraft={() => confirmDraft(turn.reply)}
                   onDone={() => router.refresh()}
                 />
@@ -273,13 +298,15 @@ export function GlobalAssistant({ isAdmin }: { isAdmin: boolean }) {
 }
 
 function GlobalReply({
-  reply,
-  onConfirmDraft,
-  onDone,
+  reply, onConfirmDraft, onDone, selectedOrders, selectedComponents, onToggleOrder, onToggleComponent,
 }: {
   reply: AssistantReply
   onConfirmDraft: () => void
   onDone: () => void
+  selectedOrders: SelectedOrderRef[]
+  selectedComponents: SelectedComponentRef[]
+  onToggleOrder: (o: SelectedOrderRef) => void
+  onToggleComponent: (c: SelectedComponentRef) => void
 }) {
   const [ordersView, setOrdersView] = useState<'list' | 'mindmap'>('list')
   return (
@@ -331,19 +358,38 @@ function GlobalReply({
               centerTitle={reply.filterLabels.join(' · ') || '查询结果'}
               centerSub={`助手查询 · ${reply.orderTotal || reply.orders.length} 个订单`}
               height={420}
+              selectedOrderIds={selectedOrders.map((o) => o.id)}
+              onToggleOrderSelect={(order) => onToggleOrder({ id: order.id, code: order.code, title: order.title, customerName: order.customerName })}
             />
           ) : (
             <ul className="divide-y rounded-md bg-background">
               {reply.orders.map((o) => (
-                <li key={o.id}>
-                  <Link href={o.href} className="block px-3 py-2.5 text-sm hover:bg-muted/40">
-                    <span className="font-mono text-xs">{o.code}</span>{' '}
+                <li key={o.id} className={selectedOrders.some((x) => x.id === o.id) ? 'bg-primary/10 ring-2 ring-inset ring-primary' : ''}>
+                  <button type="button" aria-pressed={selectedOrders.some((x) => x.id === o.id)}
+                    onClick={() => onToggleOrder({ id: o.id, code: o.code, title: o.title, customerName: o.customerName })}
+                    className="block w-full px-3 py-2.5 text-left text-sm hover:bg-muted/40">
+                    <span className="font-mono text-xs">{selectedOrders.some((x) => x.id === o.id) ? '✓ 已选 · ' : ''}{o.code}</span>{' '}
                     <span className="font-medium">{o.title}</span>
                     <span className="block truncate text-xs text-muted-foreground">
                       {o.customerName} · {o.statusLabel} · 已发 {o.shippedSets.toLocaleString()}/
                       {o.totalSets.toLocaleString()} 套 · 预计 {o.expectedShipDate ?? '未填'}
                     </span>
-                  </Link>
+                  </button>
+                  {(o.components ?? []).length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 px-3 pb-2">
+                      {(o.components ?? []).map((c) => {
+                        const ref = { orderId: o.id, orderCode: o.code, componentId: c.id, productName: c.productName, label: c.label }
+                        const on = selectedComponents.some((x) => componentKey(x) === componentKey(ref))
+                        return (
+                          <button key={c.id} type="button" aria-pressed={on} onClick={() => onToggleComponent(ref)}
+                            className={`rounded-full border px-2 py-1 text-xs ${on ? 'border-primary bg-primary font-semibold text-primary-foreground' : 'text-muted-foreground'}`}>
+                            {on ? '✓ ' : ''}{c.productName ? `${c.productName} · ` : ''}{c.label}
+                          </button>
+                        )
+                      })}
+                      <Link href={o.href} className="px-1 py-1 text-xs text-primary hover:underline">打开详情</Link>
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>

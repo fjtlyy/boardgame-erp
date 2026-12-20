@@ -16,6 +16,9 @@ import { invalidateDictionary } from '@/components/forms/useDictionary'
 import { collectDictKeys } from '@/config/accessoryConfig'
 import type { Customer } from '@/server/customers'
 import { updateOrder } from '@/server/orders'
+import { validateOrderDraftAction } from '@/server/order-validation'
+import { OrderValidationPanel } from '@/components/forms/OrderValidationPanel'
+import type { OrderValidationResult } from '@/lib/order-validation'
 
 import { BomBuilder } from '../../new/BomBuilder'
 
@@ -54,11 +57,12 @@ export function EditOrderForm({
   const [notes, setNotes] = useState(initialNotes ?? '')
   const [products, setProducts] = useState<DraftProduct[]>(initialProducts)
   const [submitting, setSubmitting] = useState(false)
+  const [validation, setValidation] = useState<OrderValidationResult | null>(null)
 
   const totalComponents = products.reduce((n, p) => n + p.components.length, 0)
   const canSubmit = customerId && title.trim() && totalComponents > 0 && !submitting
 
-  async function handleSubmit() {
+  async function handleSubmit(ackCodes?: string[]) {
     if (!canSubmit) return
     setSubmitting(true)
     try {
@@ -74,6 +78,16 @@ export function EditOrderForm({
         })),
       )
 
+      if (!ackCodes) {
+        const v = await validateOrderDraftAction({
+          customerId, orderId, currency,
+          totalAmount: totalAmount ? Number(totalAmount) : null,
+          expectedShipDate: expectedShipDate || null, components: flat,
+        })
+        setValidation(v)
+        if (v.level !== 'green') return
+        ackCodes = []
+      }
       const r = await updateOrder({
         orderId,
         customerId,
@@ -84,6 +98,7 @@ export function EditOrderForm({
         expectedShipDate: expectedShipDate || null,
         notes: notes.trim() || null,
         components: flat,
+        validationAck: ackCodes,
       })
       if (!r.ok) {
         toast.error(`保存失败 (${r.errors.length})`, {
@@ -180,11 +195,18 @@ export function EditOrderForm({
 
       <BomBuilder products={products} onChange={setProducts} customerId={customerId || null} />
 
+      {validation && validation.level !== 'green' && (
+        <OrderValidationPanel
+          result={validation}
+          onConfirmSave={() => handleSubmit(validation.issues.map((i) => i.code))}
+          onBackToEdit={() => setValidation(null)}
+        />
+      )}
       <div className="flex items-center justify-end gap-2 sticky bottom-0 bg-background/80 backdrop-blur py-3 border-t -mx-6 px-6">
         <Button variant="ghost" onClick={() => router.push(`/orders/${orderId}`)}>
           取消
         </Button>
-        <Button onClick={handleSubmit} disabled={!canSubmit}>
+        <Button onClick={() => handleSubmit()} disabled={!canSubmit}>
           {submitting && <Loader2 className="size-4 animate-spin" />}
           保存修改
         </Button>

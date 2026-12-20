@@ -76,7 +76,7 @@ async function fetchProductCandidates(
     return products.map((prod) => ({
       productName: prod.name,
       orderId: prod.sourceOrderId ?? `product:${prod.id}`,
-      orderCode: prod.sourceSampleCode ?? prod.sourceOrderCode ?? '商品库',
+      orderCode: prod.sourceSampleCode ? `${prod.sourceSampleCode}${prod.sourceSampleRevision?` 第${prod.sourceSampleRevision}版确认版`:''}` : prod.sourceOrderCode ?? '商品库',
       orderTitle: prod.name,
       orderDate: new Date(prod.lastUsedAt).toISOString().slice(0, 10),
       customerId: prod.customerId,

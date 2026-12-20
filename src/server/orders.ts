@@ -38,6 +38,7 @@ import {
 } from './order-projection'
 import { getDeliveryReminderSettings } from './dashboard'
 import { generatePaperOrdersForOrderInTx } from './paper-order-generation'
+import { validateOrderDraftAction } from './order-validation'
 import {
   assertPlannedSuppliersExist,
   bomPiecesForComponentItem,
@@ -159,6 +160,8 @@ const NewOrderSchema = z.object({
   /** 返单带出：来源订单当前版文件以引用行带入（不复制字节） */
   carryFromOrderId: z.string().uuid().optional().nullable(),
   carryFileIds: z.array(z.string().uuid()).max(100).optional(),
+  /** AI 校验已确认的黄级提醒代码（表单路径传入时服务端复检并记审计） */
+  validationAck: z.array(z.string().max(64)).max(50).optional(),
 })
 
 export type NewOrderInput = z.input<typeof NewOrderSchema>
@@ -173,6 +176,28 @@ export type UpdateOrderInput = z.input<typeof UpdateOrderSchema>
 export type CreateOrderResult =
   | { ok: true; orderId: string; orderCode: string }
   | { ok: false; errors: Array<{ path: string[]; message: string }> }
+
+
+/** 表单路径 AI 校验复检：红级拒绝，黄级须已确认（ack 覆盖），确认代码记审计。 */
+async function checkValidationAck(
+  data: z.infer<typeof NewOrderSchema>,
+  orderId?: string,
+): Promise<Array<{ path: string[]; message: string }> | null> {
+  if (data.validationAck === undefined) return null
+  const v = await validateOrderDraftAction({
+    customerId: data.customerId, orderId: orderId ?? null,
+    currency: data.currency ?? null, totalAmount: data.totalAmount ?? null,
+    expectedShipDate: data.expectedShipDate ?? null,
+    components: data.components, useModel: false,
+  })
+  const ack = new Set(data.validationAck)
+  const blocking = v.issues.filter(
+    (i) => i.level === 'red' || !ack.has(i.code),
+  )
+  return blocking.length
+    ? blocking.map((i) => ({ path: ['validation'], message: `${i.scope}：${i.message}` }))
+    : null
+}
 
 export async function createOrder(
   input: NewOrderInput,
@@ -189,9 +214,15 @@ export async function createOrder(
       })),
     }
   }
+  const vErr = await checkValidationAck(parsed.data)
+  if (vErr) return { ok: false, errors: vErr }
   try {
     return await withTransaction((client) =>
-      insertOrderInTx(client, user.id, parsed.data, internalOpts),
+      insertOrderInTx(client, user.id, parsed.data, { ...internalOpts,
+        auditExtra: parsed.data.validationAck?.length
+          ? { validationAck: parsed.data.validationAck }
+          : undefined,
+      }),
     )
   } catch (e) {
     if (e instanceof OrderFileError) {
@@ -221,6 +252,8 @@ export async function updateOrder(input: UpdateOrderInput): Promise<UpdateOrderR
 
   const prep = prepareOrderItemsFromInput(data.components)
   if (!prep.ok) return { ok: false, errors: prep.errors }
+  const vErr = await checkValidationAck(data, data.orderId)
+  if (vErr) return { ok: false, errors: vErr }
   const { itemsWithIds, dictEntries, groupBuckets } = prep
 
   const bomById = new Map(itemsWithIds.map((it) => [it.id, bomPiecesForComponentItem(it)]))
@@ -377,6 +410,7 @@ export async function updateOrder(input: UpdateOrderInput): Promise<UpdateOrderR
           notes: data.notes ?? null,
           status: beforeRow.status,
           components: { items: itemsWithIds },
+          ...(data.validationAck?.length ? { validationAck: data.validationAck } : {}),
         }),
       })
     })

@@ -89,6 +89,8 @@ export async function buildBulkQuantityPreview(input: {
   text: string
   isAdmin: boolean
   contextOrderId: string | null
+  selectedOrderIds?: string[]
+  selectedComponentKeys?: string[]
 }): Promise<BulkPreviewResult> {
   const { req } = input
   const label = BULK_KIND_LABELS[req.componentKind]
@@ -180,7 +182,18 @@ export async function buildBulkQuantityPreview(input: {
     }
   }
 
-  const { hits, excludedTerminal } = findBulkQuantityHits(orders, req)
+  if (input.selectedOrderIds?.length) {
+    const allow = new Set(input.selectedOrderIds)
+    orders = orders.filter((o) => allow.has(o.id))
+    scopeLabel = `已选订单（${orders.map((o) => o.code).join('、') || '无'}）`
+    if (!orders.length) return { kind: 'message', message: '已选订单不在本次范围内，没有做任何修改。请重新点选订单后再说。', lines: [] }
+  }
+  const found = findBulkQuantityHits(orders, req)
+  const hits = input.selectedComponentKeys?.length
+    ? found.hits.filter((h) => input.selectedComponentKeys!.includes(`${h.orderId}:${h.componentId}`))
+    : found.hits
+  const excludedTerminal = found.excludedTerminal
+  if (input.selectedComponentKeys?.length) scopeLabel += ` · 已选配件 ${input.selectedComponentKeys.length} 个`
   if (hits.length === 0) {
     const dist = quantityDistribution(orders, req.componentKind)
     const distText = dist.length

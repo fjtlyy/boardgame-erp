@@ -64,6 +64,7 @@ import {
 } from '@/lib/ai-order-dialogue'
 import { isSampleIntent, samplePrefillHref } from '@/lib/sample-order'
 import { buildBulkQuantityPreview } from './ai-bulk-component-quantity'
+import { selectionScopeLabel } from '@/lib/ai-selection'
 import {
   AUDIT_ACTION_LABELS,
   AUDIT_ENTITY_LABELS,
@@ -107,6 +108,7 @@ export type AssistantOrderCard = {
   shippedSets: number
   subContractCount?: number
   subContractsDelivered?: number
+  components?: Array<{ id: string; productName: string | null; label: string }>
   href: string
 }
 
@@ -850,7 +852,11 @@ async function runDashboardAssistantInner(input: {
 
   emit('intent', '正在理解你的需求…')
   const pageContext = input.context?.pageContext ?? null
-  const contextLabels = await resolveContextLabels(pageContext)
+  const selectedOrders = input.context?.selectedOrders ?? []
+  const selectedComponents = input.context?.selectedComponents ?? []
+  const effectiveContextOrderId = pageContext?.orderId ?? selectedOrders[0]?.id ?? null
+  const scopeLabel = selectionScopeLabel(selectedOrders, selectedComponents)
+  const contextLabels = [...(scopeLabel ? [scopeLabel] : []), ...(await resolveContextLabels(pageContext))]
   // 建订单逐项问答续接：状态服务端校验，答复只推进收集，不直接建单
   if (input.context?.orderDialogue) {
     const parsedDialogue = OrderDialogueStateSchema.safeParse(input.context.orderDialogue)
@@ -867,7 +873,7 @@ async function runDashboardAssistantInner(input: {
         today,
         isAdmin,
         engine: 'rule',
-        contextOrderId: pageContext?.orderId ?? null,
+        contextOrderId: effectiveContextOrderId,
         lastOrders: input.context?.lastOrders,
         contextLabels,
         warnings: [],
@@ -899,7 +905,7 @@ async function runDashboardAssistantInner(input: {
     emit('dieline', '正在按刀线引擎生成…')
     return buildDielineReply({
       text,
-      contextOrderId: pageContext?.orderId ?? null,
+      contextOrderId: effectiveContextOrderId,
       contextLabels,
       warnings: [],
     })
@@ -912,7 +918,9 @@ async function runDashboardAssistantInner(input: {
       req: bulkReq,
       text,
       isAdmin,
-      contextOrderId: pageContext?.orderId ?? null,
+      contextOrderId: effectiveContextOrderId,
+      selectedOrderIds: selectedOrders.map((o) => o.id),
+      selectedComponentKeys: selectedComponents.map((c) => `${c.orderId}:${c.componentId}`),
     })
     return emptyReply({
       intent: 'update_order',
@@ -973,7 +981,7 @@ async function runDashboardAssistantInner(input: {
     text,
     today,
     isAdmin,
-    contextOrderId: pageContext?.orderId ?? null,
+    contextOrderId: effectiveContextOrderId,
     lastOrders: input.context?.lastOrders,
     contextLabels,
   })
@@ -983,7 +991,7 @@ async function runDashboardAssistantInner(input: {
     text,
     today,
     isAdmin,
-    contextOrderId: pageContext?.orderId ?? null,
+    contextOrderId: effectiveContextOrderId,
     lastOrders: input.context?.lastOrders,
     contextLabels,
   })
@@ -998,7 +1006,7 @@ async function runDashboardAssistantInner(input: {
         text,
         today,
         isAdmin,
-        contextOrderId: pageContext?.orderId ?? null,
+        contextOrderId: effectiveContextOrderId,
         lastOrders: input.context?.lastOrders,
         contextLabels,
         warnings: [],
@@ -1008,7 +1016,7 @@ async function runDashboardAssistantInner(input: {
     return buildOrderUpdateReply({
       text,
       today,
-      contextOrderId: pageContext?.orderId ?? null,
+      contextOrderId: effectiveContextOrderId,
       lastOrders: input.context?.lastOrders,
       contextLabels,
       warnings: [],
@@ -1044,7 +1052,7 @@ async function runDashboardAssistantInner(input: {
       text,
       today,
       isAdmin,
-      contextOrderId: pageContext?.orderId ?? null,
+      contextOrderId: effectiveContextOrderId,
       lastOrders: input.context?.lastOrders,
       contextLabels,
       warnings,
@@ -1176,10 +1184,13 @@ async function runDashboardAssistantInner(input: {
         maxAmount: filter.quantityKind === 'amount' ? filter.maxQuantity ?? undefined : undefined,
       })
       const includeCancelled = filter.statuses.includes('cancelled')
+      const scopedOrders = selectedOrders.length
+        ? orders.filter((o) => selectedOrders.some((x) => x.id === o.id))
+        : orders
       const inRange =
         filter.countOnly && !includeCancelled
-          ? orders.filter((o) => o.status !== 'cancelled')
-          : orders
+        ? scopedOrders.filter((o) => o.status !== 'cancelled')
+          : scopedOrders
 
       const totalSetsAll = inRange.reduce((s, o) => s + o.totalSets, 0)
       const shippedSetsAll = inRange.reduce((s, o) => s + o.shippedSets, 0)
@@ -1214,7 +1225,19 @@ async function runDashboardAssistantInner(input: {
           return `${c.name}：${c.count} 单 · ${c.sets.toLocaleString()} 套（已发 ${c.shipped.toLocaleString()} 套）${amt ? ` · ${amt}` : ''}`
         })
 
-      const cards = inRange.slice(0, 10).map((o) => ({
+      const cardOrders = inRange.slice(0, 10)
+      const compRows = cardOrders.length
+        ? (await query<{ id: string; components: { items?: Array<Record<string, unknown>> } }>(
+            `SELECT id, components FROM erp.orders WHERE id = ANY($1::uuid[])`,
+            [cardOrders.map((o) => o.id)],
+          )).rows
+        : []
+      const compByOrder = new Map(compRows.map((r) => [r.id, (r.components?.items ?? []).map((it) => ({
+        id: String(it.id ?? ''),
+        productName: typeof it.productName === 'string' ? it.productName : null,
+        label: String(it.alias ?? it.type ?? '配件'),
+      })).filter((c) => c.id)]))
+      const cards = cardOrders.map((o) => ({
         id: o.id,
         code: o.code,
         title: o.title,
@@ -1226,6 +1249,7 @@ async function runDashboardAssistantInner(input: {
         shippedSets: o.shippedSets,
         subContractCount: o.subContractCount,
         subContractsDelivered: o.subContractsDelivered,
+        components: compByOrder.get(o.id) ?? [],
         href: `/orders/${o.id}`,
       }))
       const ordersParams = new URLSearchParams()
@@ -1259,7 +1283,14 @@ async function runDashboardAssistantInner(input: {
     case 'order_detail': {
       emit('order_detail', '正在读取订单进度、拆单、发货与文件全貌…')
       const ref = result.orderRef ?? parseOrderReference(text, input.context?.lastOrders ?? [])
-      const hit = await resolveTargetOrderId(ref)
+      const hit = (await resolveTargetOrderId(ref)) ?? (selectedOrders[0] ? { id: selectedOrders[0].id, code: selectedOrders[0].code } : null)
+      if (hit && selectedOrders.length && !selectedOrders.some((x) => x.id === hit.id)) {
+        return emptyReply({
+          intent: result.intent, engine,
+          message: `已锁定${scopeLabel}，${hit.code || '该订单'}不在选中范围内，没有查询。如需查它请先取消选中恢复全局，或点选它。`,
+          warnings,
+        })
+      }
       if (!hit) {
         return emptyReply({
           intent: result.intent,

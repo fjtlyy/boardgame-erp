@@ -164,6 +164,8 @@ export type OrderMindmapProps = {
   emptyText?: string
   /** 点击选中订单卡片「问 AI」回调（可选） */
   onAskOrder?: (order: MindmapOrder) => void
+  selectedOrderIds?: string[]
+  onToggleOrderSelect?: (order: MindmapOrder) => void
 }
 
 /**
@@ -180,6 +182,8 @@ export function OrderMindmap({
   height = 560,
   emptyText = '暂无订单，换个筛选条件试试。',
   onAskOrder,
+  selectedOrderIds,
+  onToggleOrderSelect,
 }: OrderMindmapProps) {
   const today = useMemo(todayShanghai, [])
   const rawUid = useId()
@@ -590,6 +594,10 @@ export function OrderMindmap({
   const selectOrder = useCallback(
     (orderId: string, toggleIfSelected = true) => {
       setContextMenu(null)
+      if (toggleIfSelected && onToggleOrderSelect) {
+        const ord = groups.flatMap((g) => g.orders).find((o) => o.id === orderId)
+        if (ord) onToggleOrderSelect(ord)
+      }
       if (toggleIfSelected && selectedId === orderId) {
         exitFocus()
         return
@@ -605,7 +613,7 @@ export function OrderMindmap({
       lastFocusKeyRef.current = null
       loadDetail(orderId)
     },
-    [selectedId, exitFocus, groups, loadDetail],
+    [selectedId, exitFocus, groups, loadDetail, onToggleOrderSelect],
   )
 
   const zoomAt = useCallback((factor: number, anchorX?: number, anchorY?: number) => {
@@ -1465,6 +1473,7 @@ export function OrderMindmap({
                   ? 'scale-[0.96] border-slate-700/60 bg-slate-900/60 opacity-28'
                   : 'border-slate-600/70 bg-slate-900/82 shadow-[0_8px_22px_rgba(2,6,23,0.45),inset_0_1px_0_rgba(255,255,255,0.1)] hover:-translate-y-0.5 hover:border-sky-400/75 hover:bg-slate-900/95',
             isFirstOrder && 'border-sky-400/80 shadow-[0_0_18px_rgba(56,189,248,0.25)]',
+            selectedOrderIds?.includes(order.id) && 'ring-4 ring-emerald-400 border-emerald-300',
             overdue && !isSelected && 'mm-overdue-pulse border-rose-500/80',
             health === 'amber' && !isSelected && 'border-amber-500/80',
             health === 'green' && !isSelected && !isGroupSelected && 'border-emerald-600/50',
@@ -1479,7 +1488,7 @@ export function OrderMindmap({
         >
           <div className="flex items-center gap-1.5">
             <span className="rounded bg-slate-800/90 px-1.5 py-px font-mono text-[10px] text-slate-300">
-              {order.code}
+              {selectedOrderIds?.includes(order.id) ? '✓ ' : ''}{order.code}
             </span>
             {isSelected ? (
               <button
