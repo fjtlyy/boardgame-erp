@@ -587,6 +587,8 @@ export type OrderListFilter = {
   /** 关键词：订单号/标题/PO/客户/商品名/配件规格，多词 AND */
   keyword?: string
   statuses?: OrderStatus[]
+  /** 显示全部（含已取消）；默认 false 时已取消订单不显示，除非状态筛选明确选了已取消 */
+  showAll?: boolean
   exceptions?: boolean
   overdue?: boolean
   subcontractDue3?: boolean
@@ -631,6 +633,10 @@ async function buildOrderListWhere(filter?: OrderListFilter): Promise<{ where: s
 
   if (filter?.statuses?.length) {
     where.push(`o.status::text = ANY(${P(filter.statuses)})`)
+  }
+  // 默认隐藏已取消：勾选「显示全部」或状态筛选明确选已取消时才显示
+  if (!filter?.showAll && !filter?.statuses?.includes('cancelled' as OrderStatus)) {
+    where.push(`o.status::text <> 'cancelled'`)
   }
   if (filter?.customerId) {
     where.push(`o.customer_id = ${P(filter.customerId)}`)

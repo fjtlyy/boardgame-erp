@@ -20,7 +20,7 @@ describe('印刷稿差异',()=>{
   })
   it('合成 PDF 提取专色字体颜色',async()=>{
     const pdf=Buffer.from('%PDF-1.4\n1 0 obj<</Type/Page/MediaBox[0 0 595 842]/Resources<</ColorSpace<</CS1[/Separation/PANTONE#20185#20C/DeviceCMYK]>>/Font<</F1<</BaseFont/ABCDEE+Arial>>>>>>/Contents 2 0 R>>endobj\n2 0 obj<</Length 20>>stream\n0 1 0.8 0 k\nendstream endobj\n%%EOF')
-    const meta=await extractPrintMeta(pdf,'a.pdf')
+    const meta=await extractPrintMeta(pdf)
     expect(meta?.spotColors.join()).toContain('PANTONE')
     expect(meta?.fonts.join()).toContain('Arial')
     expect(meta?.colorValues.join()).toContain('CMYK')
@@ -28,12 +28,12 @@ describe('印刷稿差异',()=>{
   it('合成 .ai：PDF 兼容版走 PDF 检测，非兼容版明确未检测',async()=>{
     const aiV1=Buffer.from('%PDF-1.6\n1 0 obj<</Type/Page/MediaBox[0 0 595 842]/Resources<</ColorSpace<</CS1[/Separation/PANTONE#20185#20C/DeviceCMYK]>>/Font<</F1<</BaseFont/ABCDEE+Arial>>>>>>/Contents 2 0 R>>endobj\n2 0 obj<</Length 20>>stream\n0 1 0.8 0 k\nendstream endobj\n%%EOF')
     const aiV2=Buffer.from(aiV1.toString().replace('185','186').replace('0 1 0.8 0','0 0.9 0.8 0'))
-    const meta=await extractPrintMeta(aiV1,'盒子.ai')
+    const meta=await extractPrintMeta(aiV1)
     expect(meta?.spotColors.join()).toContain('PANTONE');expect(meta?.fonts.join()).toContain('Arial');expect(meta?.colorValues.join()).toContain('CMYK')
     const items=await buildDiff(aiV1,'盒子.ai',aiV2,'盒子.ai')
     expect(items.map(i=>i.label).join()).toContain('专色');expect(items.map(i=>i.label).join()).toContain('颜色')
     const ps=Buffer.from('%!PS-Adobe-3.0\n%%Creator: Adobe Illustrator')
-    expect(await extractPrintMeta(ps,'盒子.ai')).toBeNull()
+    expect(await extractPrintMeta(ps)).toBeNull()
     const un=await buildDiff(aiV1,'盒子.ai',ps,'盒子.ai')
     expect(un[0].kind).toBe('unsupported_ai');expect(un[0].detail).toContain('未检测不等于无更改')
     const beforeBad=await buildDiff(ps,'盒子.ai',aiV2,'盒子.ai')

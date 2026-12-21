@@ -46,6 +46,7 @@ export default async function OrdersListPage(props: {
     createdFrom: /^\d{4}-\d{2}-\d{2}$/.test(createdFrom) ? createdFrom : undefined,
     createdTo: /^\d{4}-\d{2}-\d{2}$/.test(createdTo) ? createdTo : undefined,
     statuses: statuses.length ? statuses : undefined,
+    showAll: isOn('showAll'),
     exceptions: isOn('exceptions'),
     overdue: isOn('overdue'),
     subcontractDue3: isOn('subcontractDue3'),
@@ -114,6 +115,7 @@ export default async function OrdersListPage(props: {
       '状态=' + statuses.map((s) => ORDER_STATUS_LABELS[s] ?? s).join(' / '),
     )
   }
+  if (filter.showAll) activeFilters.push('显示全部（含已取消）')
   if (filter.exceptions) activeFilters.push('异常处理')
   if (filter.overdue) activeFilters.push('拆单交期逾期（旧筛选）')
   if (filter.subcontractDue3) activeFilters.push('拆单交期 D-3')
@@ -192,6 +194,10 @@ export default async function OrdersListPage(props: {
           aria-label="下单结束日期"
           className="w-36"
         />
+        <label className="flex items-center gap-1.5 text-sm text-muted-foreground">
+          <input type="checkbox" name="showAll" value="1" defaultChecked={filter.showAll} className="size-4" />
+          显示全部（含已取消）
+        </label>
         <Button type="submit" variant="outline">
           搜索
         </Button>

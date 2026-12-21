@@ -5,7 +5,7 @@ import { diffPrintMeta, type DiffItem, type PrintFileMeta } from '@/lib/print-fi
 import { isAiFileName, isPdfCompatibleHead } from '@/lib/order-files'
 export type { DiffItem }
 const cap=(a:string[],n=200)=>[...new Set(a)].slice(0,n)
-export async function extractPrintMeta(buffer:Uint8Array,_fileName:string):Promise<PrintFileMeta|null>{
+export async function extractPrintMeta(buffer:Uint8Array):Promise<PrintFileMeta|null>{
   // .ai PDF 兼容版文件头为 %PDF-，与 PDF 走同一套检测；非兼容版返回 null 由上层明示未检测
   if(!isPdfCompatibleHead(buffer.subarray(0,5)))return null
   const raw=Buffer.from(buffer).toString('latin1')
@@ -40,11 +40,11 @@ export async function extractPrintMeta(buffer:Uint8Array,_fileName:string):Promi
   return{pageCount,pageBoxes:cap(boxes),texts:cap(texts,500),spotColors:spot,fonts,imageHashes:images,colorValues:colors,layers,textItems}
 }
 export async function buildDiff(before:Uint8Array|null,beforeName:string,after:Uint8Array,afterName:string):Promise<DiffItem[]>{
-  const a=await extractPrintMeta(after,afterName)
+  const a=await extractPrintMeta(after)
   if(!a)return isAiFileName(afterName)
     ?[{kind:'unsupported_ai',label:'AI 非 PDF 兼容版，未做内容差异检测',detail:'此 .ai 保存时未勾选「创建 PDF 兼容文件」，页数/尺寸/文字/专色/字体/图片/CMYK 均未检测，未检测不等于无更改；请另存 PDF 兼容版（或导出 PDF）重新上传，或人工核对并填写更新说明'}]
     :[{kind:'unsupported',label:'非 PDF 印刷稿，未做内容差异检测',detail:'程序差异仅支持 PDF 与 PDF 兼容版 AI；未检测不等于无更改，请人工核对并填写更新说明'}]
-  const b=before?await extractPrintMeta(before,beforeName):null
+  const b=before?await extractPrintMeta(before):null
   if(before&&!b)return[{kind:'unsupported_before',label:'上一版非 PDF 兼容版，无法比对',detail:'上一确认版不是 PDF/PDF 兼容版 AI，本版内容已提取但无可比对基线，未比对不等于无更改；请人工核对并填写更新说明'}]
   return diffPrintMeta(b,a)
 }
