@@ -60,7 +60,18 @@ function MergeOrderDialog({
   const [candidates, setCandidates] = useState<MergeCandidate[] | null>(null)
   const [otherId, setOtherId] = useState('')
   const [combineSameGame, setCombineSameGame] = useState(true)
-  const [preview, setPreview] = useState<MergePreview | null>(null)
+  // 预览与选择绑定：选择变化后旧预览自动失效（派生，不在 effect 里同步清状态）
+  const [previewState, setPreviewState] = useState<{
+    otherId: string
+    combineSameGame: boolean
+    preview: MergePreview
+  } | null>(null)
+  const preview =
+    previewState &&
+    previewState.otherId === otherId &&
+    previewState.combineSameGame === combineSameGame
+      ? previewState.preview
+      : null
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
@@ -71,14 +82,11 @@ function MergeOrderDialog({
   }, [orderId])
 
   useEffect(() => {
-    if (!otherId) {
-      setPreview(null)
-      return
-    }
+    if (!otherId) return
     let live = true
     previewOrderMerge({ orderId, otherOrderId: otherId, combineSameGame }).then((r) => {
       if (!live) return
-      if (r.ok) setPreview(r.preview)
+      if (r.ok) setPreviewState({ otherId, combineSameGame, preview: r.preview })
       else toast.error(r.error)
     })
     return () => {
