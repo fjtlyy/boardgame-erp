@@ -31,7 +31,8 @@ export function FilePreviewButton({
   mimeType: string
   label?: string
 }) {
-  const isPdf = mimeType === 'application/pdf'
+  const isAi = /\.ai$/i.test(fileName)
+  const isPdf = mimeType === 'application/pdf' || isAi
   const isImage = mimeType.startsWith('image/')
   const [zoom, setZoom] = useState(1)
   if (!isPdf && !isImage) return null
@@ -46,7 +47,7 @@ export function FilePreviewButton({
         <DialogHeader>
           <DialogTitle className="truncate pr-8 text-base">{fileName}</DialogTitle>
           <DialogDescription>
-            {isPdf ? 'PDF 预览（翻页与缩放使用查看器工具栏）' : '图片预览'}
+            {isAi ? 'AI 预览（PDF 兼容版内嵌显示；非兼容版会提示另存 PDF 兼容版）' : isPdf ? 'PDF 预览（翻页与缩放使用查看器工具栏）' : '图片预览'}
           </DialogDescription>
         </DialogHeader>
         {isPdf ? (

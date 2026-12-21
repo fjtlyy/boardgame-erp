@@ -28,9 +28,9 @@ function expectSubset(actual: Iterable<string>, allowed: Set<string>, label: str
 }
 
 describe('审计 action 与数据库 CHECK 一致', () => {
-  it('order_file_audit：代码全部 action（含 link_shared/unlink_shared）在 0067 清单内', () => {
+  it('order_file_audit：代码全部 action（含 link_shared/unlink_shared）在 0068 清单内', () => {
     const allowed = checkValues(
-      read('db/migrations/0067_order_file_audit_link_shared.sql'),
+      read('db/migrations/0068_order_file_annotations.sql'),
       'action',
     )
     expect(allowed.has('link_shared')).toBe(true)

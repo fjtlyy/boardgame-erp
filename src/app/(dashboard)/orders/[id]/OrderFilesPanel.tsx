@@ -22,6 +22,7 @@ import {
 } from '@/lib/order-files'
 import { buildOrderFileTree, type OrderFileScopeOption } from '@/lib/order-file-scope'
 import type { OrderFileRow } from '@/server/order-files'
+import { VersionAnnotationDialog } from './VersionAnnotationDialog'
 
 export type { OrderFileScopeOption }
 
@@ -537,7 +538,8 @@ function FileRow({
             </Button>
           </>
         )}
-{isAdmin && !deleted && file.category==='artwork' && file.versionStatus==='draft' && (
+{!deleted && file.category==='artwork' && /\.(pdf|ai)$/i.test(file.fileName) && <VersionAnnotationDialog file={file} isAdmin={isAdmin} />}
+        {isAdmin && !deleted && file.category==='artwork' && file.versionStatus==='draft' && (
           <Button size="sm" variant="outline" onClick={() => void onAct(file, 'confirm_version')}>客户确认生产版</Button>
         )}
         {isAdmin && !deleted && file.category==='artwork' && file.versionStatus!=='void' && !file.isCurrent && (

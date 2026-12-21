@@ -1,7 +1,7 @@
 vi.mock('server-only',()=>({}))
 import { describe, expect, it, vi } from 'vitest'
 import { diffPrintMeta, retentionEligible, type PrintFileMeta } from '@/lib/print-file-diff'
-import { extractPrintMeta, aiSummarizeDiff } from '@/server/print-file-diff'
+import { extractPrintMeta, aiSummarizeDiff, buildDiff } from '@/server/print-file-diff'
 const base: PrintFileMeta = { pageCount:1,pageBoxes:['595x842pt'],texts:['Hello','Made in China'],spotColors:['PANTONE 185 C'],fonts:['ABCDEE+Arial'],imageHashes:['abc 100x100'],colorValues:['CMYK 0/1/0.8/0'] }
 describe('印刷稿差异',()=>{
   it('检出文字/专色/颜色/页数变化',()=>{
@@ -24,6 +24,20 @@ describe('印刷稿差异',()=>{
     expect(meta?.spotColors.join()).toContain('PANTONE')
     expect(meta?.fonts.join()).toContain('Arial')
     expect(meta?.colorValues.join()).toContain('CMYK')
+  })
+  it('合成 .ai：PDF 兼容版走 PDF 检测，非兼容版明确未检测',async()=>{
+    const aiV1=Buffer.from('%PDF-1.6\n1 0 obj<</Type/Page/MediaBox[0 0 595 842]/Resources<</ColorSpace<</CS1[/Separation/PANTONE#20185#20C/DeviceCMYK]>>/Font<</F1<</BaseFont/ABCDEE+Arial>>>>>>/Contents 2 0 R>>endobj\n2 0 obj<</Length 20>>stream\n0 1 0.8 0 k\nendstream endobj\n%%EOF')
+    const aiV2=Buffer.from(aiV1.toString().replace('185','186').replace('0 1 0.8 0','0 0.9 0.8 0'))
+    const meta=await extractPrintMeta(aiV1,'盒子.ai')
+    expect(meta?.spotColors.join()).toContain('PANTONE');expect(meta?.fonts.join()).toContain('Arial');expect(meta?.colorValues.join()).toContain('CMYK')
+    const items=await buildDiff(aiV1,'盒子.ai',aiV2,'盒子.ai')
+    expect(items.map(i=>i.label).join()).toContain('专色');expect(items.map(i=>i.label).join()).toContain('颜色')
+    const ps=Buffer.from('%!PS-Adobe-3.0\n%%Creator: Adobe Illustrator')
+    expect(await extractPrintMeta(ps,'盒子.ai')).toBeNull()
+    const un=await buildDiff(aiV1,'盒子.ai',ps,'盒子.ai')
+    expect(un[0].kind).toBe('unsupported_ai');expect(un[0].detail).toContain('未检测不等于无更改')
+    const beforeBad=await buildDiff(ps,'盒子.ai',aiV2,'盒子.ai')
+    expect(beforeBad[0].kind).toBe('unsupported_before');expect(beforeBad[0].detail).toContain('不等于无更改')
   })
   it('AI mock 摘要且无配置降级',async()=>{
     const old={...process.env};delete process.env.LLM_API_BASE_URL;delete process.env.LLM_MODEL

@@ -142,8 +142,9 @@ export function validateFileSignature(extension: string, head: Uint8Array): bool
     startsWith([...s].map((c) => c.charCodeAt(0)), offset)
   switch (extension) {
     case 'pdf':
-    case 'ai': // AI 现代格式即 PDF 容器
       return ascii('%PDF-')
+    case 'ai': // PDF 兼容版为 %PDF 容器；非兼容/旧版为 PostScript 头，可存但不能内嵌预览
+      return ascii('%PDF-') || ascii('%!PS')
     case 'png':
       return startsWith([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
     case 'jpg':
@@ -180,6 +181,15 @@ export function validateFileSignature(extension: string, head: Uint8Array): bool
     default:
       return true
   }
+}
+
+/** .ai 文件（Adobe Illustrator）：只有 PDF 兼容版（文件头 %PDF-）能按 PDF 内嵌预览。 */
+export function isAiFileName(fileName: string): boolean {
+  return fileExtension(fileName) === 'ai'
+}
+
+export function isPdfCompatibleHead(head: Uint8Array): boolean {
+  return head.length >= 5 && new TextDecoder().decode(head.slice(0, 5)) === '%PDF-'
 }
 
 export function isPreviewableImage(mimeType: string): boolean {

@@ -6,6 +6,10 @@ import { describe, expect, it } from 'vitest'
 import {
   ORDER_FILE_MAX_BYTES,
   formatFileSize,
+  isAiFileName,
+  isContractImageCategory,
+  isPdfCompatibleHead,
+  isPreviewableImage,
   missingRequiredCategories,
   normalizeFileNameKey,
   orderNeedsFiles,
@@ -63,6 +67,21 @@ describe('文件类型与大小校验', () => {
     expect(validateFileSignature('zip', new Uint8Array([0x50, 0x4b, 0x03, 0x04]))).toBe(true)
     expect(validateFileSignature('svg', new TextEncoder().encode('<svg xmlns="x">'))).toBe(true)
     expect(validateFileSignature('svg', new TextEncoder().encode('<html>'))).toBe(false)
+  })
+
+  it('AI 文件：PDF 兼容版可内嵌预览，非兼容版可存但不冒充 PDF', () => {
+    const pdfAi = new TextEncoder().encode('%PDF-1.6 illustrator')
+    const psAi = new TextEncoder().encode('%!PS-Adobe-3.0 illustrator')
+    expect(isAiFileName('盒子.AI')).toBe(true)
+    expect(isAiFileName('盒子.pdf')).toBe(false)
+    expect(isPdfCompatibleHead(pdfAi)).toBe(true)
+    expect(isPdfCompatibleHead(psAi)).toBe(false)
+    expect(validateFileSignature('ai', pdfAi)).toBe(true)
+    expect(validateFileSignature('ai', psAi)).toBe(true)
+    expect(validateFileSignature('ai', new TextEncoder().encode('<html>'))).toBe(false)
+    // .ai 不是图片，合同插图不取印刷稿类别
+    expect(isPreviewableImage('application/illustrator')).toBe(false)
+    expect(isContractImageCategory('artwork')).toBe(false)
   })
 
   it('文件名规范化与版本链键', () => {

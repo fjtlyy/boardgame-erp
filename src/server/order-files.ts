@@ -13,7 +13,9 @@ import { containsLikePattern } from '@/lib/like-pattern'
 import {
   ORDER_FILE_CATEGORY_LABELS,
   ORDER_FILE_MAX_BATCH,
+  isAiFileName,
   isOrderFileCategory,
+  isPdfCompatibleHead,
   missingRequiredCategories,
   normalizeFileNameKey,
   orderNeedsFiles,
@@ -71,7 +73,7 @@ export type OrderFileRow = {
   confirmedAt: string | null
   externalSourceUrl: string | null
   storageKind: string
-  diffSummary: Array<{kind:string;label:string;detail:string}> | null
+  diffSummary: Array<{kind:string;label:string;detail:string;page?:number;rect?:{x:number;y:number;w:number;h:number}|null}> | null
   aiChangeSummary: string | null
   uploadedByName: string | null
   deletedAt: string | null
@@ -164,11 +166,12 @@ function toRow(r: DbRow): OrderFileRow {
   }
 }
 
-/** 与迁移 0067 的 order_file_audit_action_check 全集一致，新增动作须同步迁移 */
+/** 与迁移 0068 的 order_file_audit_action_check 全集一致，新增动作须同步迁移 */
 type OrderFileAuditAction =
   | 'upload' | 'carry_reference' | 'delete' | 'restore' | 'rollback'
   | 'rename' | 'assign' | 'confirm_version' | 'void_version'
   | 'diff_checked' | 'lock_subcontract' | 'link_shared' | 'unlink_shared'
+  | 'annotate' | 'resolve_annotation' | 'reopen_annotation'
 
 async function audit(
   client: PoolClient,
@@ -487,7 +490,7 @@ export async function registerStoredOrderFile(input:{orderId:string;category:Ord
     if(plan.action==='duplicate'){const cur=existing.rows.find(r=>r.is_current)!;return{fileName,id:cur.id,version:cur.version,duplicate:true}}
     const groupId=plan.action==='new_group'?randomUUID():existing.rows[0].version_group_id
     if(plan.action==='new_version'&&!isArtwork)await client.query('UPDATE erp.order_files SET is_current=false WHERE version_group_id=$1 AND deleted_at IS NULL',[groupId])
-    const diff=isArtwork?[{kind:'large_file',label:'大文件未做内容差异检测',detail:'分片上传文件超过内存检测阈值，请人工核对条码/颜色'}]:null
+    const diff=isArtwork?(isAiFileName(fileName)&&!isPdfCompatibleHead(input.head)?[{kind:'unsupported_ai',label:'AI 非 PDF 兼容版，未做内容差异检测',detail:'此 .ai 未勾选「创建 PDF 兼容文件」，未检测不等于无更改；请另存 PDF 兼容版重新上传，或人工核对'}]:[{kind:'large_file',label:'大文件未做内容差异检测',detail:'分片上传文件超过内存检测阈值，未检测不等于无更改，请人工核对条码/颜色'}]):null
     const ins=await client.query<{id:string}>(
       `INSERT INTO erp.order_files (order_id,version_group_id,version,is_current,category,product_group,product_name,component_id,component_type,component_label,file_name,mime_type,size_bytes,sha256,content,note,uploaded_by,version_status,change_note,storage_kind,storage_path,diff_summary)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NULL,$15,$16,$17,$18,'disk',$19,$20) RETURNING id`,
@@ -1177,6 +1180,8 @@ export async function confirmPrintVersion(fileId:string,input:{confirmedBy:strin
     await client.query(`UPDATE erp.order_files SET is_current=true,version_status='confirmed',confirmed_by=$2,confirmed_at=now(),
       confirm_evidence_file_id=$3,change_note=COALESCE($4,change_note),diff_checked_by=$5,diff_checked_at=now() WHERE id=$1 OR source_file_id=$1`,
       [fileId,input.confirmedBy.trim(),input.evidenceFileId??null,input.changeNote??null,actorId])
+    const hasAnn=await client.query("SELECT to_regclass('erp.order_file_annotations') AS t")
+    if(hasAnn.rows[0]?.t)await client.query('UPDATE erp.order_file_annotations SET archived_at=now() WHERE order_file_id=$1 AND archived_at IS NULL',[fileId])
     await audit(client,fileId,f.order_id,'confirm_version',actorId,`客户确认「${f.file_name}」v${f.version} 为生产版，确认人 ${input.confirmedBy}`)
   })
 }
