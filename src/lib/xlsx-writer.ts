@@ -157,13 +157,14 @@ export function columnName(index: number): string {
 }
 
 function stylesXml(moneyFormat: string): string {
-  const font = (inner: string) => `<font>${inner}<name val="Microsoft YaHei"/></font>`
+  // CT_Font 子元素顺序：name, b, color, sz（严格 Schema 校验顺序，写反 Excel 报错修复）
+  const font = (inner: string) => `<font><name val="Microsoft YaHei"/>${inner}</font>`
   const fonts = [
     font('<sz val="11"/>'),
     font('<b/><sz val="11"/>'),
-    font('<b/><sz val="16"/><color rgb="FF232C57"/>'),
-    font('<b/><sz val="11"/><color rgb="FFFFFFFF"/>'),
-    font('<sz val="9"/><color rgb="FF5A657D"/>'),
+    font('<b/><color rgb="FF232C57"/><sz val="16"/>'),
+    font('<b/><color rgb="FFFFFFFF"/><sz val="11"/>'),
+    font('<color rgb="FF5A657D"/><sz val="9"/>'),
   ]
   const fills = [
     '<fill><patternFill patternType="none"/></fill>',
@@ -256,9 +257,9 @@ function sheetXml(spec: XlsxWorkbookSpec): string {
 <cols>${cols}</cols>
 <sheetData>${rows}</sheetData>
 ${merges}
-<pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/>
 <pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/>
-<headerFooter><oddFooter><C>&amp;P / &amp;N</C></oddFooter></headerFooter>
+<pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/>
+<headerFooter><oddFooter>&amp;C&amp;P / &amp;N</oddFooter></headerFooter>
 ${spec.images.length > 0 ? '<drawing r:id="rId1"/>' : ''}
 </worksheet>`
 }

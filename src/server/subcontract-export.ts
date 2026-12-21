@@ -1,5 +1,6 @@
 import 'server-only'
 
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 
@@ -52,6 +53,7 @@ import {
   type DocxImageType,
 } from '@/lib/docx-image'
 import { query } from '@/lib/db'
+import { compressContractImage } from '@/server/contract-image-compress'
 import {
   buildXlsxBuffer,
   buildXlsxMultiBuffer,
@@ -506,6 +508,13 @@ async function resolveLineImages(
     if (!bytesCache.has(fileId)) bytesCache.set(fileId, await loadOrderFileImageBytes(orderId, fileId))
     return bytesCache.get(fileId) ?? null
   }
+  // 压缩结果按源字节哈希缓存：同一图片多行复用同一压缩副本，保住 Excel 去重
+  const compressCache = new Map<string, Awaited<ReturnType<typeof compressContractImage>>>()
+  const compressCached = async (data: Buffer) => {
+    const key = createHash('sha256').update(data).digest('hex')
+    if (!compressCache.has(key)) compressCache.set(key, await compressContractImage(data))
+    return compressCache.get(key) ?? null
+  }
   for (const ln of lines) {
     let note: string | null = null
     for (const cand of ln.imageCandidates) {
@@ -543,6 +552,22 @@ async function resolveLineImages(
       if (data.length > SUBCONTRACT_DOCX_IMAGE_MAX_BYTES) {
         note = '图片超过10MB，未嵌入'
         continue
+      }
+      // 所有合同图片强制压缩：转 RGB JPEG、宽≤600px（原图不动）；
+      // 压缩失败回退原图嵌入，不阻断导出
+      const compressed = await compressCached(data)
+      if (compressed) {
+        ln.image = {
+          data: compressed.data,
+          type: compressed.type,
+          widthPx: compressed.widthPx,
+          heightPx: compressed.heightPx,
+          alt: `${ln.productLabel} ${cand.alias}`,
+          sourceLabel: cand.fileName ?? cand.alias,
+        }
+        ln.imageUrl = cand.url ?? ln.imageUrl
+        ln.imageNote = null
+        break
       }
       const info = inspectDocxImage(data)
       if (!info) {

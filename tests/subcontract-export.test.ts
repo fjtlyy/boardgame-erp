@@ -228,7 +228,8 @@ describe('getSubContractPrintModel 产品行选图盒子优先卡牌说明书兜
 
     const withBoxFileModel = await getSubContractPrintModel('sc-1')
     expect(withBoxFileModel!.lines[0].imageUrl).toBe('/api/order-files/file-box-1/download')
-    expect(withBoxFileModel!.lines[0].image?.type).toBe('png')
+    // 合同图片强制压缩为 RGB JPEG（宽≤600，小图不放大）
+    expect(withBoxFileModel!.lines[0].image?.type).toBe('jpg')
     expect(withBoxFileModel!.lines[0].image?.widthPx).toBe(200)
     expect(withBoxFileModel!.lines[0].imageNote).toBeNull()
   })
