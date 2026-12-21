@@ -73,7 +73,7 @@ describe('订单文稿按游戏/部件归属', () => {
     expect(labels).not.toContain('游戏A·盒子缺打样稿件')
     expect(labels).toContain('游戏B·盒子缺打样稿件')
     const panel = readFileSync(join(__dirname, '..', 'src/app/(dashboard)/orders/[id]/OrderFilesPanel.tsx'), 'utf8')
-    expect(panel).toContain("category: 'sample_photo'")
+    expect(panel).toContain('visibleUploadCategories(filter)')
     expect(panel).toContain('missingByComponent')
     expect(panel).toContain('点此上传')
   })

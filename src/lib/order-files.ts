@@ -23,6 +23,7 @@ export const ORDER_FILE_CATEGORY_LABELS: Record<OrderFileCategory, string> = {
   other: '其他',
 }
 
+export function visibleUploadCategories(filter:'all'|OrderFileCategory):OrderFileCategory[]{return filter==='all'?[...ORDER_FILE_CATEGORIES]:[filter]}
 export function isOrderFileCategory(value: unknown): value is OrderFileCategory {
   return typeof value === 'string' && (ORDER_FILE_CATEGORIES as readonly string[]).includes(value)
 }

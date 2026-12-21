@@ -18,6 +18,7 @@ import {
   ORDER_FILE_CATEGORY_LABELS,
   formatFileSize,
   isPreviewableImage,
+  visibleUploadCategories,
   type OrderFileCategory,
 } from '@/lib/order-files'
 import { buildOrderFileTree, type OrderFileScopeOption } from '@/lib/order-file-scope'
@@ -380,7 +381,7 @@ export function OrderFilesPanel({
               <div key={option.componentId} id={`order-file-component-${option.componentId}`} className="space-y-2 rounded-md bg-muted/30 p-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-medium">{option.label}</span>
-                  {compMissing.map((c) => (
+                  {compMissing.filter((c)=>filter==='all'||c===filter).map((c) => (
                     <button key={c} type="button" title={`点击上传${ORDER_FILE_CATEGORY_LABELS[c]}到${option.label}`} onClick={() => pickFiles({ kind: 'component', option, category: c })}>
                       <Badge variant="outline" className="border-amber-500/50 text-amber-700 hover:bg-amber-500/10 dark:text-amber-400">
                         缺{ORDER_FILE_CATEGORY_LABELS[c]} · 点此上传
@@ -388,9 +389,7 @@ export function OrderFilesPanel({
                     </button>
                   ))}
                   <span className="ml-auto flex gap-2">
-                    {uploadButton({ kind: 'component', option, category: 'artwork' }, '上传印刷稿件')}
-                    {uploadButton({ kind: 'component', option, category: 'sample_photo' }, '上传打样稿件')}
-                    {category !== 'artwork' && category !== 'sample_photo' && uploadButton({ kind: 'component', option, category }, `上传${ORDER_FILE_CATEGORY_LABELS[category]}到${option.label}`)}
+                    {visibleUploadCategories(filter).map((c)=>(<span key={c}>{uploadButton({ kind: 'component', option, category: c }, `上传${ORDER_FILE_CATEGORY_LABELS[c]}`)}</span>))}
                   </span>
                 </div>
                 {renderGroups(compFiles)}
@@ -402,7 +401,7 @@ export function OrderFilesPanel({
         <section className="space-y-2 rounded-lg border p-3">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-semibold">整单文件（合同等）</h3>
-            <span className="ml-auto">{uploadButton({ kind: 'order' }, '上传整单文件')}</span>
+            {(filter==='all'||filter==='contract')&&<span className="ml-auto">{uploadButton({ kind: 'order', category: 'contract' }, '上传合同')}</span>}
           </div>
           {renderGroups(orderLevel)}
         </section>
@@ -431,7 +430,7 @@ export function OrderFilesPanel({
               >
                 指派所选 {selected.size} 组
               </Button>
-              {uploadButton({ kind: 'unassigned' }, '上传到未归属')}
+              {visibleUploadCategories(filter).map((c)=>(<span key={c}>{uploadButton({ kind: 'unassigned', category: c }, `上传${ORDER_FILE_CATEGORY_LABELS[c]}到未归属`)}</span>))}
             </div>
             {renderGroups([...unassigned, ...tree.orphan], true)}
           </section>
