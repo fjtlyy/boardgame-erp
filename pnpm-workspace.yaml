@@ -2,3 +2,7 @@ allowBuilds:
   esbuild: true
   sharp: true
   unrs-resolver: true
+
+overrides:
+  "pdfjs-dist>@napi-rs/canvas": "-"
+  "unpdf>@napi-rs/canvas": "-"

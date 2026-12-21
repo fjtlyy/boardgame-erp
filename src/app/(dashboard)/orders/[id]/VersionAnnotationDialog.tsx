@@ -1,5 +1,5 @@
 'use client'
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -12,6 +12,8 @@ import {
   zoomCompareAt,
   type CompareView,
 } from '@/lib/compare-zoom'
+import { containPageBox, paneToPagePoint, resolvePanePage } from '@/lib/compare-sharp'
+import { PdfSharpPage, type SharpPageMeta } from './PdfSharpPage'
 import type { OrderFileRow } from '@/server/order-files'
 
 type Data = { version: number; previous: { id: string; version: number } | null; annotations: FileAnnotation[] }
@@ -30,6 +32,13 @@ export function VersionAnnotationDialog({ file, isAdmin, previousVersion, label 
   const [body, setBody] = useState('')
   const [selected, setSelected] = useState<string | null>(null)
   const [layersOff, setLayersOff] = useState<Set<string>>(new Set())
+  const [metaPrev, setMetaPrev] = useState<SharpPageMeta | null>(null)
+  const [metaCurr, setMetaCurr] = useState<SharpPageMeta | null>(null)
+  const sameMeta = (a: SharpPageMeta | null, b: SharpPageMeta) =>
+    !!a && a.status === b.status && a.numPages === b.numPages && a.aspect === b.aspect
+    && a.actualPage === b.actualPage && a.capped === b.capped
+  const onMetaPrev = useCallback((m: SharpPageMeta) => setMetaPrev((prev) => (sameMeta(prev, m) ? prev : m)), [])
+  const onMetaCurr = useCallback((m: SharpPageMeta) => setMetaCurr((prev) => (sameMeta(prev, m) ? prev : m)), [])
 
   const load = useCallback(async () => {
     const r = await fetch(`/api/order-files/${file.id}/annotations`)
@@ -40,7 +49,14 @@ export function VersionAnnotationDialog({ file, isAdmin, previousVersion, label 
 
   const checklist = mergeDiffChecklist(file.diffSummary, data?.annotations ?? [], file.version)
   const layers = (file.diffSummary ?? []).filter((d) => d.kind === 'layers')
-  const rects = checklist.filter((i) => i.rect)
+  // 批注框只显示当前页的（坐标为页面坐标 0~1）；清单仍列全部，点击跳页
+  const rects = checklist.filter((i) => i.rect && i.page === page)
+  const totalPages = Math.max(metaCurr?.numPages ?? 0, metaPrev?.numPages ?? 0) || null
+  const prevClamped = data?.previous ? resolvePanePage(page, metaPrev?.numPages).clamped : false
+  const currClamped = resolvePanePage(page, metaCurr?.numPages).clamped
+  const sharpFallback = interact !== 'pdf'
+    && (metaCurr?.status === 'fallback' || (!!data?.previous && metaPrev?.status === 'fallback'))
+  const sharpCapped = metaCurr?.capped || metaPrev?.capped
 
   async function save() {
     if (!draft) { toast.error('先在右侧稿件上框选/点选位置'); return }
@@ -90,23 +106,41 @@ export function VersionAnnotationDialog({ file, isAdmin, previousVersion, label 
               {interact === 'pdf' && '内嵌查看器可翻页缩放，批注框暂时隐藏；切回移动查看恢复'}
             </span>
           </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <Button size="sm" variant="outline" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>上一页</Button>
+            <label>第 <input type="number" min={1} value={page} onChange={(e) => setPage(Math.max(1, Number(e.target.value) || 1))} className="w-14 rounded border px-1 py-0.5" /> 页{totalPages ? ` / 共 ${totalPages} 页` : ''}</label>
+            <Button size="sm" variant="outline" disabled={!!totalPages && page >= totalPages} onClick={() => setPage((p) => p + 1)}>下一页</Button>
+            <span className="text-muted-foreground">左右同步翻页，只高清渲染当前页；放大停稳后按倍率重绘，不失真</span>
+            {prevClamped && <span className="text-amber-600">上一版共 {metaPrev?.numPages} 页，不足当前页，显示其最后一页</span>}
+            {currClamped && <span className="text-amber-600">本版共 {metaCurr?.numPages} 页，不足当前页，显示其最后一页</span>}
+            {sharpFallback && <span className="text-amber-600">该文件无法高清渲染（可能非 PDF 兼容），已回退内嵌预览，放大可能模糊</span>}
+            {sharpCapped && <span className="text-amber-600">已达画布像素上限，当前倍率清晰度封顶</span>}
+          </div>
           {mode === 'side'
             ? (
               <div className="flex gap-3">
                 {data?.previous
-                  ? <ComparePane label={`上一版 v${data.previous.version}`} annotatable={false} interact={interact} view={view} onView={setView} rects={rects} selected={selected} onSelect={setSelected} draft={null} onDraft={setDraft}>
-                      <iframe src={`/api/order-files/${data.previous.id}/download`} title={`上一版 v${data.previous.version}`} className={`h-full w-full ${interact === 'pdf' ? '' : 'pointer-events-none'}`} />
+                  ? <ComparePane label={`上一版 v${data.previous.version}`} annotatable={false} interact={interact} view={view} onView={setView} rects={rects} selected={selected} onSelect={setSelected} draft={null} onDraft={setDraft} aspect={metaPrev?.status === 'ready' ? metaPrev.aspect : null}>
+                      {interact === 'pdf' || metaPrev?.status === 'fallback'
+                        ? <iframe src={`/api/order-files/${data.previous.id}/download`} title={`上一版 v${data.previous.version}`} className={`h-full w-full ${interact === 'pdf' ? '' : 'pointer-events-none'}`} />
+                        : <PdfSharpPage fileId={data.previous.id} page={page} viewScale={view.scale} onMeta={onMetaPrev} />}
                     </ComparePane>
                   : <div className="flex-1 rounded border p-4 text-xs text-muted-foreground">无上一版可对照</div>}
-                <ComparePane label={`本版 v${file.version}`} annotatable interact={interact} view={view} onView={setView} rects={rects} selected={selected} onSelect={setSelected} draft={draft} onDraft={setDraft}>
-                  <iframe src={`/api/order-files/${file.id}/download`} title={`本版 v${file.version}`} className={`h-full w-full ${interact === 'pdf' ? '' : 'pointer-events-none'}`} />
+                <ComparePane label={`本版 v${file.version}`} annotatable interact={interact} view={view} onView={setView} rects={rects} selected={selected} onSelect={setSelected} draft={draft} onDraft={setDraft} aspect={metaCurr?.status === 'ready' ? metaCurr.aspect : null}>
+                  {interact === 'pdf' || metaCurr?.status === 'fallback'
+                    ? <iframe src={`/api/order-files/${file.id}/download`} title={`本版 v${file.version}`} className={`h-full w-full ${interact === 'pdf' ? '' : 'pointer-events-none'}`} />
+                    : <PdfSharpPage fileId={file.id} page={page} viewScale={view.scale} onMeta={onMetaCurr} />}
                 </ComparePane>
               </div>
             )
             : (
-              <ComparePane label={`叠加：上一版${data?.previous ? ` v${data.previous.version}` : ''} + 本版 v${file.version}`} annotatable interact={interact} view={view} onView={setView} rects={rects} selected={selected} onSelect={setSelected} draft={draft} onDraft={setDraft}>
-                {data?.previous && <iframe src={`/api/order-files/${data.previous.id}/download`} title="上一版叠加" className={`absolute inset-0 h-full w-full ${interact === 'pdf' ? '' : 'pointer-events-none'}`} />}
-                <iframe src={`/api/order-files/${file.id}/download`} title="本版叠加" className={`absolute inset-0 h-full w-full bg-white ${interact === 'pdf' ? '' : 'pointer-events-none'}`} style={{ opacity: data?.previous ? opacity : 1 }} />
+              <ComparePane label={`叠加：上一版${data?.previous ? ` v${data.previous.version}` : ''} + 本版 v${file.version}`} annotatable interact={interact} view={view} onView={setView} rects={rects} selected={selected} onSelect={setSelected} draft={draft} onDraft={setDraft} aspect={metaCurr?.status === 'ready' ? metaCurr.aspect : null}>
+                {data?.previous && (interact === 'pdf' || metaPrev?.status === 'fallback'
+                  ? <iframe src={`/api/order-files/${data.previous.id}/download`} title="上一版叠加" className={`absolute inset-0 h-full w-full ${interact === 'pdf' ? '' : 'pointer-events-none'}`} />
+                  : <PdfSharpPage fileId={data.previous.id} page={page} viewScale={view.scale} onMeta={onMetaPrev} />)}
+                {interact === 'pdf' || metaCurr?.status === 'fallback'
+                  ? <iframe src={`/api/order-files/${file.id}/download`} title="本版叠加" className={`absolute inset-0 h-full w-full bg-white ${interact === 'pdf' ? '' : 'pointer-events-none'}`} style={{ opacity: data?.previous ? opacity : 1 }} />
+                  : <PdfSharpPage fileId={file.id} page={page} viewScale={view.scale} onMeta={onMetaCurr} style={{ opacity: data?.previous ? opacity : 1 }} />}
               </ComparePane>
             )}
           {layers.length > 0 && (
@@ -146,12 +180,13 @@ export function VersionAnnotationDialog({ file, isAdmin, previousVersion, label 
 type ChecklistItem = ReturnType<typeof mergeDiffChecklist>[number]
 
 /**
- * 单个对照窗格：变换层包住内嵌 PDF 与批注框一起缩放平移。
- * 左右窗格与叠加窗格共用父级同一份 view，缩放/移动天然同步。
- * 内嵌查看器本身无法被外部控制缩放，故用 CSS transform 做局部放大
- * （不重新下载/渲染文件，大文件也不全量载入）；查看器模式放行翻页。
+ * 单个对照窗格：变换层包住高清画布（或回退内嵌 PDF）与批注框一起缩放平移。
+ * 左右窗格与叠加窗格共用父级同一份 view，缩放/移动天然同步；
+ * 缩放停稳后 PdfSharpPage 按倍率重绘当前页，变换层只做过程预览。
+ * 批注坐标为页面坐标，批注层定位在页面 contain 盒上（aspect 未知时整窗格，
+ * 兼容旧整窗格坐标）；查看器模式放行内嵌翻页。
  */
-function ComparePane({ label, annotatable, interact, view, onView, rects, selected, onSelect, draft, onDraft, children }: {
+function ComparePane({ label, annotatable, interact, view, onView, rects, selected, onSelect, draft, onDraft, aspect, children }: {
   label: string
   annotatable: boolean
   interact: InteractMode
@@ -162,8 +197,25 @@ function ComparePane({ label, annotatable, interact, view, onView, rects, select
   onSelect: (key: string) => void
   draft: AnnotationRect | null
   onDraft: (draft: AnnotationRect | null) => void
+  aspect: number | null
   children: React.ReactNode
 }) {
+  const paneRef = useRef<HTMLDivElement>(null)
+  const [paneSize, setPaneSize] = useState({ w: 0, h: 0 })
+  useEffect(() => {
+    const el = paneRef.current
+    if (!el) return
+    const ro = new ResizeObserver(() => {
+      const r = el.getBoundingClientRect()
+      setPaneSize((prev) => (Math.abs(prev.w - r.width) > 1 || Math.abs(prev.h - r.height) > 1 ? { w: r.width, h: r.height } : prev))
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  const pageBox = containPageBox(paneSize.w, paneSize.h, aspect)
+  // 窗格坐标 → 页面坐标：先逆变换层，再逆页面 contain 盒
+  const toPagePoint = (el: HTMLElement, clientX: number, clientY: number) =>
+    paneToPagePoint(pageBox, screenToContent(view, panePoint(el, clientX, clientY)))
   const dragStart = useRef<{ x: number; y: number } | null>(null)
   const pointers = useRef(new Map<number, { x: number; y: number }>())
   const movedPx = useRef(0)
@@ -190,7 +242,7 @@ function ComparePane({ label, annotatable, interact, view, onView, rects, select
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
     movedPx.current = 0
     if (interact === 'annotate' && annotatable && pointers.current.size === 1) {
-      const c = screenToContent(view, panePoint(e.currentTarget, e.clientX, e.clientY))
+      const c = toPagePoint(e.currentTarget, e.clientX, e.clientY)
       dragStart.current = { x: clamp01(c.x), y: clamp01(c.y) }
       onDraft({ ...dragStart.current, w: 0.01, h: 0.01 })
     }
@@ -218,7 +270,7 @@ function ComparePane({ label, annotatable, interact, view, onView, rects, select
     const dx = e.clientX - before.x; const dy = e.clientY - before.y
     movedPx.current += Math.abs(dx) + Math.abs(dy)
     if (interact === 'annotate' && annotatable && dragStart.current) {
-      const c = screenToContent(view, panePoint(el, e.clientX, e.clientY))
+      const c = toPagePoint(el, e.clientX, e.clientY)
       const cx = clamp01(c.x); const cy = clamp01(c.y)
       onDraft({
         x: Math.min(dragStart.current.x, cx),
@@ -242,7 +294,7 @@ function ComparePane({ label, annotatable, interact, view, onView, rects, select
   return (
     <div className="min-w-0 flex-1">
       <p className="mb-1 text-xs font-medium">{label}</p>
-      <div ref={wheelRef}
+      <div ref={(el) => { paneRef.current = el; wheelRef(el) }}
         className="relative h-[52vh] touch-none select-none overflow-hidden rounded border bg-white"
         onPointerDown={handleDown}
         onPointerMove={handleMove}
@@ -251,7 +303,8 @@ function ComparePane({ label, annotatable, interact, view, onView, rects, select
         <div className="absolute inset-0 origin-top-left" style={{ transform }}>
           {children}
           {/* 批注框在变换层内百分比定位，随缩放平移自动跟随 */}
-          <div className={`absolute inset-0 ${interact === 'pdf' ? 'pointer-events-none opacity-0' : ''} ${interact === 'annotate' && annotatable ? 'cursor-crosshair' : interact === 'move' ? 'cursor-grab active:cursor-grabbing' : ''}`}>
+          <div className={`absolute ${interact === 'pdf' ? 'pointer-events-none opacity-0' : ''} ${interact === 'annotate' && annotatable ? 'cursor-crosshair' : interact === 'move' ? 'cursor-grab active:cursor-grabbing' : ''}`}
+            style={{ left: `${pageBox.x * 100}%`, top: `${pageBox.y * 100}%`, width: `${pageBox.w * 100}%`, height: `${pageBox.h * 100}%` }}>
             {rects.map((i) => (
               <button key={i.key} type="button" title={`${SOURCE_LABELS[i.source]}：${i.label}`}
                 onClick={() => { if (movedPx.current > 4) return; onSelect(i.key) }}
