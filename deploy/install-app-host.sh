@@ -168,6 +168,9 @@ ensure_env() { # $1=key $2=value
 }
 ensure_env ERP_FILE_STORE_DIR "$FILE_STORE_DIR"
 ensure_env ERP_FILE_MAX_MB 500
+ensure_env ERP_NAS_FILE_DIR "$NAS_MOUNT/erp-files"
+ensure_env ERP_NAS_FILE_MAX_MB 20480
+mountpoint -q "$NAS_MOUNT" 2>/dev/null && mkdir -p "$NAS_MOUNT/erp-files" || true
 ensure_env BACKUP_NAS_TARGET "$NAS_MOUNT"
 ensure_env BACKUP_OFFSITE_REQUIRED 1
 chmod 600 "$ENV_FILE"; chown "$APP_USER:$APP_USER" "$ENV_FILE"

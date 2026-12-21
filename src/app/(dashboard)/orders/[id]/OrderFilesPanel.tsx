@@ -308,7 +308,7 @@ export function OrderFilesPanel({
         <CardTitle className="text-base">订单文稿（按游戏 / 部件）</CardTitle>
         <CardDescription>
           每个游戏的盒子、卡牌、说明书等部件各有独立文稿与版本链；在部件行上传自动归属，不用手选。
-          合同等整单文件放整单组；旧文件在未归属组可勾选批量指派。单文件上限 50MB，删除与回滚仅管理员。
+          合同等整单文件放整单组；旧文件在未归属组可勾选批量指派。单文件 500MB 内服务器，超过 500MB 自动转存 NAS 并按客户/订单/游戏/部件规划目录；删除与回滚仅管理员。
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">

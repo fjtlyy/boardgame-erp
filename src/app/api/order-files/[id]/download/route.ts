@@ -4,7 +4,7 @@ import { isAiFileName, isPdfCompatibleHead, isPreviewableImage, parseRange } fro
 import { logServerError } from '@/lib/server-errors'
 import { getCurrentUser } from '@/server/auth'
 import { downloadOrderFile } from '@/server/order-files'
-import { readFromStore } from '@/server/order-file-storage'
+import { readStored } from '@/server/order-file-storage'
 
 export const dynamic = 'force-dynamic'
 
@@ -39,7 +39,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
       let head: Uint8Array
       if ('stream' in file) {
         const chunks: Buffer[] = []
-        for await (const c of readFromStore(file.storagePath, { start: 0, end: 4 })) chunks.push(Buffer.from(c as Buffer))
+        for await (const c of readStored(file.storagePath,file.storageKind, { start: 0, end: 4 })) chunks.push(Buffer.from(c as Buffer))
         head = Buffer.concat(chunks)
       } else head = file.buffer.subarray(0, 5)
       if (isPdfCompatibleHead(head)) mimeType = 'application/pdf'
@@ -70,7 +70,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
       headers['Content-Range'] = `bytes ${range.start}-${range.end}/${size}`
       headers['Content-Length'] = String(range.end - range.start + 1)
       const body = 'stream' in file
-        ? (readFromStore(file.storagePath, range) as unknown as BodyInit)
+        ? (readStored(file.storagePath,file.storageKind, range) as unknown as BodyInit)
         : new Uint8Array(file.buffer.subarray(range.start, range.end + 1))
       return new NextResponse(body, { status: 206, headers })
     }

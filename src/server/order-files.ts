@@ -7,7 +7,7 @@ import type { PoolClient } from 'pg'
 import { query, withTransaction } from '@/lib/db'
 import { recordEntityAudit } from './entity-audit'
 import { buildDiff, aiSummarizeDiff } from './print-file-diff'
-import { deleteStored, fileStoreDir, maxFileBytes, readFromStore, writeToStore } from './order-file-storage'
+import { deleteStored, fileStoreDir, maxFileBytes, moveStoredWithinNas, nasMaxFileBytes, planNasRelPath, readFromStore, readStored, writeToStore, type StoredKind } from './order-file-storage'
 import { Readable } from 'node:stream'
 import { containsLikePattern } from '@/lib/like-pattern'
 import {
@@ -470,14 +470,15 @@ export async function uploadOrderFiles(input: {
 
 
 // 分片落盘后登记：不把整文件读进内存；大文件差异检测跳过并注明
-export async function registerStoredOrderFile(input:{orderId:string;category:OrderFileCategory;productName?:string|null;componentId?:string|null;note?:string|null;fileName:string;mimeType:string;size:number;sha256:string;head:Buffer;storagePath:string;actorId:string}):Promise<UploadResult>{
-  const meta=validateOrderFileMeta({fileName:input.fileName,mimeType:input.mimeType,sizeBytes:input.size,maxBytes:maxFileBytes()})
-  if(!meta.ok){await deleteStored(input.storagePath);throw new OrderFileError(meta.error,422)}
-  if(!validateFileSignature(meta.extension,input.head)){await deleteStored(input.storagePath);throw new OrderFileError(`文件内容与扩展名 .${meta.extension} 不符，已拒绝`,422)}
+export async function registerStoredOrderFile(input:{orderId:string;category:OrderFileCategory;productName?:string|null;componentId?:string|null;note?:string|null;fileName:string;mimeType:string;size:number;sha256:string;head:Buffer;storagePath:string;storageKind?:StoredKind;actorId:string}):Promise<UploadResult>{
+  const storageKind=input.storageKind??'disk';let finalPath=input.storagePath
+  const meta=validateOrderFileMeta({fileName:input.fileName,mimeType:input.mimeType,sizeBytes:input.size,maxBytes:storageKind==='nas'?nasMaxFileBytes():maxFileBytes()})
+  if(!meta.ok){await deleteStored(input.storagePath,storageKind);throw new OrderFileError(meta.error,422)}
+  if(!validateFileSignature(meta.extension,input.head)){await deleteStored(input.storagePath,storageKind);throw new OrderFileError(`文件内容与扩展名 .${meta.extension} 不符，已拒绝`,422)}
   const fileName=sanitizeFileName(input.fileName);const isArtwork=input.category==='artwork'
   try{
   return await withTransaction(async(client)=>{
-    const order=await client.query<{id:string;components:{items?:BomComponentLike[]}}>('SELECT id,components FROM erp.orders WHERE id=$1 FOR UPDATE',[input.orderId])
+    const order=await client.query<{id:string;code:string;customer_name:string;components:{items?:BomComponentLike[]}}>("SELECT o.id,o.code,c.name AS customer_name,o.components FROM erp.orders o JOIN erp.customers c ON c.id=o.customer_id WHERE o.id=$1 FOR UPDATE OF o",[input.orderId])
     if(!order.rows[0])throw new OrderFileError('订单不存在',404)
     const scopeOptions=scopeOptionsFromBom(order.rows[0].components?.items??[]);let scope:OrderFileScopeOption|null=null
     if(input.componentId){scope=scopeOptions.find(o=>o.componentId===input.componentId)??null;if(!scope)throw new OrderFileError('所选部件不属于该订单',422)}
@@ -487,24 +488,25 @@ export async function registerStoredOrderFile(input:{orderId:string;category:Ord
       `SELECT id,version_group_id,version,sha256,is_current FROM erp.order_files WHERE order_id=$1 AND category=$2 AND deleted_at IS NULL AND lower(regexp_replace(file_name,'\s+',' ','g'))=$3 AND COALESCE(product_name,'')=COALESCE($4,'') AND COALESCE(component_id,'')=COALESCE($5,'') ORDER BY version`,
       [input.orderId,input.category,normalizeFileNameKey(fileName),productName,input.componentId??null])
     const plan=planNextVersion(existing.rows.map(r=>({version:r.version,sha256:r.sha256,isCurrent:r.is_current})),input.sha256)
-    if(plan.action==='duplicate'){const cur=existing.rows.find(r=>r.is_current)!;return{fileName,id:cur.id,version:cur.version,duplicate:true}}
+    if(plan.action==='duplicate'){await deleteStored(input.storagePath,storageKind);const cur=existing.rows.find(r=>r.is_current)!;return{fileName,id:cur.id,version:cur.version,duplicate:true}}
     const groupId=plan.action==='new_group'?randomUUID():existing.rows[0].version_group_id
     if(plan.action==='new_version'&&!isArtwork)await client.query('UPDATE erp.order_files SET is_current=false WHERE version_group_id=$1 AND deleted_at IS NULL',[groupId])
     const diff=isArtwork?(isAiFileName(fileName)&&!isPdfCompatibleHead(input.head)?[{kind:'unsupported_ai',label:'AI 非 PDF 兼容版，未做内容差异检测',detail:'此 .ai 未勾选「创建 PDF 兼容文件」，未检测不等于无更改；请另存 PDF 兼容版重新上传，或人工核对'}]:[{kind:'large_file',label:'大文件未做内容差异检测',detail:'分片上传文件超过内存检测阈值，未检测不等于无更改，请人工核对条码/颜色'}]):null
+    if(storageKind==='nas'){finalPath=await moveStoredWithinNas(input.storagePath,planNasRelPath({customerName:order.rows[0].customer_name,orderCode:order.rows[0].code,productName,componentLabel:scope?.label??null,category:input.category,version:plan.version,fileName}))}
     const ins=await client.query<{id:string}>(
       `INSERT INTO erp.order_files (order_id,version_group_id,version,is_current,category,product_group,product_name,component_id,component_type,component_label,file_name,mime_type,size_bytes,sha256,content,note,uploaded_by,version_status,change_note,storage_kind,storage_path,diff_summary)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NULL,$15,$16,$17,$18,'disk',$19,$20) RETURNING id`,
-      [input.orderId,groupId,plan.version,!isArtwork,input.category,scope?.productGroup??null,productName,input.componentId??null,scope?.componentType??null,scope?.label??null,fileName,meta.mimeType,input.size,input.sha256,input.note??null,input.actorId,isArtwork?'draft':'confirmed',input.note??null,input.storagePath,diff?JSON.stringify(diff):null])
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NULL,$15,$16,$17,$18,$21,$19,$20) RETURNING id`,
+      [input.orderId,groupId,plan.version,!isArtwork,input.category,scope?.productGroup??null,productName,input.componentId??null,scope?.componentType??null,scope?.label??null,fileName,meta.mimeType,input.size,input.sha256,input.note??null,input.actorId,isArtwork?'draft':'confirmed',input.note??null,finalPath,diff?JSON.stringify(diff):null,storageKind])
     await audit(client,ins.rows[0].id,input.orderId,'upload',input.actorId,`分片上传${ORDER_FILE_CATEGORY_LABELS[input.category]}「${fileName}」v${plan.version}`)
     return{fileName,id:ins.rows[0].id,version:plan.version,duplicate:false}
-  })}catch(e){await deleteStored(input.storagePath);throw e}
+  })}catch(e){await deleteStored(finalPath,storageKind);if(finalPath!==input.storagePath)await deleteStored(input.storagePath,storageKind);throw e}
 }
 
 // ─── 下载（登录可用，引用行解析到实体字节）──────────────────────────────────
 
 export async function downloadOrderFile(
   fileId: string,
-): Promise<{ buffer: Buffer; fileName: string; mimeType: string } | { stream: ReturnType<typeof readFromStore>; storagePath: string; fileName: string; mimeType: string; sizeBytes: number } | null> {
+): Promise<{ buffer: Buffer; fileName: string; mimeType: string } | { stream: ReturnType<typeof readFromStore>; storagePath: string; storageKind: StoredKind; fileName: string; mimeType: string; sizeBytes: number } | null> {
   let currentId: string | null = fileId
   // 引用链至多跟随 10 跳，防环
   for (let hop = 0; hop < 10 && currentId; hop++) {
@@ -516,8 +518,9 @@ export async function downloadOrderFile(
       )
     const row = r.rows[0]
     if (!row || row.deleted_at) return null
-    if (row.storage_kind === 'disk' && row.storage_path) {
-      return { stream: readFromStore(row.storage_path), storagePath: row.storage_path, fileName: row.file_name, mimeType: row.mime_type, sizeBytes: Number(row.size_bytes) }
+    if ((row.storage_kind === 'disk' || row.storage_kind === 'nas') && row.storage_path) {
+      const kind=row.storage_kind as StoredKind
+      return { stream: readStored(row.storage_path,kind), storagePath: row.storage_path, storageKind: kind, fileName: row.file_name, mimeType: row.mime_type, sizeBytes: Number(row.size_bytes) }
     }
     if (row.content) {
       return { buffer: row.content, fileName: row.file_name, mimeType: row.mime_type }
