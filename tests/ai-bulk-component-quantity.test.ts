@@ -7,6 +7,7 @@ import {
   findBulkQuantityHits,
   parseBulkComponentQuantity,
   quantityDistribution,
+  scaleAllocatedPieces,
   type BulkOrderInput,
 } from '@/lib/ai-bulk-component-quantity'
 import { AiActionProposalSchema } from '@/lib/ai-actions'
@@ -184,5 +185,12 @@ describe('确认卡与权限登记', () => {
     const executor = readFileSync(join(process.cwd(), 'src/server/mobile-actions.ts'), 'utf8')
     expect(executor).toContain("action.type === 'bulk_update_component_quantity'")
     expect(executor).toContain('await requireAdmin()')
+  })
+})
+
+describe('scaleAllocatedPieces 子合同分配跟随每套量', () => {
+  it('151→152 时套数不变', () => {
+    expect(scaleAllocatedPieces(9024 * 151, 151, 152)).toBe(9024 * 152)
+    expect(scaleAllocatedPieces(9024 * 151, 151, 150)).toBe(9024 * 150)
   })
 })

@@ -708,11 +708,25 @@ describe('子合同 Excel 合同导出', () => {
     expect(sheet3).toContain('合同编号：SUB-2026-011')
     expect(sheet2).toMatch(/<f>SUM\(G\d+:G\d+\)<\/f>/)
     expect(sheet3).toMatch(/<f>ROUND\(D\d+\*F\d+,2\)<\/f>/)
-    // 图片：第一合同 2 张 + 第二合同 1 张，media 全局编号不串表
+    // 图片：第二合同与第一合同共用同一张图，media 只存一份不重复嵌入
     const media = [...entries.keys()].filter((k) => k.startsWith('xl/media/'))
-    expect(media).toHaveLength(3)
+    expect(media).toHaveLength(2)
     expect(entries.has('xl/drawings/drawing2.xml')).toBe(true)
     expect(entries.has('xl/drawings/drawing3.xml')).toBe(true)
+  })
+
+  it('同一图片多行引用只存一份 media，锚点齐全', () => {
+    const repeated = {
+      ...model,
+      lines: [model.lines[0], model.lines[0], model.lines[0]],
+    }
+    const buf = buildSubContractXlsxBuffer(repeated)
+    const entries = readZipEntries(buf)
+    const media = [...entries.keys()].filter((k) => k.startsWith('xl/media/'))
+    expect(media).toHaveLength(1)
+    const drawing = entries.get('xl/drawings/drawing1.xml')?.toString('utf8') ?? ''
+    expect(drawing.match(/<xdr:twoCellAnchor/g)).toHaveLength(3)
+    expect(drawing.match(/r:embed="rId1"/g)).toHaveLength(3)
   })
 
   it('系统合同金额与明细合计不一致时明确提示', () => {

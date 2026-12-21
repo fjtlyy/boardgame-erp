@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 /**
  * 最小 XLSX（OOXML）写入器：项目无 xlsx/exceljs 依赖，现有 Excel 导出是
  * SpreadsheetML（.xls）且无法嵌入图片。合同 Excel 需要真实图片、公式与
@@ -261,12 +263,12 @@ ${spec.images.length > 0 ? '<drawing r:id="rId1"/>' : ''}
 </worksheet>`
 }
 
-function drawingXml(images: XlsxImage[]): string {
+function drawingXml(images: Array<XlsxImage & { relId: number }>): string {
   const anchors = images
     .map((img, i) => {
       const from = `<xdr:from><xdr:col>${img.col}</xdr:col><xdr:colOff>${img.offsetXEmu}</xdr:colOff><xdr:row>${img.row}</xdr:row><xdr:rowOff>${img.offsetYEmu}</xdr:rowOff></xdr:from>`
       const to = `<xdr:to><xdr:col>${img.col}</xdr:col><xdr:colOff>${img.offsetXEmu + img.widthEmu}</xdr:colOff><xdr:row>${img.row}</xdr:row><xdr:rowOff>${img.offsetYEmu + img.heightEmu}</xdr:rowOff></xdr:to>`
-      return `<xdr:twoCellAnchor editAs="oneCell">${from}${to}<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="${i + 2}" name="产品图片${i + 1}" descr="${escapeXml(img.alt)}"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId${i + 1}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${img.widthEmu}" cy="${img.heightEmu}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:twoCellAnchor>`
+      return `<xdr:twoCellAnchor editAs="oneCell">${from}${to}<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="${i + 2}" name="产品图片${i + 1}" descr="${escapeXml(img.alt)}"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId${img.relId}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${img.widthEmu}" cy="${img.heightEmu}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:twoCellAnchor>`
     })
     .join('')
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -328,12 +330,28 @@ export function buildXlsxMultiBuffer(specs: XlsxWorkbookSpec[]): Buffer {
     { name: 'xl/styles.xml', data: Buffer.from(stylesXml(moneyFormat), 'utf8') },
   ]
 
+  // 同一图片被多行/多表引用时只存一份 media（整套外发每行都借盒图，
+  // 原样重复嵌入会把合同 Excel 撑到几十 MB，手机 Excel/WPS 打开报错）。
+  const mediaByHash = new Map<string, string>()
   let mediaSeq = 0
   specs.forEach((spec, sheetIdx) => {
     const n = sheetIdx + 1
     entries.push({ name: `xl/worksheets/sheet${n}.xml`, data: Buffer.from(sheetXml(spec), 'utf8') })
     if (spec.images.length === 0) return
-    const mediaNames = spec.images.map((img) => `image${++mediaSeq}.${img.type}`)
+    const relIdByMedia = new Map<string, number>()
+    const sheetMedia: Array<{ name: string; data: Buffer }> = []
+    const imagesWithRel = spec.images.map((img) => {
+      const hash = createHash('sha256').update(img.data).digest('hex') + img.type
+      let name = mediaByHash.get(hash)
+      if (!name) {
+        name = `image${++mediaSeq}.${img.type}`
+        mediaByHash.set(hash, name)
+        sheetMedia.push({ name, data: img.data })
+      }
+      let relId = relIdByMedia.get(name)
+      if (!relId) { relId = relIdByMedia.size + 1; relIdByMedia.set(name, relId) }
+      return { ...img, relId, mediaName: name }
+    })
     entries.push(
       {
         name: `xl/worksheets/_rels/sheet${n}.xml.rels`,
@@ -343,21 +361,21 @@ export function buildXlsxMultiBuffer(specs: XlsxWorkbookSpec[]): Buffer {
           'utf8',
         ),
       },
-      { name: `xl/drawings/drawing${n}.xml`, data: Buffer.from(drawingXml(spec.images), 'utf8') },
+      { name: `xl/drawings/drawing${n}.xml`, data: Buffer.from(drawingXml(imagesWithRel), 'utf8') },
       {
         name: `xl/drawings/_rels/drawing${n}.xml.rels`,
         data: Buffer.from(
           `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${spec.images
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${[...relIdByMedia.entries()]
             .map(
-              (img, i) =>
-                `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${mediaNames[i]}"/>`,
+              ([name, relId]) =>
+                `<Relationship Id="rId${relId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${name}"/>`,
             )
             .join('')}</Relationships>`,
           'utf8',
         ),
       },
-      ...spec.images.map((img, i) => ({ name: `xl/media/${mediaNames[i]}`, data: img.data })),
+      ...sheetMedia.map((m) => ({ name: `xl/media/${m.name}`, data: m.data })),
     )
   })
 

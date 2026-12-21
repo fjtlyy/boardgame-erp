@@ -240,3 +240,19 @@ export function quantityDistribution(
     }))
     .sort((a, b) => a.quantity - b.quantity)
 }
+
+/**
+ * 每套数量变化时子合同已分配件数跟随：分配存的是件数（套数×每套量），
+ * 只改每套量不改分配，导出套数=floor(分配/新每套量)会被算小/算大。
+ * 分配整除旧每套量时按套数缩放；有余数（部分分配）按比例取整并保留余数信息由调用方提示。
+ */
+export function scaleAllocatedPieces(
+  allocatedPieces: number,
+  oldPerSet: number,
+  newPerSet: number,
+): number {
+  if (oldPerSet <= 0 || newPerSet <= 0 || allocatedPieces <= 0) return allocatedPieces
+  const sets = Math.floor(allocatedPieces / oldPerSet)
+  const remainder = allocatedPieces - sets * oldPerSet
+  return sets * newPerSet + Math.round((remainder / oldPerSet) * newPerSet)
+}

@@ -501,6 +501,11 @@ async function resolveLineImages(
   orderId: string,
   lines: SubContractPrintLine[],
 ): Promise<SubContractPrintLine[]> {
+  const bytesCache = new Map<string, Buffer | null>()
+  const loadCached = async (fileId: string) => {
+    if (!bytesCache.has(fileId)) bytesCache.set(fileId, await loadOrderFileImageBytes(orderId, fileId))
+    return bytesCache.get(fileId) ?? null
+  }
   for (const ln of lines) {
     let note: string | null = null
     for (const cand of ln.imageCandidates) {
@@ -510,7 +515,7 @@ async function resolveLineImages(
           note = '图片超过10MB，未嵌入'
           continue
         }
-        data = await loadOrderFileImageBytes(orderId, cand.fileId)
+        data = await loadCached(cand.fileId)
         if (!data) {
           note = '图片文件读取失败'
           continue
@@ -518,7 +523,7 @@ async function resolveLineImages(
       } else if (cand.url) {
         const internalId = parseInternalOrderFileId(cand.url)
         if (internalId) {
-          data = await loadOrderFileImageBytes(orderId, internalId)
+          data = await loadCached(internalId)
           if (!data) {
             note = '图片文件读取失败'
             continue

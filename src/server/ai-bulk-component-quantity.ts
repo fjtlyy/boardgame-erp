@@ -6,6 +6,7 @@ import {
   BULK_KIND_UNITS,
   findBulkQuantityHits,
   quantityDistribution,
+  scaleAllocatedPieces,
   type BulkComponentQuantityRequest,
   type BulkOrderInput,
 } from '@/lib/ai-bulk-component-quantity'
@@ -368,19 +369,37 @@ export async function executeBulkQuantityUpdate(input: {
       const bomById = new Map(
         prep.itemsWithIds.map((it) => [it.id, bomPiecesForComponentItem(it)]),
       )
-      const alloc = await client.query<{ component_id: string; qty: string }>(
-        `SELECT sci.component_id, SUM(sci.allocated_quantity)::text AS qty
+      // 子合同分配存件数（套数×每套量）：命中部件的分配按新每套量缩放，
+      // 套数不变；不缩放的话导出套数会被 floor(分配/新量) 算错。
+      const allocItems = await client.query<{
+        id: string
+        component_id: string
+        allocated_quantity: number
+      }>(
+        `SELECT sci.id, sci.component_id, sci.allocated_quantity
          FROM erp.sub_contract_items sci
          JOIN erp.sub_contracts sc ON sc.id = sci.sub_contract_id
-         WHERE sci.order_id = $1 AND sc.status <> 'cancelled'
-         GROUP BY sci.component_id`,
+         WHERE sci.order_id = $1 AND sc.status <> 'cancelled'`,
         [orderId],
       )
-      for (const a of alloc.rows) {
-        const cap = bomById.get(a.component_id)
-        if (cap !== undefined && Number(a.qty) > cap) {
+      const allocByComponent = new Map<string, number>()
+      for (const a of allocItems.rows) {
+        const next = hitIds.has(a.component_id)
+          ? scaleAllocatedPieces(a.allocated_quantity, p.oldQuantity, p.newQuantity)
+          : a.allocated_quantity
+        if (next !== a.allocated_quantity) {
+          await client.query(
+            `UPDATE erp.sub_contract_items SET allocated_quantity = $2 WHERE id = $1`,
+            [a.id, next],
+          )
+        }
+        allocByComponent.set(a.component_id, (allocByComponent.get(a.component_id) ?? 0) + next)
+      }
+      for (const [componentId, qty] of allocByComponent) {
+        const cap = bomById.get(componentId)
+        if (cap !== undefined && qty > cap) {
           throw new Error(
-            `订单 ${row.code} 拆单已分配 ${a.qty} 件超过改后上限 ${cap} 件，整批未修改；请先调整拆单再改${label}数量`,
+            `订单 ${row.code} 拆单已分配 ${qty} 件超过改后上限 ${cap} 件，整批未修改；请先调整拆单再改${label}数量`,
           )
         }
       }
