@@ -23,6 +23,7 @@ import {
   ScrollText,
   Scale,
   TrendingUp,
+  Bot,
   UserCog,
   Users,
 } from 'lucide-react'
@@ -60,6 +61,8 @@ const mainNav = [
   { href: '/audit', label: '操作日志', icon: ScrollText, adminOnly: true, match: (p: string) => p.startsWith('/audit') },
   // 账号管理仅管理员可见
   { href: '/users', label: '账号管理', icon: UserCog, adminOnly: true, match: (p: string) => p.startsWith('/users') },
+  // 智能体接入（MCP 令牌/待确认单）仅管理员可见
+  { href: '/agent-access', label: '智能体接入', icon: Bot, adminOnly: true, match: (p: string) => p.startsWith('/agent-access') },
   { href: '/account', label: '修改我的密码', icon: KeyRound, match: (p: string) => p.startsWith('/account') },
   { href: '/card-dies', label: '已有刀模', icon: Scissors, match: (p: string) => p.startsWith('/card-dies') },
   { href: '/#accessories', label: '配件表单', icon: Boxes, match: (p: string) => p.startsWith('/accessories') },
