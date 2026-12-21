@@ -14,7 +14,10 @@ import {
   normalizeFileNameKey,
   orderNeedsFiles,
   parseRequiredCategories,
+  pickDiffBaseline,
+  planMergeIntoChain,
   planNextVersion,
+  summarizeVersionChain,
   promotionAfterDelete,
   sanitizeFileName,
   validateFileSignature,
@@ -207,5 +210,63 @@ describe('迁移与权限静态核查', () => {
   it('Next.js Middleware 请求体上限已放宽以容纳 50MB 订单文件上传', () => {
     const nextConfig = readFileSync(join(root, 'next.config.ts'), 'utf8')
     expect(nextConfig).toContain('proxyClientMaxBodySize')
+  })
+})
+
+describe('版本更新入口：递增 / 并入 / 对比基线', () => {
+  it('说明书 v1 确认版 + v2 草稿：下一版 v3，持续递增到 v5', () => {
+    const chain = [
+      { version: 1, isCurrent: true, versionStatus: 'confirmed' },
+      { version: 2, isCurrent: false, versionStatus: 'draft' },
+    ]
+    expect(summarizeVersionChain(chain)).toEqual({
+      maxVersion: 2, nextVersion: 3, currentVersion: 1, latestDraftVersion: 2, versionCount: 2,
+    })
+    // v2 确认后传 v3、v4，按钮永远显示最高版+1
+    expect(summarizeVersionChain([
+      { version: 1, isCurrent: false, versionStatus: 'confirmed' },
+      { version: 2, isCurrent: false, versionStatus: 'confirmed' },
+      { version: 3, isCurrent: true, versionStatus: 'confirmed' },
+      { version: 4, isCurrent: false, versionStatus: 'draft' },
+    ]).nextVersion).toBe(5)
+    expect(summarizeVersionChain([]).nextVersion).toBe(1)
+  })
+
+  it('误传独立文件并入：源 v1 接到目标 v1 后变 v2，源多版依次重编号', () => {
+    expect(planMergeIntoChain([1], [1])).toEqual([{ fromVersion: 1, toVersion: 2 }])
+    expect(planMergeIntoChain([1, 2, 3], [1, 2])).toEqual([
+      { fromVersion: 1, toVersion: 4 },
+      { fromVersion: 2, toVersion: 5 },
+    ])
+  })
+
+  it('自动对比基线优先当前确认版，无确认版用最高版草稿', () => {
+    const rows = [
+      { version: 1, isCurrent: true, versionStatus: 'confirmed' },
+      { version: 2, isCurrent: false, versionStatus: 'draft' },
+    ]
+    expect(pickDiffBaseline(rows)?.version).toBe(1)
+    expect(pickDiffBaseline(rows.map((r) => ({ ...r, isCurrent: false })))?.version).toBe(2)
+    expect(pickDiffBaseline([])).toBeNull()
+  })
+
+  it('入口接线：卡片新版本按钮、上传前选择、并入、对比标注、分片带目标', () => {
+    const root = join(__dirname, '..')
+    const panel = readFileSync(join(root, 'src/app/(dashboard)/orders/[id]/OrderFilesPanel.tsx'), 'utf8')
+    expect(panel).toContain('上传新版本（更新到 v{sum.nextVersion}）')
+    expect(panel).toContain('这是已有文件的下一版，还是新文件？')
+    expect(panel).toContain('并入为某文件的下一版')
+    expect(panel).toContain('对比 v${previousVersion}→v${file.version} / 查看批注')
+    expect(panel).toContain('独立文件（未与其它文件成链，误传可并入）')
+    expect(panel).toContain('targetFileId:target.targetFileId??null')
+    const server = readFileSync(join(root, 'src/server/order-files.ts'), 'utf8')
+    expect(server).toContain('mergeFileIntoVersionChain')
+    expect(server).toContain('对比 v${baseline.version}→v${plan.version}')
+    expect(server).toContain('order_file_annotations SET version_group_id')
+    const mutate = readFileSync(join(root, 'src/app/api/order-files/[id]/route.ts'), 'utf8')
+    expect(mutate).toContain('merge_into_version')
+    expect(mutate).toContain('getAdminUser')
+    const chunk = readFileSync(join(root, 'src/app/api/orders/[id]/files/chunk/route.ts'), 'utf8')
+    expect(chunk).toContain('targetFileId:s.meta.targetFileId')
   })
 })

@@ -6,7 +6,7 @@ import {
   OrderFileError,
   restoreOrderFile,
   rollbackOrderFile,
-  softDeleteOrderFile, confirmPrintVersion, voidPrintVersion, linkSharedOrderFile, unlinkSharedOrderFile,
+  softDeleteOrderFile, confirmPrintVersion, voidPrintVersion, linkSharedOrderFile, unlinkSharedOrderFile, mergeFileIntoVersionChain,
 } from '@/server/order-files'
 
 export const dynamic = 'force-dynamic'
@@ -34,13 +34,18 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   if (!admin) return NextResponse.json({ ok: false, error: 'FORBIDDEN' }, { status: 403 })
   try {
     const { id } = await params
-    const body = (await req.json().catch(() => null)) as { action?: string; confirmedBy?: string; evidenceFileId?: string|null; checkedDiff?: boolean; changeNote?: string|null; componentIds?: string[] } | null
+    const body = (await req.json().catch(() => null)) as { action?: string; confirmedBy?: string; evidenceFileId?: string|null; checkedDiff?: boolean; changeNote?: string|null; componentIds?: string[]; targetFileId?: string } | null
     if (body?.action === 'restore') await restoreOrderFile(id, admin.id)
     else if (body?.action === 'rollback') await rollbackOrderFile(id, admin.id)
     else if (body?.action === 'confirm_version') await confirmPrintVersion(id,{confirmedBy:body.confirmedBy??'',evidenceFileId:body.evidenceFileId,checkedDiff:!!body.checkedDiff,changeNote:body.changeNote},admin.id)
     else if (body?.action === 'void_version') await voidPrintVersion(id, admin.id)
     else if (body?.action === 'link_shared') await linkSharedOrderFile(id, body.componentIds ?? [], admin.id)
     else if (body?.action === 'unlink_shared') await unlinkSharedOrderFile(id, admin.id)
+    else if (body?.action === 'merge_into_version') {
+      if (!body.targetFileId) return NextResponse.json({ ok: false, error: '缺少目标文件' }, { status: 400 })
+      const merged = await mergeFileIntoVersionChain(id, body.targetFileId, admin.id)
+      return NextResponse.json({ ok: true, ...merged })
+    }
     else return NextResponse.json({ ok: false, error: 'action 不合法' }, { status: 400 })
     return NextResponse.json({ ok: true })
   } catch (e) {

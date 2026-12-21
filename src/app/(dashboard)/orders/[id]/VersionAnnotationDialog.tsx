@@ -7,7 +7,7 @@ import { mergeDiffChecklist, SOURCE_LABELS, type AnnotationRect, type FileAnnota
 import type { OrderFileRow } from '@/server/order-files'
 
 type Data = { version:number; previous:{id:string;version:number}|null; annotations:FileAnnotation[] }
-export function VersionAnnotationDialog({ file, isAdmin }: { file: OrderFileRow; isAdmin: boolean }) {
+export function VersionAnnotationDialog({ file, isAdmin, previousVersion, label }: { file: OrderFileRow; isAdmin: boolean; previousVersion?: number | null; label?: string }) {
   const [open,setOpen]=useState(false); const [data,setData]=useState<Data|null>(null)
   const [mode,setMode]=useState<'side'|'overlay'>('side'); const [opacity,setOpacity]=useState(0.5)
   const [annotate,setAnnotate]=useState(false); const [draft,setDraft]=useState<AnnotationRect|null>(null)
@@ -44,10 +44,10 @@ export function VersionAnnotationDialog({ file, isAdmin }: { file: OrderFileRow;
         {overlay(interactive)}
       </div></div>)
   return(<>
-    <Button size="sm" variant="outline" onClick={()=>{setOpen(true);void load()}}>版本批注</Button>
+    <Button size="sm" variant={previousVersion!=null?'default':'outline'} onClick={()=>{setOpen(true);void load()}}>{label??'版本批注'}</Button>
     <Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-w-6xl sm:max-w-6xl">
-      <DialogHeader><DialogTitle>版本批注 · {file.fileName} v{file.version}</DialogTitle>
-      <DialogDescription>自动差异（AI识别）与手动框选同一清单；AI 识别不出时手动框选位置写说明，保存页码坐标，下一版对照是否已解决。客户确认生产版时本版批注留档。</DialogDescription></DialogHeader>
+      <DialogHeader><DialogTitle>{previousVersion!=null?`新旧版本对比 v${previousVersion}→v${file.version}`:'版本批注'} · {file.fileName}</DialogTitle>
+      <DialogDescription>蓝框=AI 自动识别的更改处，黄框=人工框选批注，同一清单；批注绑定本版本对，下一版（v{file.version+1}）对照是否已改。AI 识别不出时手动框选位置写说明。客户确认生产版时本版批注留档。</DialogDescription></DialogHeader>
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <Button size="sm" variant={mode==='side'?'default':'outline'} onClick={()=>setMode('side')}>左右对照</Button>
         <Button size="sm" variant={mode==='overlay'?'default':'outline'} onClick={()=>setMode('overlay')}>叠加对照</Button>

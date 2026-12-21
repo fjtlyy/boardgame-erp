@@ -20,7 +20,7 @@ import {
   normalizeFileNameKey,
   orderNeedsFiles,
   parseRequiredCategories,
-  planNextVersion, planSharedLinks,
+  pickDiffBaseline, planMergeIntoChain, planNextVersion, planSharedLinks,
   promotionAfterDelete,
   sanitizeFileName,
   validateFileSignature,
@@ -274,6 +274,28 @@ export async function searchOrderFiles(input: {
   return r.rows.map(toRow)
 }
 
+const DIFF_MAX_BYTES = 64 * 1024 * 1024
+/** 读文件字节做差异检测：bytea 直取，落盘/NAS 流式收集；超限返回 null 明示未检测。 */
+async function readFileBytesBounded(
+  client: PoolClient,
+  fileId: string,
+  maxBytes = DIFF_MAX_BYTES,
+): Promise<Buffer | null> {
+  const r = await client.query<{ content: Buffer | null; storage_kind: string | null; storage_path: string | null; size_bytes: string }>(
+    'SELECT content, storage_kind, storage_path, size_bytes::text AS size_bytes FROM erp.order_files WHERE id=$1', [fileId])
+  const row = r.rows[0]
+  if (!row || Number(row.size_bytes) > maxBytes) return null
+  if (row.content) return row.content
+  if (!row.storage_path) return null
+  const chunks: Buffer[] = []; let total = 0
+  for await (const chunk of readStored(row.storage_path, row.storage_kind === 'nas' ? 'nas' : 'disk')) {
+    const b = Buffer.from(chunk as Buffer); total += b.length
+    if (total > maxBytes) return null
+    chunks.push(b)
+  }
+  return Buffer.concat(chunks)
+}
+
 // ─── 上传（登录可用）────────────────────────────────────────────────────────
 
 export type UploadFileInput = {
@@ -287,6 +309,7 @@ export type UploadResult = {
   id: string
   version: number
   duplicate: boolean
+  versionGroupId?: string
 }
 
 export async function uploadOrderFiles(input: {
@@ -299,6 +322,10 @@ export async function uploadOrderFiles(input: {
   changeNote?: string | null
   externalSourceUrl?: string | null
   externalSourceSha256?: string | null
+  /** 指定目标文件：新文件进其版本链作下一版（v2/v3…递增），类别/归属以目标为准 */
+  targetFileId?: string | null
+  /** 明确作为全新独立文件：即使同名也不进已有版本链 */
+  asNewFile?: boolean
   files: UploadFileInput[]
   actorId: string
 }): Promise<UploadResult[]> {
@@ -347,36 +374,60 @@ export async function uploadOrderFiles(input: {
       const named = scopeOptions.filter((o) => o.productName === input.productName)
       if (named.length === 0) throw new OrderFileError('所选游戏不属于该订单，请刷新后重新选择', 422)
     }
-    const productGroup = scope?.productGroup ?? null
-    const productName = scope?.productName ?? input.productName ?? null
-    const componentType = scope?.componentType ?? null
-    const componentLabel = scope?.label ?? null
+    let productGroup = scope?.productGroup ?? null
+    let productName = scope?.productName ?? input.productName ?? null
+    let componentType = scope?.componentType ?? null
+    let componentLabel = scope?.label ?? null
+    let componentId = input.componentId ?? null
+    // 上传新版本：目标文件决定版本链、类别与归属，不靠同名猜
+    let targetGroupId: string | null = null
+    let targetFileName: string | null = null
+    if (input.targetFileId) {
+      const t = await client.query<{
+        version_group_id: string; category: string; product_group: string | null
+        product_name: string | null; component_id: string | null
+        component_type: string | null; component_label: string | null; file_name: string
+        source_file_id: string | null
+      }>(
+        `SELECT version_group_id, category, product_group, product_name, component_id,
+                component_type, component_label, file_name, source_file_id
+         FROM erp.order_files WHERE id=$1 AND order_id=$2 AND deleted_at IS NULL FOR UPDATE`,
+        [input.targetFileId, input.orderId],
+      )
+      const target = t.rows[0]
+      if (!target) throw new OrderFileError('目标文件不存在或不属于该订单，请刷新后重试', 404)
+      if (target.source_file_id) throw new OrderFileError('目标是共用引用行，请到实体文件处上传新版本', 409)
+      if (target.category !== input.category) {
+        throw new OrderFileError(
+          `目标文件是${ORDER_FILE_CATEGORY_LABELS[isOrderFileCategory(target.category) ? target.category : 'other']}，与上传类别不一致`, 422)
+      }
+      targetGroupId = target.version_group_id
+      targetFileName = target.file_name
+      productGroup = target.product_group; productName = target.product_name
+      componentId = target.component_id; componentType = target.component_type
+      componentLabel = target.component_label
+    }
 
     const results: UploadResult[] = []
     for (const f of prepared) {
-      // 同订单同类别同名同商品/配件范围 = 同一版本链
-      const existing = await client.query<{
-        id: string
-        version_group_id: string
-        version: number
-        sha256: string
-        is_current: boolean
-      }>(
-        `SELECT id, version_group_id, version, sha256, is_current
-         FROM erp.order_files
-         WHERE order_id = $1 AND category = $2 AND deleted_at IS NULL
-           AND lower(regexp_replace(file_name, '\\s+', ' ', 'g')) = $3
-           AND COALESCE(product_name, '') = COALESCE($4, '')
-           AND COALESCE(component_id, '') = COALESCE($5, '')
-         ORDER BY version`,
-        [
-          input.orderId,
-          input.category,
-          normalizeFileNameKey(f.fileName),
-          productName,
-          input.componentId ?? null,
-        ],
-      )
+      // 指定目标 → 整条版本链；明确新文件 → 不匹配；否则同名同范围自动进链（旧行为）
+      const existing = targetGroupId
+        ? await client.query<{ id: string; version_group_id: string; version: number; sha256: string; is_current: boolean; version_status: string | null }>(
+            `SELECT id, version_group_id, version, sha256, is_current, version_status
+             FROM erp.order_files WHERE version_group_id=$1 AND deleted_at IS NULL ORDER BY version`,
+            [targetGroupId])
+        : input.asNewFile
+          ? { rows: [] as Array<{ id: string; version_group_id: string; version: number; sha256: string; is_current: boolean; version_status: string | null }> }
+          : await client.query<{ id: string; version_group_id: string; version: number; sha256: string; is_current: boolean; version_status: string | null }>(
+              `SELECT id, version_group_id, version, sha256, is_current, version_status
+               FROM erp.order_files
+               WHERE order_id = $1 AND category = $2 AND deleted_at IS NULL
+                 AND lower(regexp_replace(file_name, '\\s+', ' ', 'g')) = $3
+                 AND COALESCE(product_name, '') = COALESCE($4, '')
+                 AND COALESCE(component_id, '') = COALESCE($5, '')
+               ORDER BY version`,
+              [input.orderId, input.category, normalizeFileNameKey(f.fileName), productName, componentId],
+            )
       const plan = planNextVersion(
         existing.rows.map((r) => ({
           version: r.version,
@@ -385,9 +436,10 @@ export async function uploadOrderFiles(input: {
         })),
         f.sha256,
       )
+      const groupIdOf = (rows: typeof existing.rows) => rows[0]?.version_group_id
       if (plan.action === 'duplicate') {
         const cur = existing.rows.find((r) => r.is_current)!
-        results.push({ fileName: f.fileName, id: cur.id, version: cur.version, duplicate: true })
+        results.push({ fileName: f.fileName, id: cur.id, version: cur.version, duplicate: true, versionGroupId: groupIdOf(existing.rows) })
         continue
       }
       const groupId =
@@ -403,14 +455,14 @@ export async function uploadOrderFiles(input: {
       // 差异清单：与当前确认版比对（PDF 确定性检测 + AI 摘要降级）
       let diffSummary: unknown = null; let aiSummary: string | null = null
       if (isArtwork) {
-        const cur = existing.rows.find((r) => r.is_current)
-        let beforeBuf: Buffer | null = null
-        if (cur) {
-          const b = await client.query<{ content: Buffer | null }>('SELECT content FROM erp.order_files WHERE id=$1',[cur.id])
-          beforeBuf = b.rows[0]?.content ?? null
-        }
+        // 自动前后对比：基线优先当前确认版，无确认版用最高版（v1草稿→v2 也对比）
+        const baseline = pickDiffBaseline(existing.rows.map((r) => ({ ...r, isCurrent: r.is_current, versionStatus: r.version_status })))
+        const beforeBuf = baseline ? await readFileBytesBounded(client, baseline.id) : null
         const items = await buildDiff(beforeBuf, f.fileName, f.buffer, f.fileName)
-        diffSummary = items; aiSummary = await aiSummarizeDiff(items)
+        diffSummary = baseline
+          ? [{ kind: 'version_pair', label: `对比 v${baseline.version}→v${plan.version}`, detail: baseline.is_current ? `与当前确认版 v${baseline.version} 自动对比（AI识别差异蓝框，人工批注黄框）` : `与上一版 v${baseline.version}（未确认）自动对比` }, ...items]
+          : items
+        aiSummary = await aiSummarizeDiff(items)
       }
       // 磁盘存储：配置目录后大文件落盘，旧 bytea 兼容
       let storageKind = 'bytea'; let storagePath: string | null = null; let content: Buffer | null = Buffer.from(f.buffer)
@@ -435,7 +487,7 @@ export async function uploadOrderFiles(input: {
           input.category,
           productGroup,
           productName,
-          input.componentId ?? null,
+          componentId,
           componentType,
           componentLabel,
           f.fileName,
@@ -460,9 +512,11 @@ export async function uploadOrderFiles(input: {
         input.orderId,
         'upload',
         input.actorId,
-        `上传${ORDER_FILE_CATEGORY_LABELS[input.category]}「${f.fileName}」v${plan.version}`,
+        targetGroupId
+          ? `上传新版本「${f.fileName}」v${plan.version}（并入「${targetFileName}」版本链）`
+          : `上传${ORDER_FILE_CATEGORY_LABELS[input.category]}「${f.fileName}」v${plan.version}${input.asNewFile ? '（独立新文件）' : ''}`,
       )
-      results.push({ fileName: f.fileName, id: ins.rows[0].id, version: plan.version, duplicate: false })
+      results.push({ fileName: f.fileName, id: ins.rows[0].id, version: plan.version, duplicate: false, versionGroupId: groupId })
     }
     return results
   })
@@ -470,7 +524,7 @@ export async function uploadOrderFiles(input: {
 
 
 // 分片落盘后登记：不把整文件读进内存；大文件差异检测跳过并注明
-export async function registerStoredOrderFile(input:{orderId:string;category:OrderFileCategory;productName?:string|null;componentId?:string|null;note?:string|null;fileName:string;mimeType:string;size:number;sha256:string;head:Buffer;storagePath:string;storageKind?:StoredKind;actorId:string}):Promise<UploadResult>{
+export async function registerStoredOrderFile(input:{orderId:string;category:OrderFileCategory;productName?:string|null;componentId?:string|null;note?:string|null;fileName:string;mimeType:string;size:number;sha256:string;head:Buffer;storagePath:string;storageKind?:StoredKind;actorId:string;targetFileId?:string|null;asNewFile?:boolean}):Promise<UploadResult>{
   const storageKind=input.storageKind??'disk';let finalPath=input.storagePath
   const meta=validateOrderFileMeta({fileName:input.fileName,mimeType:input.mimeType,sizeBytes:input.size,maxBytes:storageKind==='nas'?nasMaxFileBytes():maxFileBytes()})
   if(!meta.ok){await deleteStored(input.storagePath,storageKind);throw new OrderFileError(meta.error,422)}
@@ -483,23 +537,74 @@ export async function registerStoredOrderFile(input:{orderId:string;category:Ord
     const scopeOptions=scopeOptionsFromBom(order.rows[0].components?.items??[]);let scope:OrderFileScopeOption|null=null
     if(input.componentId){scope=scopeOptions.find(o=>o.componentId===input.componentId)??null;if(!scope)throw new OrderFileError('所选部件不属于该订单',422)}
     else if(input.productName&&scopeOptions.filter(o=>o.productName===input.productName).length===0)throw new OrderFileError('所选游戏不属于该订单',422)
-    const productName=scope?.productName??input.productName??null
-    const existing=await client.query<{id:string;version_group_id:string;version:number;sha256:string;is_current:boolean}>(
-      `SELECT id,version_group_id,version,sha256,is_current FROM erp.order_files WHERE order_id=$1 AND category=$2 AND deleted_at IS NULL AND lower(regexp_replace(file_name,'\s+',' ','g'))=$3 AND COALESCE(product_name,'')=COALESCE($4,'') AND COALESCE(component_id,'')=COALESCE($5,'') ORDER BY version`,
-      [input.orderId,input.category,normalizeFileNameKey(fileName),productName,input.componentId??null])
+    let productName=scope?.productName??input.productName??null
+    let productGroup=scope?.productGroup??null,componentId=input.componentId??null
+    let componentType=scope?.componentType??null,componentLabel=scope?.label??null
+    // 分片上传新版本：带目标文件 id 进同一版本链，归属以目标为准
+    let targetGroupId:string|null=null,targetFileName:string|null=null
+    if(input.targetFileId){
+      const t=await client.query<{version_group_id:string;category:string;product_group:string|null;product_name:string|null;component_id:string|null;component_type:string|null;component_label:string|null;file_name:string;source_file_id:string|null}>(
+        `SELECT version_group_id,category,product_group,product_name,component_id,component_type,component_label,file_name,source_file_id
+         FROM erp.order_files WHERE id=$1 AND order_id=$2 AND deleted_at IS NULL FOR UPDATE`,[input.targetFileId,input.orderId])
+      const target=t.rows[0]
+      if(!target)throw new OrderFileError('目标文件不存在或不属于该订单，请刷新后重试',404)
+      if(target.source_file_id)throw new OrderFileError('目标是共用引用行，请到实体文件处上传新版本',409)
+      if(target.category!==input.category)throw new OrderFileError('目标文件类别与上传类别不一致',422)
+      targetGroupId=target.version_group_id;targetFileName=target.file_name
+      productGroup=target.product_group;productName=target.product_name
+      componentId=target.component_id;componentType=target.component_type;componentLabel=target.component_label
+    }
+    type ExistingRow={id:string;version_group_id:string;version:number;sha256:string;is_current:boolean;version_status:string|null}
+    const existing=targetGroupId
+      ?await client.query<ExistingRow>(`SELECT id,version_group_id,version,sha256,is_current,version_status FROM erp.order_files WHERE version_group_id=$1 AND deleted_at IS NULL ORDER BY version`,[targetGroupId])
+      :input.asNewFile
+        ?{rows:[] as ExistingRow[]}
+        :await client.query<ExistingRow>(
+          `SELECT id,version_group_id,version,sha256,is_current,version_status FROM erp.order_files WHERE order_id=$1 AND category=$2 AND deleted_at IS NULL AND lower(regexp_replace(file_name,'\\s+',' ','g'))=$3 AND COALESCE(product_name,'')=COALESCE($4,'') AND COALESCE(component_id,'')=COALESCE($5,'') ORDER BY version`,
+          [input.orderId,input.category,normalizeFileNameKey(fileName),productName,componentId])
     const plan=planNextVersion(existing.rows.map(r=>({version:r.version,sha256:r.sha256,isCurrent:r.is_current})),input.sha256)
-    if(plan.action==='duplicate'){await deleteStored(input.storagePath,storageKind);const cur=existing.rows.find(r=>r.is_current)!;return{fileName,id:cur.id,version:cur.version,duplicate:true}}
+    if(plan.action==='duplicate'){await deleteStored(input.storagePath,storageKind);const cur=existing.rows.find(r=>r.is_current)!;return{fileName,id:cur.id,version:cur.version,duplicate:true,versionGroupId:cur.version_group_id}}
     const groupId=plan.action==='new_group'?randomUUID():existing.rows[0].version_group_id
     if(plan.action==='new_version'&&!isArtwork)await client.query('UPDATE erp.order_files SET is_current=false WHERE version_group_id=$1 AND deleted_at IS NULL',[groupId])
-    const diff=isArtwork?(isAiFileName(fileName)&&!isPdfCompatibleHead(input.head)?[{kind:'unsupported_ai',label:'AI 非 PDF 兼容版，未做内容差异检测',detail:'此 .ai 未勾选「创建 PDF 兼容文件」，未检测不等于无更改；请另存 PDF 兼容版重新上传，或人工核对'}]:[{kind:'large_file',label:'大文件未做内容差异检测',detail:'分片上传文件超过内存检测阈值，未检测不等于无更改，请人工核对条码/颜色'}]):null
-    if(storageKind==='nas'){finalPath=await moveStoredWithinNas(input.storagePath,planNasRelPath({customerName:order.rows[0].customer_name,orderCode:order.rows[0].code,productName,componentLabel:scope?.label??null,category:input.category,version:plan.version,fileName}))}
+    // 自动前后对比：≤64MB 分片文件也读回与上一确认版（无则最高版）对比，不再一律跳过
+    let diff:unknown=null,aiSummary:string|null=null
+    if(isArtwork){
+      if(isAiFileName(fileName)&&!isPdfCompatibleHead(input.head)){
+        diff=[{kind:'unsupported_ai',label:'AI 非 PDF 兼容版，未做内容差异检测',detail:'此 .ai 未勾选「创建 PDF 兼容文件」，未检测不等于无更改；请另存 PDF 兼容版重新上传，或人工核对'}]
+      }else{
+        const baseline=pickDiffBaseline(existing.rows.map(r=>({...r,isCurrent:r.is_current,versionStatus:r.version_status})))
+        const afterBuf=input.size<=DIFF_MAX_BYTES?await readStoredBounded(input.storagePath,storageKind):null
+        const beforeBuf=baseline?await readFileBytesBounded(client,baseline.id):null
+        if(afterBuf&&(beforeBuf||!baseline)){
+          const items=await buildDiff(beforeBuf,fileName,afterBuf,fileName)
+          diff=baseline?[{kind:'version_pair',label:`对比 v${baseline.version}→v${plan.version}`,detail:baseline.is_current?`与当前确认版 v${baseline.version} 自动对比（AI识别差异蓝框，人工批注黄框）`:`与上一版 v${baseline.version}（未确认）自动对比`},...items]:items
+          aiSummary=await aiSummarizeDiff(items)
+        }else{
+          diff=[{kind:'large_file',label:'大文件未做内容差异检测',detail:`文件超过 ${Math.round(DIFF_MAX_BYTES/1048576)}MB 自动对比上限，未检测不等于无更改，请人工核对条码/颜色并在对比视图手动批注`}]
+        }
+      }
+    }
+    if(storageKind==='nas'){finalPath=await moveStoredWithinNas(input.storagePath,planNasRelPath({customerName:order.rows[0].customer_name,orderCode:order.rows[0].code,productName,componentLabel,category:input.category,version:plan.version,fileName}))}
     const ins=await client.query<{id:string}>(
-      `INSERT INTO erp.order_files (order_id,version_group_id,version,is_current,category,product_group,product_name,component_id,component_type,component_label,file_name,mime_type,size_bytes,sha256,content,note,uploaded_by,version_status,change_note,storage_kind,storage_path,diff_summary)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NULL,$15,$16,$17,$18,$21,$19,$20) RETURNING id`,
-      [input.orderId,groupId,plan.version,!isArtwork,input.category,scope?.productGroup??null,productName,input.componentId??null,scope?.componentType??null,scope?.label??null,fileName,meta.mimeType,input.size,input.sha256,input.note??null,input.actorId,isArtwork?'draft':'confirmed',input.note??null,finalPath,diff?JSON.stringify(diff):null,storageKind])
-    await audit(client,ins.rows[0].id,input.orderId,'upload',input.actorId,`分片上传${ORDER_FILE_CATEGORY_LABELS[input.category]}「${fileName}」v${plan.version}`)
-    return{fileName,id:ins.rows[0].id,version:plan.version,duplicate:false}
+      `INSERT INTO erp.order_files (order_id,version_group_id,version,is_current,category,product_group,product_name,component_id,component_type,component_label,file_name,mime_type,size_bytes,sha256,content,note,uploaded_by,version_status,change_note,storage_kind,storage_path,diff_summary,ai_change_summary)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NULL,$15,$16,$17,$18,$21,$19,$20,$22) RETURNING id`,
+      [input.orderId,groupId,plan.version,!isArtwork,input.category,productGroup,productName,componentId,componentType,componentLabel,fileName,meta.mimeType,input.size,input.sha256,input.note??null,input.actorId,isArtwork?'draft':'confirmed',input.note??null,finalPath,diff?JSON.stringify(diff):null,storageKind,aiSummary])
+    await audit(client,ins.rows[0].id,input.orderId,'upload',input.actorId,
+      targetGroupId?`分片上传新版本「${fileName}」v${plan.version}（并入「${targetFileName}」版本链）`:`分片上传${ORDER_FILE_CATEGORY_LABELS[input.category]}「${fileName}」v${plan.version}${input.asNewFile?'（独立新文件）':''}`)
+    return{fileName,id:ins.rows[0].id,version:plan.version,duplicate:false,versionGroupId:groupId}
   })}catch(e){await deleteStored(finalPath,storageKind);if(finalPath!==input.storagePath)await deleteStored(input.storagePath,storageKind);throw e}
+}
+
+async function readStoredBounded(relPath:string,kind:StoredKind):Promise<Buffer|null>{
+  const chunks:Buffer[]=[];let total=0
+  try{
+    for await(const chunk of readStored(relPath,kind)){
+      const b=Buffer.from(chunk as Buffer);total+=b.length
+      if(total>DIFF_MAX_BYTES)return null
+      chunks.push(b)
+    }
+  }catch{return null}
+  return Buffer.concat(chunks)
 }
 
 // ─── 下载（登录可用，引用行解析到实体字节）──────────────────────────────────
@@ -1171,6 +1276,148 @@ export async function missingForOrder(
   } catch {
     return []
   }
+}
+
+// ─── 误传独立文件并入版本链（管理员）──────────────────────────────────────
+
+/**
+ * 把误传成独立文件（如「说明书 v2.ai」自成 v1）整条链并入目标文件版本链：
+ * 源各版按原序接在目标最高版之后重编号（v2、v3…），批注随版本对迁移，
+ * 最新并入版自动与目标上一确认版重算差异对比。目标当前确认版保留，
+ * 并入的印刷稿仍草稿待确认，确认后才切换生产版。
+ */
+export async function mergeFileIntoVersionChain(
+  fileId: string,
+  targetFileId: string,
+  actorId: string,
+): Promise<{ merged: Array<{ fromVersion: number; toVersion: number }>; targetVersionGroupId: string }> {
+  if (fileId === targetFileId) throw new OrderFileError('不能把文件并入它自己')
+  return withTransaction(async (client) => {
+    const locked = await client.query<{
+      id: string; order_id: string; version_group_id: string; version: number
+      category: string; component_id: string | null; file_name: string
+      source_file_id: string | null; deleted_at: string | null
+      product_group: string | null; product_name: string | null
+      component_type: string | null; component_label: string | null
+    }>(
+      `SELECT id, order_id, version_group_id, version, category, component_id, file_name,
+              source_file_id, deleted_at::text AS deleted_at, product_group, product_name,
+              component_type, component_label
+       FROM erp.order_files WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE`,
+      [[fileId, targetFileId]],
+    )
+    const source = locked.rows.find((r) => r.id === fileId)
+    const target = locked.rows.find((r) => r.id === targetFileId)
+    if (!source || !target) throw new OrderFileError('文件不存在，请刷新后重试', 404)
+    if (source.deleted_at || target.deleted_at) throw new OrderFileError('已删除文件不能并入/被并入，请先恢复', 409)
+    if (source.order_id !== target.order_id) throw new OrderFileError('只能并入同一订单的文件', 422)
+    if (source.version_group_id === target.version_group_id) {
+      throw new OrderFileError('两个文件已在同一版本链，无需并入', 409)
+    }
+    if (source.category !== target.category) {
+      throw new OrderFileError('类别不同不能并入同一版本链（印刷稿只能并入印刷稿）', 422)
+    }
+    if ((source.component_id ?? '') !== (target.component_id ?? '')) {
+      throw new OrderFileError('不在同一游戏部件下不能并入，请先指派到同一部件', 422)
+    }
+    if (source.source_file_id || target.source_file_id) {
+      throw new OrderFileError('共用引用行不能并入，请到实体文件处操作', 409)
+    }
+    const lockTable = await client.query("SELECT to_regclass('erp.subcontract_artwork_locks') AS t")
+    if (lockTable.rows[0]?.t) {
+      const lockedRows = await client.query(
+        'SELECT 1 FROM erp.subcontract_artwork_locks WHERE version_group_id=$1 LIMIT 1',
+        [source.version_group_id],
+      )
+      if (lockedRows.rows[0]) throw new OrderFileError('源文件版本已被子订单锁定，不能并入改号', 409)
+    }
+    const sourceRows = await client.query<{ id: string; version: number; is_current: boolean; version_status: string | null }>(
+      `SELECT id, version, is_current, version_status FROM erp.order_files
+       WHERE version_group_id=$1 AND deleted_at IS NULL ORDER BY version FOR UPDATE`,
+      [source.version_group_id],
+    )
+    const targetRows = await client.query<{ id: string; version: number; is_current: boolean; version_status: string | null }>(
+      `SELECT id, version, is_current, version_status FROM erp.order_files
+       WHERE version_group_id=$1 AND deleted_at IS NULL ORDER BY version FOR UPDATE`,
+      [target.version_group_id],
+    )
+    const plan = planMergeIntoChain(
+      targetRows.rows.map((r) => r.version),
+      sourceRows.rows.map((r) => r.version),
+    )
+    const isArtwork = target.category === 'artwork'
+    const targetHasCurrent = targetRows.rows.some((r) => r.is_current)
+    // 先挪临时负版本号避开唯一索引，再按规划落号
+    for (const [i, row] of sourceRows.rows.entries()) {
+      await client.query('UPDATE erp.order_files SET version=$2 WHERE id=$1', [row.id, -(i + 1)])
+    }
+    for (const [i, row] of sourceRows.rows.entries()) {
+      const isLatest = i === sourceRows.rows.length - 1
+      // 印刷稿：目标确认版保留，并入版草稿待确认；目标无当前版时保留源当前版
+      // 其他类别：最新并入版成为当前版（与上传新版行为一致）
+      const keepCurrent = isArtwork ? row.is_current && !targetHasCurrent : isLatest
+      await client.query(
+        `UPDATE erp.order_files
+         SET version_group_id=$2, version=$3, is_current=$4,
+             product_group=$5, product_name=$6, component_type=$7, component_label=$8
+         WHERE id=$1`,
+        [row.id, target.version_group_id, plan[i].toVersion, keepCurrent,
+         target.product_group, target.product_name, target.component_type, target.component_label],
+      )
+    }
+    if (!isArtwork && targetHasCurrent) {
+      await client.query(
+        'UPDATE erp.order_files SET is_current=false WHERE version_group_id=$1 AND deleted_at IS NULL AND id <> $2',
+        [target.version_group_id, sourceRows.rows[sourceRows.rows.length - 1].id],
+      )
+    }
+    // 人工/AI 批注随版本对迁移：源链批注改挂目标链新版本号，v1→v2 关系不丢
+    const annTable = await client.query("SELECT to_regclass('erp.order_file_annotations') AS t")
+    if (annTable.rows[0]?.t) {
+      // 按文件 id 逐版迁移，避免 v1→v2 后被 v2→v3 的更新二次扫到串版
+      for (const [i, row] of sourceRows.rows.entries()) {
+        await client.query(
+          'UPDATE erp.order_file_annotations SET version_group_id=$2, version=$3 WHERE order_file_id=$1',
+          [row.id, target.version_group_id, plan[i].toVersion],
+        )
+      }
+    }
+    // 并入后自动前后对比：最新并入版 vs 目标上一确认版（无则目标最高版）
+    if (isArtwork) {
+      const baseline = pickDiffBaseline(targetRows.rows.map((r) => ({ ...r, isCurrent: r.is_current, versionStatus: r.version_status })))
+      const latest = sourceRows.rows[sourceRows.rows.length - 1]
+      const latestVersion = plan[plan.length - 1].toVersion
+      const afterBuf = await readFileBytesBounded(client, latest.id)
+      const beforeBuf = baseline ? await readFileBytesBounded(client, baseline.id) : null
+      let diff: unknown; let aiSummary: string | null = null
+      if (afterBuf && (beforeBuf || !baseline)) {
+        const items = await buildDiff(beforeBuf, source.file_name, afterBuf, source.file_name)
+        diff = baseline
+          ? [{ kind: 'version_pair', label: `对比 v${baseline.version}→v${latestVersion}`, detail: baseline.is_current ? `并入后与当前确认版 v${baseline.version} 自动对比（AI识别差异蓝框，人工批注黄框）` : `并入后与上一版 v${baseline.version}（未确认）自动对比` }, ...items]
+          : items
+        aiSummary = await aiSummarizeDiff(items)
+      } else {
+        diff = [{ kind: 'large_file', label: '大文件未做内容差异检测', detail: `并入后文件超过 ${Math.round(DIFF_MAX_BYTES / 1048576)}MB 自动对比上限，未检测不等于无更改，请在对比视图手动批注` }]
+      }
+      await client.query(
+        'UPDATE erp.order_files SET diff_summary=$2, ai_change_summary=$3 WHERE id=$1',
+        [latest.id, JSON.stringify(diff), aiSummary],
+      )
+    }
+    const summary = `把「${source.file_name}」并入「${target.file_name}」版本链：${plan.map((x) => `v${x.fromVersion}→v${x.toVersion}`).join('、')}`
+    await audit(client, sourceRows.rows[sourceRows.rows.length - 1].id, source.order_id, 'assign', actorId, summary)
+    await recordEntityAudit(client, {
+      entityType: 'order_file',
+      entityId: sourceRows.rows[sourceRows.rows.length - 1].id,
+      entityLabel: source.file_name,
+      action: 'update',
+      actorId,
+      orderId: source.order_id,
+      before: { versionGroupId: source.version_group_id, versions: sourceRows.rows.map((r) => r.version) },
+      after: { versionGroupId: target.version_group_id, versions: plan.map((x) => x.toVersion), mergedInto: target.file_name },
+    })
+    return { merged: plan, targetVersionGroupId: target.version_group_id }
+  })
 }
 
 // ─── 印刷稿版本确认 / 作废 / 子订单锁定 ─────────────────────────────────────

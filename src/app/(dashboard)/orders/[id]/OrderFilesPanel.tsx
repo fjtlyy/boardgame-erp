@@ -1,7 +1,7 @@
 'use client'
 
 import { useMemo, useRef, useState } from 'react'
-import { Download, FileUp, History, RotateCcw, Trash2, Undo2 } from 'lucide-react'
+import { Download, FileUp, GitMerge, History, RotateCcw, Trash2, Undo2, Upload } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { FilePreviewButton } from '@/components/file-preview'
@@ -18,6 +18,7 @@ import {
   ORDER_FILE_CATEGORY_LABELS,
   formatFileSize,
   isPreviewableImage,
+  summarizeVersionChain,
   visibleUploadCategories,
   type OrderFileCategory,
 } from '@/lib/order-files'
@@ -27,10 +28,18 @@ import { VersionAnnotationDialog } from './VersionAnnotationDialog'
 
 export type { OrderFileScopeOption }
 
-type UploadTarget =
+type UploadTarget = (
   | { kind: 'component'; option: OrderFileScopeOption; category?: OrderFileCategory }
   | { kind: 'order'; category?: OrderFileCategory }
   | { kind: 'unassigned'; category?: OrderFileCategory }
+  | { kind: 'new_version'; file: OrderFileRow; nextVersion: number; category: OrderFileCategory }
+) & { targetFileId?: string; asNewFile?: boolean; targetName?: string; nextVersion?: number }
+
+type ChainCandidate = {
+  groupId: string; headId: string; fileName: string; category: OrderFileCategory
+  componentId: string | null; maxVersion: number; nextVersion: number
+  currentVersion: number | null; latestDraftVersion: number | null; latestAt: string
+}
 
 export function OrderFilesPanel({
   orderId,
@@ -62,6 +71,9 @@ export function OrderFilesPanel({
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [sharedTargets,setSharedTargets]=useState<Set<string>>(new Set())
   const [assignTarget, setAssignTarget] = useState('')
+  const [choice, setChoice] = useState<{ target: UploadTarget; dropped?: File[]; candidates: ChainCandidate[]; selected: string } | null>(null)
+  const [mergeState, setMergeState] = useState<{ source: OrderFileRow; sourceNextNote: string; candidates: ChainCandidate[]; selected: string } | null>(null)
+  const [merging, setMerging] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const targetRef = useRef<UploadTarget>({ kind: 'order' })
 
@@ -71,22 +83,87 @@ export function OrderFilesPanel({
     if (res.ok && data?.files) setFiles(data.files)
   }
 
-  function pickFiles(target: UploadTarget) {
+  /** 同部件同类别已有版本链候选（上传前让用户选下一版还是新文件，不靠同名猜） */
+  function chainCandidates(componentId: string | null, cat: OrderFileCategory, excludeGroupId?: string): ChainCandidate[] {
+    const map = new Map<string, OrderFileRow[]>()
+    for (const f of files) {
+      if (f.deletedAt || f.category !== cat || (f.componentId ?? null) !== componentId) continue
+      if (excludeGroupId && f.versionGroupId === excludeGroupId) continue
+      const arr = map.get(f.versionGroupId) ?? []; arr.push(f); map.set(f.versionGroupId, arr)
+    }
+    return [...map.entries()].map(([groupId, rows]) => {
+      const sorted = [...rows].sort((a, b) => b.version - a.version)
+      const head = sorted.find((r) => r.isCurrent) ?? sorted[0]
+      const sum = summarizeVersionChain(rows)
+      return {
+        groupId, headId: head.id, fileName: head.fileName, category: cat, componentId,
+        maxVersion: sum.maxVersion, nextVersion: sum.nextVersion,
+        currentVersion: sum.currentVersion, latestDraftVersion: sum.latestDraftVersion,
+        latestAt: rows.map((r) => r.createdAt).sort().at(-1) ?? '',
+      }
+    }).sort((a, b) => Number(b.currentVersion != null) - Number(a.currentVersion != null) || b.latestAt.localeCompare(a.latestAt))
+  }
+
+  function startPick(target: UploadTarget, dropped?: File[]) {
     const locked = { ...target, category: target.category ?? category }
     targetRef.current = locked
     setCategory(locked.category)
-    inputRef.current?.click()
+    if (dropped?.length) void upload(dropped, locked)
+    else inputRef.current?.click()
+  }
+
+  function pickFiles(target: UploadTarget, dropped?: File[]) {
+    const cat = target.category ?? category
+    // 组件区上传且已有同类文件：先明确选择「下一版（推荐）/新文件」，不让用户猜
+    if (target.kind !== 'new_version' && !target.targetFileId && !target.asNewFile) {
+      const componentId = target.kind === 'component' ? target.option.componentId : null
+      const candidates = chainCandidates(componentId, cat)
+      if (candidates.length > 0) {
+        setChoice({ target: { ...target, category: cat }, dropped, candidates, selected: candidates[0].headId })
+        return
+      }
+    }
+    startPick(target, dropped)
+  }
+
+  function confirmChoice() {
+    if (!choice) return
+    const cand = choice.candidates.find((c) => c.headId === choice.selected)
+    const target: UploadTarget = cand
+      ? { ...choice.target, targetFileId: cand.headId, targetName: cand.fileName, nextVersion: cand.nextVersion }
+      : { ...choice.target, asNewFile: true }
+    const dropped = choice.dropped
+    setChoice(null)
+    startPick(target, dropped)
+  }
+
+  async function confirmMerge() {
+    if (!mergeState) return
+    setMerging(true)
+    try {
+      const res = await fetch(`/api/order-files/${mergeState.source.id}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'merge_into_version', targetFileId: mergeState.selected }),
+      })
+      const data = (await res.json().catch(() => null)) as { ok?: boolean; error?: string; merged?: Array<{ fromVersion: number; toVersion: number }> } | null
+      if (!res.ok || !data?.ok) throw new Error(data?.error ?? '并入失败')
+      toast.success(`已并入版本链：${(data.merged ?? []).map((m) => `v${m.fromVersion}→v${m.toVersion}`).join('、')}，新版草稿待确认，点「对比」看 AI 差异与批注`)
+      setMergeState(null)
+      await refresh()
+    } catch (e) { toast.error(e instanceof Error ? e.message : '并入失败') }
+    finally { setMerging(false) }
   }
 
   async function uploadChunked(f:File,target:UploadTarget){
-    const uploadCategory=target.category??category;const key=`erp-upload:${orderId}:${uploadCategory}:${target.kind==='component'?target.option.componentId:target.kind}:${f.name}:${f.size}:${f.lastModified}`
+    const uploadCategory=target.category??category;const key=`erp-upload:${orderId}:${uploadCategory}:${target.kind==='component'?target.option.componentId:target.kind}:${target.targetFileId??(target.asNewFile?'new-file':'')}:${f.name}:${f.size}:${f.lastModified}`
     let uploadId=localStorage.getItem(key)??'';let received=0
     if(uploadId){const r=await fetch(`/api/orders/${orderId}/files/chunk?action=status&uploadId=${uploadId}`);const d=await r.json().catch(()=>null)
       if(r.ok&&d?.ok)received=d.received;else{uploadId='';localStorage.removeItem(key)}}
     if(!uploadId){const r=await fetch(`/api/orders/${orderId}/files/chunk?action=init`,{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({fileName:f.name,mimeType:f.type,size:f.size,category:uploadCategory,note:note.trim()||null,
-        componentId:target.kind==='component'?target.option.componentId:null,
-        productName:target.kind==='component'?target.option.productName:null})})
+        componentId:target.kind==='component'?target.option.componentId:target.kind==='new_version'?target.file.componentId:null,
+        productName:target.kind==='component'?target.option.productName:target.kind==='new_version'?target.file.productName:null,
+        targetFileId:target.targetFileId??null,asNewFile:target.asNewFile===true})})
       const d=await r.json().catch(()=>null);if(!r.ok||!d?.ok)throw new Error(d?.error??'初始化上传失败')
       uploadId=d.uploadId;localStorage.setItem(key,uploadId)}
     const CHUNK=8*1024*1024;const t0=performance.now();const startAt=received // eslint-disable-line react-hooks/purity -- 上传计时非渲染
@@ -111,11 +188,17 @@ export function OrderFilesPanel({
         if(f.size>10*1024*1024){setProgress({name:f.name,done:0,total:f.size,speed:0});results.push(...await uploadChunked(f,target))}
         else{const form=new FormData();form.set('category',uploadCategory);if(note.trim())form.set('note',note.trim())
           if(target.kind==='component'){form.set('componentId',target.option.componentId);if(target.option.productName)form.set('productName',target.option.productName)}
+          if(target.kind==='new_version'&&target.file.componentId)form.set('componentId',target.file.componentId)
+          if(target.targetFileId)form.set('targetFileId',target.targetFileId)
+          if(target.asNewFile)form.set('asNewFile','1')
           form.append('files',f);const res=await fetch(`/api/orders/${orderId}/files`,{method:'POST',body:form})
           const data=await res.json().catch(()=>null);if(!res.ok||!data?.ok)throw new Error(data?.error??'上传失败');results.push(...data.results)}}
       if(sharedTargets.size>0){for(const r of results as Array<{id?:string}>){if(r.id)await fetch(`/api/order-files/${r.id}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'link_shared',componentIds:[...sharedTargets]})})}}
       const dup=results.filter(r=>r.duplicate).length
-      toast.success(`已上传 ${results.length} 个${ORDER_FILE_CATEGORY_LABELS[uploadCategory]}${target.kind==='component'?`到${target.option.productName??''}·${target.option.label}`:''}${dup?`（${dup} 个与当前版相同）`:''}`);setNote('');setFilter(uploadCategory);await refresh();if(target.kind==='component')requestAnimationFrame(()=>document.getElementById(`order-file-component-${target.option.componentId}`)?.scrollIntoView({behavior:'smooth',block:'center'}))
+      const verNote = results.map((r) => `v${r.version}`).join('、')
+      toast.success(target.targetFileId
+        ? `已上传新版本 ${verNote}（并入「${target.targetName ?? ''}」版本链）${uploadCategory === 'artwork' ? '，草稿待确认，点「对比」看 AI 差异与批注' : ''}${dup ? `（${dup} 个与当前版相同未刷版本）` : ''}`
+        : `已上传 ${results.length} 个${ORDER_FILE_CATEGORY_LABELS[uploadCategory]} ${verNote}${target.kind === 'component' ? `到${target.option.productName ?? ''}·${target.option.label}` : ''}${dup ? `（${dup} 个与当前版相同）` : ''}`);setNote('');setFilter(uploadCategory);await refresh();if(target.kind==='component')requestAnimationFrame(()=>document.getElementById(`order-file-component-${target.option.componentId}`)?.scrollIntoView({behavior:'smooth',block:'center'}))
     }catch(e){toast.error(e instanceof Error?e.message:'上传失败')}
     finally{setUploading(false);setProgress(null);if(inputRef.current)inputRef.current.value=''}}
   async function act(file: OrderFileRow, action: 'delete' | 'restore' | 'rollback' | 'confirm_version' | 'void_version' | 'unlink_shared') {
@@ -220,14 +303,38 @@ export function OrderFilesPanel({
     }
     const groups = [...map.values()].map((arr) => arr.sort((a, b) => b.version - a.version))
     if (groups.length === 0) return <p className="py-2 text-xs text-muted-foreground">暂无文件，点右侧上传。</p>
+    const groupsPerCategory = new Map<string, number>()
+    for (const g of groups) groupsPerCategory.set(g[0].category, (groupsPerCategory.get(g[0].category) ?? 0) + 1)
     return (
       <ul className="space-y-2">
         {groups.map((versions) => {
+          const sum = summarizeVersionChain(versions)
           const head = versions.find((v) => v.isCurrent && !v.deletedAt) ?? versions[0]
-          const history = versions.filter((v) => v.id !== head.id)
+          // 待确认新草稿突出显示，不折叠进历史：确认版 v1 + 草稿 v2 一眼看清
+          const draftRow = sum.latestDraftVersion != null && sum.latestDraftVersion !== head.version
+            ? versions.find((v) => v.version === sum.latestDraftVersion && !v.deletedAt) ?? null
+            : null
+          const history = versions.filter((v) => v.id !== head.id && v.id !== draftRow?.id)
           const open = expanded.has(head.versionGroupId)
+          const prevOf = (row: OrderFileRow) => {
+            const prev = versions.filter((v) => v.version < row.version && !v.deletedAt).sort((a, b) => b.version - a.version)[0]
+            return prev?.version ?? null
+          }
+          const linkedRefs = files.filter((x) => !x.deletedAt && x.componentId && (x.id === (head.sourceFileId ?? head.id) || x.sourceFileId === (head.sourceFileId ?? head.id))).map((x) => ({ componentId: x.componentId as string, fileId: x.id }))
+          const mergeCandidates = isAdmin && !head.deletedAt && !head.sourceFileId
+            ? chainCandidates(head.componentId ?? null, head.category, head.versionGroupId)
+            : []
+          const independent = sum.versionCount === 1 && (groupsPerCategory.get(head.category) ?? 0) > 1
           return (
             <li key={head.versionGroupId} className="rounded-md border p-3">
+              <div className="mb-2 flex flex-wrap items-center gap-2 text-xs">
+                <Badge variant="outline">
+                  版本链：{sum.currentVersion != null ? `当前确认版 v${sum.currentVersion}` : `最高版 v${sum.maxVersion}（未确认）`}
+                  {draftRow ? ` · 新草稿 v${draftRow.version} 待确认` : ''}
+                  {sum.versionCount > 1 ? ` · 共 ${sum.versionCount} 版` : ''}
+                </Badge>
+                {independent && <Badge variant="secondary">独立文件（未与其它文件成链，误传可并入）</Badge>}
+              </div>
               <div className="flex items-start gap-2">
                 {selectable && (
                   <input
@@ -246,9 +353,39 @@ export function OrderFilesPanel({
                   />
                 )}
                 <div className="min-w-0 flex-1">
-                  <FileRow file={head} isAdmin={isAdmin} onAct={act} scopeOptions={scopeOptions} linkedRefs={files.filter((x) => !x.deletedAt && x.componentId && (x.id === (head.sourceFileId ?? head.id) || x.sourceFileId === (head.sourceFileId ?? head.id))).map((x) => ({ componentId: x.componentId as string, fileId: x.id }))} onSaveShared={saveSharedLinks} />
+                  <FileRow file={head} isAdmin={isAdmin} onAct={act} scopeOptions={scopeOptions} linkedRefs={linkedRefs} onSaveShared={saveSharedLinks} previousVersion={prevOf(head)} />
                 </div>
               </div>
+              {draftRow && (
+                <div className="mt-2 rounded-md border border-amber-500/50 bg-amber-500/5 p-2">
+                  <p className="mb-1 text-xs font-medium text-amber-700 dark:text-amber-400">
+                    新版草稿 v{draftRow.version} 待确认（确认后才替代 v{sum.currentVersion ?? sum.maxVersion} 生产版）
+                  </p>
+                  <FileRow file={draftRow} isAdmin={isAdmin} onAct={act} scopeOptions={scopeOptions} linkedRefs={linkedRefs} onSaveShared={saveSharedLinks} previousVersion={prevOf(draftRow)} />
+                </div>
+              )}
+              {!head.deletedAt && (
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    disabled={uploading}
+                    onClick={() => pickFiles({ kind: 'new_version', file: head, nextVersion: sum.nextVersion, category: head.category, targetFileId: head.id, targetName: head.fileName })}
+                    title={`上传的文件进入「${head.fileName}」版本链作 v${sum.nextVersion}，旧确认版保留到新版确认后切换`}
+                  >
+                    <Upload className="size-3.5" /> 上传新版本（更新到 v{sum.nextVersion}）
+                  </Button>
+                  {mergeCandidates.length > 0 && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setMergeState({ source: head, sourceNextNote: `v${sum.maxVersion}`, candidates: mergeCandidates, selected: mergeCandidates[0].headId })}
+                      title="误传成独立文件时，把它并入已有文件的版本链作下一版"
+                    >
+                      <GitMerge className="size-3.5" /> 并入为某文件的下一版
+                    </Button>
+                  )}
+                </div>
+              )}
               {history.length > 0 && (
                 <>
                   <button
@@ -270,7 +407,7 @@ export function OrderFilesPanel({
                     <ul className="mt-2 space-y-2 border-l pl-3">
                       {history.map((v) => (
                         <li key={v.id}>
-                          <FileRow file={v} isAdmin={isAdmin} onAct={act} scopeOptions={scopeOptions} linkedRefs={files.filter((x) => !x.deletedAt && x.componentId && (x.id === (head.sourceFileId ?? head.id) || x.sourceFileId === (head.sourceFileId ?? head.id))).map((x) => ({ componentId: x.componentId as string, fileId: x.id }))} onSaveShared={saveSharedLinks} />
+                          <FileRow file={v} isAdmin={isAdmin} onAct={act} scopeOptions={scopeOptions} linkedRefs={linkedRefs} onSaveShared={saveSharedLinks} previousVersion={prevOf(v)} />
                         </li>
                       ))}
                     </ul>
@@ -294,7 +431,7 @@ export function OrderFilesPanel({
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault()
-          void upload(e.dataTransfer.files, target)
+          pickFiles(target, [...e.dataTransfer.files])
         }}
         title="点击选择或拖拽文件到此按钮上传，自动归属到这一行"
       >
@@ -308,7 +445,7 @@ export function OrderFilesPanel({
       <CardHeader>
         <CardTitle className="text-base">订单文稿（按游戏 / 部件）</CardTitle>
         <CardDescription>
-          每个游戏的盒子、卡牌、说明书等部件各有独立文稿与版本链；在部件行上传自动归属，不用手选。
+          每个游戏的盒子、卡牌、说明书等部件各有独立文稿与版本链；在部件行上传自动归属。更新稿件点文件卡片上的「上传新版本（更新到 v2/v3…）」，新版自动与上一确认版对比（AI 差异蓝框、人工批注黄框）；误传成独立文件的点「并入为某文件的下一版」。
           合同等整单文件放整单组；旧文件在未归属组可勾选批量指派。单文件 500MB 内服务器，超过 500MB 自动转存 NAS 并按客户/订单/游戏/部件规划目录；删除与回滚仅管理员。
         </CardDescription>
       </CardHeader>
@@ -453,6 +590,68 @@ export function OrderFilesPanel({
             </span>
           </div>
         )}
+
+        <Dialog open={choice != null} onOpenChange={(o) => { if (!o) setChoice(null) }}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>这是已有文件的下一版，还是新文件？</DialogTitle>
+              <DialogDescription>
+                本部件已有{choice ? ORDER_FILE_CATEGORY_LABELS[choice.target.category ?? category] : ''}文件。选「下一版」上传后自动递增版本号（v2、v3、v4…），并与上一确认版自动对比生成 AI 差异清单；旧确认版保留到新版确认后才切换。
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-2">
+              {choice?.candidates.map((c, i) => (
+                <label key={c.groupId} className="flex items-start gap-2 rounded border px-3 py-2 text-sm">
+                  <input type="radio" className="mt-1" checked={choice.selected === c.headId} onChange={() => setChoice({ ...choice, selected: c.headId })} />
+                  <span>
+                    作为「{c.fileName}」的下一版 <b>v{c.nextVersion}</b>{i === 0 ? '（推荐）' : ''}
+                    <span className="block text-xs text-muted-foreground">
+                      当前{c.currentVersion != null ? `确认版 v${c.currentVersion}` : `最高版 v${c.maxVersion}（未确认）`}
+                      {c.latestDraftVersion != null ? `，已有草稿 v${c.latestDraftVersion} 待确认` : ''}
+                    </span>
+                  </span>
+                </label>
+              ))}
+              <label className="flex items-start gap-2 rounded border px-3 py-2 text-sm">
+                <input type="radio" className="mt-1" checked={choice?.selected === 'new'} onChange={() => choice && setChoice({ ...choice, selected: 'new' })} />
+                <span>作为新文件<span className="block text-xs text-muted-foreground">独立文件，从 v1 开始，不进已有版本链</span></span>
+              </label>
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setChoice(null)}>取消</Button>
+              <Button onClick={confirmChoice}>{choice?.dropped?.length ? '确认并上传' : '确认，选择文件'}</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        <Dialog open={mergeState != null} onOpenChange={(o) => { if (!o) setMergeState(null) }}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>并入为某文件的下一版</DialogTitle>
+              <DialogDescription>
+                把「{mergeState?.source.fileName}」{mergeState?.sourceNextNote} 并入所选文件的版本链，自动重编号为下一版（v2、v3…），并与上一确认版自动对比；批注随版本对迁移。目标确认版保留，并入版草稿待确认。
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-2">
+              {mergeState?.candidates.map((c) => (
+                <label key={c.groupId} className="flex items-start gap-2 rounded border px-3 py-2 text-sm">
+                  <input type="radio" className="mt-1" checked={mergeState.selected === c.headId} onChange={() => setMergeState({ ...mergeState, selected: c.headId })} />
+                  <span>
+                    并入「{c.fileName}」，成为 <b>v{c.nextVersion}</b>
+                    <span className="block text-xs text-muted-foreground">
+                      当前{c.currentVersion != null ? `确认版 v${c.currentVersion}` : `最高版 v${c.maxVersion}（未确认）`}
+                      {c.latestDraftVersion != null ? `，已有草稿 v${c.latestDraftVersion} 待确认` : ''}
+                    </span>
+                  </span>
+                </label>
+              ))}
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setMergeState(null)}>取消</Button>
+              <Button disabled={merging || !mergeState?.selected} onClick={() => void confirmMerge()}>确认并入</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       </CardContent>
     </Card>
   )
@@ -465,6 +664,7 @@ function FileRow({
   scopeOptions = [],
   linkedRefs = [],
   onSaveShared,
+  previousVersion = null,
 }: {
   file: OrderFileRow
   isAdmin: boolean
@@ -472,6 +672,7 @@ function FileRow({
   scopeOptions?: OrderFileScopeOption[]
   linkedRefs?: Array<{ componentId: string; fileId: string }>
   onSaveShared?: (file: OrderFileRow, selectedIds: string[], linkedRefs: Array<{ componentId: string; fileId: string }>) => Promise<boolean>
+  previousVersion?: number | null
 }) {
   const [linkOpen, setLinkOpen] = useState(false)
   const [linkSelected, setLinkSelected] = useState<Set<string>>(new Set())
@@ -537,7 +738,14 @@ function FileRow({
             </Button>
           </>
         )}
-{!deleted && file.category==='artwork' && /\.(pdf|ai)$/i.test(file.fileName) && <VersionAnnotationDialog file={file} isAdmin={isAdmin} />}
+{!deleted && file.category==='artwork' && /\.(pdf|ai)$/i.test(file.fileName) && (
+          <VersionAnnotationDialog
+            file={file}
+            isAdmin={isAdmin}
+            previousVersion={previousVersion}
+            label={previousVersion != null ? `对比 v${previousVersion}→v${file.version} / 查看批注` : '版本批注（首版）'}
+          />
+        )}
         {isAdmin && !deleted && file.category==='artwork' && file.versionStatus==='draft' && (
           <Button size="sm" variant="outline" onClick={() => void onAct(file, 'confirm_version')}>客户确认生产版</Button>
         )}

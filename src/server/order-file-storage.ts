@@ -56,7 +56,7 @@ export function readFromStore(rel:string,range?:{start:number;end:number}){retur
 
 // ── 分片上传：.part 落盘追加，断点以文件实际长度为准 ──
 import { appendFile, readFile, writeFile } from 'node:fs/promises'
-export type ChunkMeta={orderId:string;fileName:string;mimeType:string;size:number;category:string;productName:string|null;componentId:string|null;note:string|null;actorId:string;createdAt:string;storageKind?:StoredKind}
+export type ChunkMeta={orderId:string;fileName:string;mimeType:string;size:number;category:string;productName:string|null;componentId:string|null;note:string|null;actorId:string;createdAt:string;storageKind?:StoredKind;targetFileId?:string|null;asNewFile?:boolean}
 function chunkDir(kind:StoredKind='disk'){if(kind==='nas')return path.join(nasFileDir(),'.uploads');const r=fileStoreDir();if(!r)throw new Error('未配置 ERP_FILE_STORE_DIR，大文件无法落盘');return path.join(r,'.uploads')}
 function chunkPaths(id:string,kind:StoredKind='disk'){if(!/^[0-9a-f-]{36}$/.test(id))throw new Error('上传会话不合法');const d=chunkDir(kind);return{part:path.join(d,id+'.part'),meta:path.join(d,id+'.json')}}
 async function locateChunk(id:string){for(const kind of ['disk','nas'] as StoredKind[]){const p=chunkPaths(id,kind);try{const meta=JSON.parse(await readFile(p.meta,'utf8')) as ChunkMeta;return{kind:meta.storageKind??kind,paths:p,meta}}catch{}}throw new Error('上传会话不存在或已过期，请重新选择文件上传')}

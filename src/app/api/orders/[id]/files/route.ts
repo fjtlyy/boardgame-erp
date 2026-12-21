@@ -73,6 +73,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       componentId: str('componentId'),
       componentLabel: str('componentLabel'),
       note: str('note'), changeNote: str('changeNote'), externalSourceUrl: str('externalSourceUrl'), externalSourceSha256: str('externalSourceSha256'),
+      targetFileId: str('targetFileId'), asNewFile: form.get('asNewFile') === '1',
       files,
       actorId: user.id,
     })

@@ -234,6 +234,61 @@ export function planNextVersion(
   return { action: 'new_version', version: Math.max(...existing.map((v) => v.version)) + 1 }
 }
 
+export type ChainVersionLike = {
+  version: number
+  isCurrent: boolean
+  versionStatus?: string | null
+  deletedAt?: string | null
+}
+
+export type VersionChainSummary = {
+  maxVersion: number
+  /** 下一次上传新版本的版本号：v2、v3、v4、v5 持续递增 */
+  nextVersion: number
+  currentVersion: number | null
+  /** 高于当前确认版的最新草稿（待确认新版），无则 null */
+  latestDraftVersion: number | null
+  versionCount: number
+}
+
+/** 版本链摘要：当前确认版 / 待确认新草稿 / 下一版本号，界面与服务端共用。 */
+export function summarizeVersionChain(versions: readonly ChainVersionLike[]): VersionChainSummary {
+  const live = versions.filter((v) => !v.deletedAt)
+  const maxVersion = live.length ? Math.max(...live.map((v) => v.version)) : 0
+  const current = live.find((v) => v.isCurrent) ?? null
+  const drafts = live.filter(
+    (v) => v.versionStatus === 'draft' && (!current || v.version > current.version),
+  )
+  return {
+    maxVersion,
+    nextVersion: maxVersion + 1,
+    currentVersion: current?.version ?? null,
+    latestDraftVersion: drafts.length ? Math.max(...drafts.map((v) => v.version)) : null,
+    versionCount: live.length,
+  }
+}
+
+/**
+ * 误传独立文件并入目标版本链的编号规划：源链各版按原序接在目标最高版之后，
+ * 如目标 v1..v2、源 v1 → 源变 v3；目标再更新仍 v4、v5 递增。
+ */
+export function planMergeIntoChain(
+  targetVersions: readonly number[],
+  sourceVersions: readonly number[],
+): Array<{ fromVersion: number; toVersion: number }> {
+  const base = targetVersions.length ? Math.max(...targetVersions) : 0
+  return [...sourceVersions]
+    .sort((a, b) => a - b)
+    .map((fromVersion, i) => ({ fromVersion, toVersion: base + i + 1 }))
+}
+
+/** 新版差异对比基线：优先当前确认版，无确认版时用最高版（草稿链也前后对比）。 */
+export function pickDiffBaseline<T extends ChainVersionLike>(versions: readonly T[]): T | null {
+  const live = versions.filter((v) => !v.deletedAt)
+  if (!live.length) return null
+  return live.find((v) => v.isCurrent) ?? live.reduce((a, b) => (b.version > a.version ? b : a))
+}
+
 /** 删除当前版后应提升的版本：剩余最高版；无剩余返回 null。 */
 export function promotionAfterDelete(
   remaining: readonly ExistingVersionInfo[],
