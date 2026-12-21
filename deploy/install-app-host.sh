@@ -189,7 +189,7 @@ fi
 mountpoint -q "$NAS_MOUNT" 2>/dev/null && echo "NAS 已挂载: $NAS_MOUNT" || echo "WARNING: NAS 当前未挂载，备份同步会失败显形（不写本地冒充）" >&2
 
 if [[ $first_install -eq 0 ]]; then
-  step "5b) 迁移前备份（失败则中止部署，不跑迁移）"
+  step "5b) 迁移前备份（只备数据库不打包文稿文件，失败则中止部署，不跑迁移）"
   if [[ "${SKIP_PRE_MIGRATE_BACKUP:-0}" == "1" ]]; then
     echo "WARNING: SKIP_PRE_MIGRATE_BACKUP=1，本次部署无迁移前备份、无回滚位" >&2
   else
@@ -201,7 +201,7 @@ if [[ $first_install -eq 0 ]]; then
     # 以 APP_USER 运行：ENV_FILE 只有它可读，备份文件归属一致。
     # backup-db.sh 自行从 ENV_FILE 读 DATABASE_URL 与异地配置。
     if ! sudo -iu "$APP_USER" -- bash -lc \
-      "BACKUP_LABEL=pre-migrate BACKUP_DIR='$BACKUP_DIR' ENV_FILE='$ENV_FILE' bash '$APP_DIR/deploy/backup-db.sh'"; then
+      "BACKUP_LABEL=pre-migrate ERP_PRE_MIGRATE_FILES_BACKUP='${ERP_PRE_MIGRATE_FILES_BACKUP:-}' BACKUP_DIR='$BACKUP_DIR' ENV_FILE='$ENV_FILE' bash '$APP_DIR/deploy/backup-db.sh'"; then
       err "迁移前备份失败，部署中止：未跑迁移、未重启服务，旧版本继续运行。修好备份后重跑本脚本"
     fi
   fi

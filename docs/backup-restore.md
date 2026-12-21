@@ -8,12 +8,18 @@ ERP 数据（含订单文件附件 bytea）都在 PostgreSQL 里，备份即整�
 | 层 | 触发 | 文件 | 保留 |
 |---|---|---|---|
 | 每日备份 | cron 02:00（`install-pg-backup.sh` 安装） | `erp-YYYYMMDD-HHMMSS.dump` | 14 天、至少 3 份 |
-| 迁移前备份 | 部署脚本跑迁移前自动 | `erp-pre-migrate-YYYYMMDD-HHMMSS.dump` | 14 天、至少 3 份 |
+| 迁移前备份 | 部署脚本跑迁移前自动（只备数据库，不打包文稿文件） | `erp-pre-migrate-YYYYMMDD-HHMMSS.dump` | 14 天、至少 3 份 |
 | 异地同步 | 上面两者之后（需配置目标） | 同上 + `.sha256` | 由异地目标决定 |
 
 备份目录默认 `/var/backups/erp`。每次备份都做非空 + `pg_restore --list`
 可读校验并写 `.sha256` 校验和；校验不过视为备份失败，不留半成品文件。
 迁移前备份失败时部署直接中止：不跑迁移、不重启服务，旧版本继续运行。
+迁移前备份默认**只备份数据库并校验，不打包文稿文件目录**（文稿可达数 GB，
+全量 tar.gz 压缩几乎不缩小、每次部署太慢）；文稿文件靠每日 NAS 备份
+（03:17，DB+文件）兜底，部署日志会明示并报最近一次每日备份时间。迁移本身
+不改文件，回滚时数据库可恢复到迁移前，文件保持现状不回滚。如需迁移前也
+全量打包文件，部署时设 `ERP_PRE_MIGRATE_FILES_BACKUP=1`（或写进
+`/etc/erp.env`）。每日备份不受此开关影响，始终 DB+文件一起备。
 
 ## 异地备份配置
 
@@ -86,7 +92,7 @@ dropdb -h <PG_HOST> -p <PG_PORT> -U <管理员> erp_restore_drill
 - 每日计划（ERP 服务器，服务用户 erp）：`sudo crontab -u erp -e` 加一行
   `17 3 * * * ENV_FILE=/etc/erp.env /bin/bash ~/ERP/deploy/backup-db.sh >>/var/log/erp-backup.log 2>&1`
   （脚本路径按主机 checkout 改；日志文件需预先建好并给 erp 写权限）。
-  部署迁移前备份自动复用同一脚本。
+  部署迁移前备份自动复用同一脚本（默认只备数据库，见上）。同一时间戳配对恢复适用于每日备份。
 - 同一时间戳的 `.dump` 与 `-files.tar.gz` 配对恢复；各自 `.sha256` 校验。状态写 `backup-status.json`（最近成功/失败），
   失败可经 `BACKUP_ALERT_WEBHOOK` 告警。pg_dump 客户端低于服务器主版本时脚本明确报错中止。
 - 恢复演练：`deploy/restore-drill.sh` 只对空的演练库执行；文件包解到临时目录核对哈希后再切换，禁止直接覆盖生产。

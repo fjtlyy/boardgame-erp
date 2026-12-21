@@ -27,6 +27,11 @@
 #   BACKUP_ALERT_WEBHOOK    失败告警 webhook URL（只走 env，不打印）
 #   BACKUP_OFFSITE_REQUIRED 1=异地同步失败视为备份失败（默认 0：本地备份已校验通过，
 #                           异地失败只告警不阻断部署；每日 cron 建议设 1 让失败显形）
+#   ERP_PRE_MIGRATE_FILES_BACKUP
+#                           迁移前备份（BACKUP_LABEL=pre-migrate）默认只备数据库、
+#                           不打包文稿文件目录（文件靠每日 NAS 备份兜底，迁移本身
+#                           不改文件）；设 1 恢复迁移前全量打包文件目录（慢）。
+#                           每日备份不受此开关影响，始终 DB+文件一起备。
 #
 # 行为：pg_dump 自定义格式（-Fc，含 order_files 的 bytea 文件内容，体积随附件增长）
 #   → 临时文件落盘 → 非空校验 + pg_restore --list 可读校验 → 原子改名
@@ -46,7 +51,7 @@ read_env_file() {
              BACKUP_RSYNC_TARGET BACKUP_RCLONE_TARGET BACKUP_OFFSITE_REQUIRED \
              RETAIN_DAYS BACKUP_KEEP_MIN BACKUP_NAS_RETAIN_DAYS \
              BACKUP_NAS_KEEP_WEEKS BACKUP_NAS_MOUNT_CHECK BACKUP_ALERT_WEBHOOK \
-             BACKUP_STATUS_FILE; do
+             BACKUP_STATUS_FILE ERP_PRE_MIGRATE_FILES_BACKUP; do
     [[ -n "${!key:-}" ]] && continue
     val="$(grep -E "^${key}=" "$ENV_FILE" | tail -n 1 | cut -d= -f2- || true)"
     val="${val%\"}"; val="${val#\"}"; val="${val%\'}"; val="${val#\'}"
@@ -64,6 +69,13 @@ BACKUP_OFFSITE_REQUIRED="${BACKUP_OFFSITE_REQUIRED:-0}"
 BACKUP_NAS_RETAIN_DAYS="${BACKUP_NAS_RETAIN_DAYS:-7}"
 BACKUP_NAS_KEEP_WEEKS="${BACKUP_NAS_KEEP_WEEKS:-4}"
 BACKUP_NAS_MOUNT_CHECK="${BACKUP_NAS_MOUNT_CHECK:-1}"
+ERP_PRE_MIGRATE_FILES_BACKUP="${ERP_PRE_MIGRATE_FILES_BACKUP:-0}"
+# 迁移前备份默认只备数据：文稿目录可达数 GB，tar.gz 单线程压缩几乎不缩小，
+# 每次部署都全量打包校验太慢；文件靠每日 NAS 备份（03:17）兜底。
+SKIP_FILES_TAR=0
+if [[ "$BACKUP_LABEL" == "pre-migrate" && "$ERP_PRE_MIGRATE_FILES_BACKUP" != "1" ]]; then
+  SKIP_FILES_TAR=1
+fi
 
 err()  { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 warn() { printf 'WARNING: %s\n' "$*" >&2; }
@@ -113,7 +125,7 @@ if [[ -n "${BACKUP_NAS_TARGET:-}" && "$BACKUP_NAS_TARGET" == /* ]]; then
 fi
 
 # 文件目录已配置却不存在 = 配置错误，失败显形，不静默只备数据库
-if [[ -n "${ERP_FILE_STORE_DIR:-}" && ! -d "${ERP_FILE_STORE_DIR}" ]]; then
+if [[ $SKIP_FILES_TAR -eq 0 && -n "${ERP_FILE_STORE_DIR:-}" && ! -d "${ERP_FILE_STORE_DIR}" ]]; then
   fail "ERP_FILE_STORE_DIR 已配置但目录不存在：$ERP_FILE_STORE_DIR（印刷稿不会被备份，视为失败）"
 fi
 
@@ -159,7 +171,15 @@ fi
 
 # ── 文件目录同时间点打包（与 DB 同一 STAMP，恢复时配对）────────────────────
 FILES_TAR=""
-if [[ -n "${ERP_FILE_STORE_DIR:-}" && -d "${ERP_FILE_STORE_DIR}" ]]; then
+if [[ $SKIP_FILES_TAR -eq 1 ]]; then
+  # 明示跳过，并尽量报最近一次每日 NAS 备份时间（NAS 目录里最新非 pre-migrate dump）
+  last_nas=""
+  if [[ -n "$NAS_LOCAL_DIR" && -d "$NAS_LOCAL_DIR" ]]; then
+    last_nas="$(ls -t "$NAS_LOCAL_DIR"/erp-2*.dump 2>/dev/null | head -n 1 || true)"
+    [[ -n "$last_nas" ]] && last_nas="，最近一次每日备份：$(basename "$last_nas")（$(date -r "$last_nas" '+%Y-%m-%d %H:%M' 2>/dev/null || echo 时间未知)）"
+  fi
+  echo "文稿文件未做部署前打包，只备份数据库并校验；文件依赖每日 NAS 备份（03:17）兜底${last_nas}。如需迁移前全量打包文件，设 ERP_PRE_MIGRATE_FILES_BACKUP=1 重跑。"
+elif [[ -n "${ERP_FILE_STORE_DIR:-}" && -d "${ERP_FILE_STORE_DIR}" ]]; then
   FILES_TAR="$BACKUP_DIR/${PREFIX}-${STAMP}-files.tar.gz"
   tar -czf "$FILES_TAR.tmp" -C "$(dirname "$ERP_FILE_STORE_DIR")" "$(basename "$ERP_FILE_STORE_DIR")" \
     || { alert_fail "文件目录打包失败"; err "文件目录打包失败：$ERP_FILE_STORE_DIR"; }

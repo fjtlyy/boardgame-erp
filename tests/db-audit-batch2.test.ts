@@ -158,6 +158,41 @@ exit 0`
     expect(r.stderr).toContain('未配置异地备份')
   })
 
+  it('迁移前备份默认只备数据：不打包文稿文件并明示，每日备份仍打包', () => {
+    const { base, bin, backups } = setup(okDump)
+    const store = join(base, 'files')
+    mkdirSync(store)
+    writeFileSync(join(store, 'artwork.ai'), 'fake-artwork')
+    const pre = runBackup(
+      { BACKUP_DIR: backups, BACKUP_LABEL: 'pre-migrate', ERP_FILE_STORE_DIR: store },
+      bin,
+    )
+    expect(pre.status).toBe(0)
+    expect(pre.stdout).toContain('文稿文件未做部署前打包')
+    expect(readdirSync(backups).some((f) => f.endsWith('-files.tar.gz'))).toBe(false)
+    const daily = runBackup({ BACKUP_DIR: backups, ERP_FILE_STORE_DIR: store }, bin)
+    expect(daily.status).toBe(0)
+    expect(readdirSync(backups).some((f) => f.endsWith('-files.tar.gz'))).toBe(true)
+  })
+
+  it('ERP_PRE_MIGRATE_FILES_BACKUP=1 恢复迁移前全量打包文件', () => {
+    const { base, bin, backups } = setup(okDump)
+    const store = join(base, 'files')
+    mkdirSync(store)
+    writeFileSync(join(store, 'artwork.ai'), 'fake-artwork')
+    const r = runBackup(
+      {
+        BACKUP_DIR: backups,
+        BACKUP_LABEL: 'pre-migrate',
+        ERP_FILE_STORE_DIR: store,
+        ERP_PRE_MIGRATE_FILES_BACKUP: '1',
+      },
+      bin,
+    )
+    expect(r.status).toBe(0)
+    expect(readdirSync(backups).some((f) => f.endsWith('-files.tar.gz'))).toBe(true)
+  })
+
   it('pg_dump 失败：退出非 0 且不留半成品 .dump（部署据此中止）', () => {
     const { bin, backups } = setup('echo boom >&2; exit 1')
     const r = runBackup({ BACKUP_DIR: backups }, bin)
