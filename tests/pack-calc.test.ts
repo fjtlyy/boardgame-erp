@@ -27,16 +27,17 @@ describe('extractOrderBoxes', () => {
         values: { outerSizeMm: '320x320x60', quantity: 1, alias: '外彩盒' },
       },
     ])
-    expect(boxes).toEqual([
-      {
-        componentId: 'b1',
-        label: '限定版 · 外彩盒',
-        lengthMm: 320,
-        widthMm: 320,
-        heightMm: 60,
-        quantity: 50,
-      },
-    ])
+    expect(boxes).toHaveLength(1)
+    expect(boxes[0]).toMatchObject({
+      componentId: 'b1',
+      label: '限定版 · 外彩盒',
+      productName: '限定版',
+      lengthMm: 320,
+      widthMm: 320,
+      heightMm: 60,
+      quantity: 50,
+    })
+    expect(boxes[0].weightEstimate.totalG).toBeGreaterThan(0)
   })
 })
 

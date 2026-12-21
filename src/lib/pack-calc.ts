@@ -1,3 +1,5 @@
+import { estimateOrderProductWeight, type UnitWeightEstimate } from './unit-weight'
+
 /** 外箱单边上限（mm）。超过这个尺寸的方案不作为海运常规外箱。 */
 const MAX_EDGE_MM = 1200
 const MAX_ALONG = 16
@@ -115,6 +117,7 @@ export const CARGO_HEIGHT_PRESETS = [
 export type PackComponent = {
   id?: string
   type: string
+  kindCode?: string | null
   alias?: string | null
   productName?: string | null
   productSets?: number | null
@@ -125,10 +128,15 @@ export type PackComponent = {
 export type OrderBox = {
   componentId: string
   label: string
+  productName: string | null
   lengthMm: number
   widthMm: number
   heightMm: number
   quantity: number
+  /** 按订单部件规格估算的单盒重量（分项+依据+缺失提示） */
+  weightEstimate: UnitWeightEstimate
+  /** 产品层实称单盒重（克），服务端带入；有值时优先于估算 */
+  actualUnitWeightG?: number | null
 }
 
 export function parseSizeMm(raw: string): { l: number; w: number; h: number } | null {
@@ -170,10 +178,12 @@ export function extractOrderBoxes(items: PackComponent[]): OrderBox[] {
     out.push({
       componentId: item.id || `box-${out.length}`,
       label,
+      productName: item.productName?.trim() || null,
       lengthMm: size.l,
       widthMm: size.w,
       heightMm: size.h,
       quantity,
+      weightEstimate: estimateOrderProductWeight(items, item.productName),
     })
   }
   return out

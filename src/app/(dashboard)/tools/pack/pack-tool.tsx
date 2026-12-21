@@ -21,7 +21,18 @@ import {
   type CartonOption,
   type OrderBox,
 } from '@/lib/pack-calc'
-import { loadPackOrderBoxes, searchPackOrders, type PackOrderHit } from '@/server/pack-tool'
+import {
+  estimateUnitWeight,
+  resolveUnitWeightG,
+  type UnitWeightEstimate,
+  type WeightComponentInput,
+} from '@/lib/unit-weight'
+import {
+  loadPackOrderBoxes,
+  saveActualUnitWeight,
+  searchPackOrders,
+  type PackOrderHit,
+} from '@/server/pack-tool'
 
 import { CartonView, PalletView } from './pack-view'
 
@@ -138,7 +149,20 @@ export function PackTool() {
   const [searching, setSearching] = useState(false)
   const [boxes, setBoxes] = useState<OrderBox[]>([])
   const [orderCode, setOrderCode] = useState('')
+  const [orderId, setOrderId] = useState('')
   const [source, setSource] = useState('')
+  const [weightEstimate, setWeightEstimate] = useState<UnitWeightEstimate | null>(null)
+  const [weightSourceLabel, setWeightSourceLabel] = useState('')
+  const [actualWeightText, setActualWeightText] = useState('')
+  const [actualProductName, setActualProductName] = useState<string | null>(null)
+  const [actualMessage, setActualMessage] = useState('')
+  // 手动估算规格（无订单时）：卡牌/说明书尺寸克重，盒子用上方长宽高
+  const [estBoxType, setEstBoxType] = useState('天地盒')
+  const [estCardSize, setEstCardSize] = useState('')
+  const [estCardCount, setEstCardCount] = useState('')
+  const [estCardGsm, setEstCardGsm] = useState('')
+  const [estManualSize, setEstManualSize] = useState('')
+  const [estManualGsm, setEstManualGsm] = useState('')
 
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [presetId, setPresetId] = useState<string>('uk')
@@ -287,6 +311,7 @@ export function PackTool() {
     }
     setBoxes(result.boxes)
     setOrderCode(order.code)
+    setOrderId(order.id)
     setSource(order.code)
     if (result.boxes.length === 0) setOrderError('该订单没有可解析外尺寸的盒子')
   }
@@ -298,6 +323,86 @@ export function PackTool() {
     setQuantity(box.quantity)
     setSource(`${orderCode || '订单'} · ${box.label}`)
     setSelectedId(null)
+    // 单盒重量：实际重量（实称）优先，否则按订单部件规格估算自动填入，可手改
+    const resolved = resolveUnitWeightG({ actualG: box.actualUnitWeightG, estimate: box.weightEstimate })
+    setWeightEstimate(box.weightEstimate)
+    setWeightSourceLabel(resolved.label)
+    setActualProductName(box.productName)
+    setActualWeightText(box.actualUnitWeightG ? String(box.actualUnitWeightG) : '')
+    setActualMessage('')
+    if (resolved.grams) setUnitWeightText(String(resolved.grams))
+  }
+
+  function estimateManualWeight() {
+    const items: WeightComponentInput[] = [
+      {
+        type: 'box',
+        alias: '外盒',
+        values: {
+          quantity: 1,
+          outerSizeMm: `${lengthMm}x${widthMm}x${heightMm}`,
+          boxType: estBoxType,
+        },
+      },
+    ]
+    if (estCardSize.trim()) {
+      items.push({
+        type: 'card',
+        alias: '卡牌',
+        values: {
+          sizeMm: estCardSize.trim(),
+          quantity: Number(estCardCount) > 0 ? Number(estCardCount) : 1,
+          ...(Number(estCardGsm) > 0 ? { paperWeight: Number(estCardGsm) } : {}),
+        },
+      })
+    }
+    if (estManualSize.trim()) {
+      items.push({
+        type: 'custom',
+        kindCode: 'manual',
+        alias: '说明书',
+        values: {
+          quantity: 1,
+          paperWeight: Number(estManualGsm) > 0 ? Number(estManualGsm) : undefined,
+          extensions: [{ id: 'sizeMm', name: '尺寸', value: estManualSize.trim() }],
+        },
+      })
+    }
+    const estimate = estimateUnitWeight(items)
+    const resolved = resolveUnitWeightG({ estimate })
+    setWeightEstimate(estimate)
+    setWeightSourceLabel(resolved.label)
+    setActualProductName(null)
+    setActualMessage('')
+    if (resolved.grams) setUnitWeightText(String(resolved.grams))
+  }
+
+  async function onSaveActualWeight() {
+    if (!orderId || !actualProductName) return
+    const grams = actualWeightText.trim() === '' ? null : Number(actualWeightText)
+    if (grams !== null && !(grams > 0)) {
+      setActualMessage('实际重量请填大于 0 的克数，或留空清除')
+      return
+    }
+    const result = await saveActualUnitWeight({ orderId, productName: actualProductName, grams })
+    if (!result.ok) {
+      setActualMessage(result.message)
+      return
+    }
+    setBoxes((prev) =>
+      prev.map((b) => (b.productName === actualProductName ? { ...b, actualUnitWeightG: grams } : b)),
+    )
+    if (grams) {
+      setUnitWeightText(String(Math.round(grams)))
+      setWeightSourceLabel('实际重量（实称）')
+      setActualMessage('已保存实际重量，后续同商品订单自动带入')
+    } else {
+      setActualMessage('已清除实际重量，回到估算')
+      if (weightEstimate?.totalG) {
+        setUnitWeightText(String(weightEstimate.totalG))
+        setWeightSourceLabel('估算重量（±10%，请核对）')
+      }
+    }
   }
 
   return (
@@ -410,6 +515,84 @@ export function PackTool() {
             </div>
           </div>
           {source && mode === 'order' && <p className="text-sm text-muted-foreground">当前：{source}</p>}
+
+          <div className="space-y-3 rounded-md border p-3">
+            <div>
+              <p className="text-sm font-medium">单盒重量估算</p>
+              <p className="text-xs text-muted-foreground">
+                从订单带入时按部件规格自动估算并填入单件重量（误差约 ±10%）；有实样称重填实际重量覆盖，保存后同商品后续订单自动带入。手动输入时填下面规格点估算，盒子用上方长宽高。
+              </p>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="space-y-1.5">
+                <Label className="text-sm">盒型</Label>
+                <Select value={estBoxType} onValueChange={setEstBoxType}>
+                  <SelectTrigger className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {['天地盒', '抽屉盒', '磁吸盒', '白卡盒', '两头插盒'].map((t) => (
+                      <SelectItem key={t} value={t}>
+                        {t}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-sm">卡牌尺寸 (mm)</Label>
+                <Input placeholder="如 127x127" value={estCardSize} onChange={(e) => setEstCardSize(e.target.value)} />
+              </div>
+              <OptionalField label="卡牌张数" value={estCardCount} onChange={setEstCardCount} placeholder="如 50" />
+              <OptionalField label="卡牌克重 (g)" value={estCardGsm} onChange={setEstCardGsm} placeholder="默认 300" />
+              <div className="space-y-1.5">
+                <Label className="text-sm">说明书展开尺寸 (mm)</Label>
+                <Input placeholder="如 125x250" value={estManualSize} onChange={(e) => setEstManualSize(e.target.value)} />
+              </div>
+              <OptionalField label="说明书克重 (g)" value={estManualGsm} onChange={setEstManualGsm} placeholder="默认 128" />
+            </div>
+            <Button type="button" variant="outline" size="sm" onClick={estimateManualWeight}>
+              按规格估算单盒重量
+            </Button>
+            {weightEstimate && (
+              <div className="space-y-1 text-sm">
+                <p>
+                  单盒重量：<strong>{unitWeightText ? `${unitWeightText} g` : '未估出'}</strong>
+                  {weightSourceLabel && <span className="text-muted-foreground">（{weightSourceLabel}）</span>}
+                </p>
+                {weightEstimate.lines.map((line, i) => (
+                  <p key={i} className="text-muted-foreground">
+                    {line.label}：{line.grams} g — {line.basis}
+                    {line.usedDefault ? '（含默认值，请核对）' : ''}
+                  </p>
+                ))}
+                {weightEstimate.missing.map((m, i) => (
+                  <p key={`m${i}`} className="text-destructive">
+                    {m}
+                  </p>
+                ))}
+              </div>
+            )}
+            {actualProductName && (
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+                <div className="space-y-1.5">
+                  <Label className="text-sm">实际重量（实称，g/盒）</Label>
+                  <Input
+                    type="number"
+                    min={0}
+                    step="any"
+                    placeholder="称一盒实样填这里"
+                    value={actualWeightText}
+                    onChange={(e) => setActualWeightText(e.target.value)}
+                  />
+                </div>
+                <Button type="button" variant="outline" size="sm" onClick={() => void onSaveActualWeight()}>
+                  保存实际重量
+                </Button>
+                {actualMessage && <p className="text-sm text-muted-foreground">{actualMessage}</p>}
+              </div>
+            )}
+          </div>
           {kindsInvalid && <p className="text-sm text-destructive">种类上限请填大于 0 的整数，或留空</p>}
           {cartonLimitError && <p className="text-sm text-destructive">{cartonLimitError}</p>}
           {!inputReady && !kindsInvalid && !cartonLimitError && (
