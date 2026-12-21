@@ -21,6 +21,7 @@ export type OrderStatus =
   | 'order_archived'
   | 'closed'
   | 'cancelled'
+  | 'merged'
   /** @deprecated 迁移后请使用 fully_shipped_awaiting_payment；仅兼容读库 */
   | 'shipped'
 
@@ -42,6 +43,7 @@ export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
   order_archived: '退税完成 / 订单归档',
   closed: '已关闭（终止）',
   cancelled: '已取消',
+  merged: '已合并到其他订单',
   shipped: '已全部发货（旧）',
 }
 
@@ -96,11 +98,12 @@ const TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   order_archived: [],
   closed: [],
   cancelled: [],
+  merged: [],
   shipped: ['fully_shipped_awaiting_payment'],
 }
 
 export function isTerminalOrderStatus(status: OrderStatus): boolean {
-  return status === 'order_archived' || status === 'closed' || status === 'cancelled'
+  return status === 'order_archived' || status === 'closed' || status === 'cancelled' || status === 'merged'
 }
 
 export function allowedOrderTransitions(from: OrderStatus): readonly OrderStatus[] {
@@ -122,6 +125,7 @@ export function orderStatusBadgeVariant(status: OrderStatus): OrderStatusBadgeVa
     case 'draft':
       return 'secondary'
     case 'cancelled':
+    case 'merged':
     case 'closed':
       return 'destructive'
     case 'order_archived':

@@ -31,6 +31,7 @@ import { listSuppliers } from '@/server/suppliers'
 import { scopeOptionsFromBom } from '@/lib/order-file-scope'
 
 import { OrderActions, type ComponentRef } from './OrderActions'
+import { MergeOrderButton } from './MergeOrderDialog'
 import { OrderFilesPanel } from './OrderFilesPanel'
 import { OrderStatusPanel } from './OrderStatusPanel'
 import { ShipmentInvoiceActions } from './ShipmentInvoiceActions'
@@ -168,6 +169,9 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           <Button variant="outline" size="sm" asChild>
             <Link href={`/sample-orders/new?orderId=${order.id}&customerName=${encodeURIComponent(order.customerName)}&gameName=${encodeURIComponent(order.title)}`}>新建打样单</Link>
           </Button>
+          {user?.role === 'admin' && order.status !== 'merged' && (
+            <MergeOrderButton orderId={order.id} orderCode={order.code} />
+          )}
           <OrderActions
             orderId={order.id}
             orderStatus={order.status as OrderStatus}
@@ -180,6 +184,15 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
 
       <SummaryCards order={order} />
 
+      {order.mergedInto && (
+        <div className="border rounded-md p-3 text-sm bg-muted/40">
+          本订单已合并到{' '}
+          <Link className="font-medium underline" href={`/orders/${order.mergedInto.id}`}>
+            {order.mergedInto.code}
+          </Link>
+          ，游戏、金额与文稿都在保留单里；本单保留作追溯，不再默认显示在订单列表。
+        </div>
+      )}
       <OrderStatusPanel orderId={order.id} status={order.status as OrderStatus} />
 
       <Card id="components" className="scroll-mt-20">

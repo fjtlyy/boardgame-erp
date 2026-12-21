@@ -115,7 +115,7 @@ export default async function OrdersListPage(props: {
       '状态=' + statuses.map((s) => ORDER_STATUS_LABELS[s] ?? s).join(' / '),
     )
   }
-  if (filter.showAll) activeFilters.push('显示全部（含已取消）')
+  if (filter.showAll) activeFilters.push('显示全部（含已取消/已合并）')
   if (filter.exceptions) activeFilters.push('异常处理')
   if (filter.overdue) activeFilters.push('拆单交期逾期（旧筛选）')
   if (filter.subcontractDue3) activeFilters.push('拆单交期 D-3')
@@ -196,7 +196,7 @@ export default async function OrdersListPage(props: {
         />
         <label className="flex items-center gap-1.5 text-sm text-muted-foreground">
           <input type="checkbox" name="showAll" value="1" defaultChecked={filter.showAll} className="size-4" />
-          显示全部（含已取消）
+          显示全部（含已取消/已合并）
         </label>
         <Button type="submit" variant="outline">
           搜索

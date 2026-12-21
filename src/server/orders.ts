@@ -77,6 +77,8 @@ export type OrderSummary = {
 
 export type OrderDetail = OrderSummary & {
   poNumber: string | null
+  /** 已合并订单指向保留单（迁移 0070）；未合并为 null */
+  mergedInto: { id: string; code: string } | null
   notes: string | null
   components: ComponentsBom
   /** 订单商品行投影（第 7 批）：product_id 认领、统一套数；投影缺失时 JSON 现算 */
@@ -634,9 +636,12 @@ async function buildOrderListWhere(filter?: OrderListFilter): Promise<{ where: s
   if (filter?.statuses?.length) {
     where.push(`o.status::text = ANY(${P(filter.statuses)})`)
   }
-  // 默认隐藏已取消：勾选「显示全部」或状态筛选明确选已取消时才显示
+  // 默认隐藏已取消/已合并：勾选「显示全部」或状态筛选明确选该状态时才显示
   if (!filter?.showAll && !filter?.statuses?.includes('cancelled' as OrderStatus)) {
     where.push(`o.status::text <> 'cancelled'`)
+  }
+  if (!filter?.showAll && !filter?.statuses?.includes('merged' as OrderStatus)) {
+    where.push(`o.status::text <> 'merged'`)
   }
   if (filter?.customerId) {
     where.push(`o.customer_id = ${P(filter.customerId)}`)
@@ -915,7 +920,16 @@ export async function getOrder(id: string): Promise<OrderDetail | null> {
     po_number: string | null
     notes: string | null
     components: ComponentsBom
-  }>(`SELECT po_number, notes, components FROM erp.orders WHERE id = $1`, [id])
+    merged_into_id: string | null
+    merged_into_code: string | null
+  }>(
+    `SELECT o.po_number, o.notes, o.components,
+            o.merged_into_order_id AS merged_into_id, t.code AS merged_into_code
+       FROM erp.orders o
+       LEFT JOIN erp.orders t ON t.id = o.merged_into_order_id
+      WHERE o.id = $1`,
+    [id],
+  )
 
   const allocs = await query<{
     component_id: string
@@ -1028,6 +1042,10 @@ export async function getOrder(id: string): Promise<OrderDetail | null> {
   return {
     ...rowToSummary(head.rows[0]),
     poNumber: extra.rows[0]?.po_number ?? null,
+    mergedInto:
+      extra.rows[0]?.merged_into_id && extra.rows[0]?.merged_into_code
+        ? { id: extra.rows[0].merged_into_id, code: extra.rows[0].merged_into_code }
+        : null,
     notes: extra.rows[0]?.notes ?? null,
     components: { ...bom, items: sortedItems },
     productLines,
