@@ -164,11 +164,17 @@ function toRow(r: DbRow): OrderFileRow {
   }
 }
 
+/** 与迁移 0067 的 order_file_audit_action_check 全集一致，新增动作须同步迁移 */
+type OrderFileAuditAction =
+  | 'upload' | 'carry_reference' | 'delete' | 'restore' | 'rollback'
+  | 'rename' | 'assign' | 'confirm_version' | 'void_version'
+  | 'diff_checked' | 'lock_subcontract' | 'link_shared' | 'unlink_shared'
+
 async function audit(
   client: PoolClient,
   fileId: string,
   orderId: string,
-  action: string,
+  action: OrderFileAuditAction,
   actorId: string | null,
   summary: string,
 ) {
