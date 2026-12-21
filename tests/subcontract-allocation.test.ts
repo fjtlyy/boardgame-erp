@@ -7,6 +7,7 @@ import {
   applyGameSets,
   componentQuantitySummary,
   deriveGameSets,
+  formatComponentPieces,
   groupAllocationsByGame,
   maxGameAllocatableSets,
   piecesToSets,
@@ -66,7 +67,8 @@ describe('子合同分配：游戏为主、配件为辅', () => {
     expect(setsToPieces(8964, 151)).toBe(1_353_564)
     const summary = componentQuantitySummary({ componentType: 'card', perSetQty: 151, sets: 8964 })
     expect(summary.perSetLabel).toBe('151 张/套')
-    expect(summary.totalLabel).toBe('8,964 套 × 151 张/套 = 1,353,564 张')
+    expect(summary.totalLabel).toBe('8,964 套 · 151 张/套')
+    expect(summary.totalLabel).not.toContain('1,353,564')
     expect(summary.totalPieces).toBe(1_353_564)
   })
 
@@ -94,7 +96,8 @@ describe('子合同分配：游戏为主、配件为辅', () => {
     )
     expect(errors).toHaveLength(1)
     expect(errors[0]).toContain('游戏甲·主牌组')
-    expect(errors[0]).toContain('最多 9,024 套 × 151 张/套')
+    expect(errors[0]).toContain('最多 9,024 套 · 151 张/套')
+    expect(errors[0]).not.toContain('1,362,775')
     expect(
       validateAllocatedPieces([{ componentId: 'card', allocatedQuantity: 8964 * 151 }], allocations, refs),
     ).toEqual([])
@@ -124,5 +127,23 @@ describe('子合同分配：游戏为主、配件为辅', () => {
     const server = read('src/server/subcontracts.ts')
     expect(server).toContain('assertAllocationWithinLimit')
     expect(server).toContain('validateAllocatedPieces')
+  })
+})
+
+describe('商品明细统一数量显示', () => {
+  it('卡牌只显示套数+每套张数：25000张/25张每套=1000套，30000/30=1000套', () => {
+    expect(formatComponentPieces('card', 25000, 25)).toBe('1,000 套 · 25 张/套')
+    expect(formatComponentPieces('card', 30000, 30)).toBe('1,000 套 · 30 张/套')
+    expect(formatComponentPieces('card', 25010, 25)).toContain('余 10 张')
+  })
+  it('盒子说明书保持件数', () => {
+    expect(formatComponentPieces('box', 1000, 1)).toBe('1,000 件')
+    expect(formatComponentPieces('custom', 1000, 1)).toBe('1,000 件')
+  })
+  it('订单详情子合同清单与分配表走统一格式化，不再裸显示总张数', () => {
+    const page = read('src/app/(dashboard)/orders/[id]/page.tsx')
+    expect(page).toContain('formatComponentPieces')
+    expect(page).not.toContain('×{it.allocatedQuantity}')
+    expect(page).not.toContain('{a.bomQuantity.toLocaleString()}')
   })
 })

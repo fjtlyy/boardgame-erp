@@ -9,6 +9,7 @@
 * 规划只算分配量与超分配提示，落库仍走现有 createSubContract 校验
 * （订单行锁、状态、DB 触发器上限），商品级只是默认分组入口。
 */
+import { formatComponentPieces } from './subcontract-allocation'
 
 /** 商品名归一：NFKC（全角转半角）、去首尾/合并空白、小写（精确匹配口径）。
 * SQL 侧 erp.normalize_product_name（迁移 0046）与此对齐。 */
@@ -89,6 +90,7 @@ return [...map.values()]
 
 export type SplitPlanItem = {
 componentId: string
+componentType: string
 label: string
 /** 本次分配件数（套数 × 单套用量） */
 allocatedQuantity: number
@@ -106,7 +108,6 @@ items: SplitPlanItem[]
 missing: string[]
 }
 
-const fmtQty = (n: number) => n.toLocaleString('zh-CN')
 
 function planItems(
   entries: Array<{
@@ -139,13 +140,14 @@ function planItems(
     }
     if (pieces > alloc.unallocatedQuantity) {
       missing.push(
-        `${label}分配量 ${fmtQty(pieces)} 超过未分配量 ${fmtQty(alloc.unallocatedQuantity)}` +
-          `（BOM 总量 ${fmtQty(alloc.bomQuantity)}，已分配 ${fmtQty(alloc.allocatedQuantity)}），超分配会被拒绝`,
+        `${label}分配量 ${formatComponentPieces(alloc.componentType, pieces, perSetQty)} 超过未分配量 ${formatComponentPieces(alloc.componentType, alloc.unallocatedQuantity, perSetQty)}` +
+          `（BOM ${formatComponentPieces(alloc.componentType, alloc.bomQuantity, perSetQty)}，已分配 ${formatComponentPieces(alloc.componentType, alloc.allocatedQuantity, perSetQty)}），超分配会被拒绝`,
       )
       continue
     }
     items.push({
       componentId: alloc.componentId,
+      componentType: alloc.componentType,
       label,
       allocatedQuantity: pieces,
       sets: sets ?? pieces / perSetQty,

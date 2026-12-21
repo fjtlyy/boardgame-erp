@@ -16,6 +16,7 @@ import {
   pickCandidate,
 } from '@/lib/ai-control'
 import { ORDER_STATUS_LABELS } from '@/lib/order-status-workflow'
+import { formatComponentPieces } from '@/lib/subcontract-allocation'
 import {
   groupAllocationsByProduct,
   normalizeProductName,
@@ -206,7 +207,7 @@ async function buildSubcontractReply(ctx: Ctx): Promise<AssistantReply> {
           '可拆部件',
           allocPick.candidates.map(
             (a) =>
-              `${refs[a.componentId]?.productName ?? '散件'}·${a.alias ?? a.componentType}：BOM ${fmt(a.bomQuantity)}，未分配 ${fmt(a.unallocatedQuantity)}`,
+              `${refs[a.componentId]?.productName ?? '散件'}·${a.alias ?? a.componentType}：BOM ${formatComponentPieces(a.componentType, a.bomQuantity, refs[a.componentId]?.perSetQty)}，未分配 ${formatComponentPieces(a.componentType, a.unallocatedQuantity, refs[a.componentId]?.perSetQty)}`,
           ),
         )
       }
@@ -261,8 +262,8 @@ async function buildSubcontractReply(ctx: Ctx): Promise<AssistantReply> {
         },
         ...plan.items.map((it) => ({
           label: it.label,
-          before: `未分配 ${fmt(it.unallocatedBefore)}`,
-          after: `分配 ${fmt(it.allocatedQuantity)} 件（${fmt(it.sets)} 套 × ${it.perSetQty}），剩余未分配 ${fmt(it.unallocatedAfter)}`,
+          before: `未分配 ${formatComponentPieces(it.componentType, it.unallocatedBefore, it.perSetQty)}`,
+          after: `分配 ${formatComponentPieces(it.componentType, it.allocatedQuantity, it.perSetQty)}，剩余未分配 ${formatComponentPieces(it.componentType, it.unallocatedAfter, it.perSetQty)}`,
         })),
         ...(cmd.expectedDelivery
           ? [{ label: '预计交付', before: null, after: cmd.expectedDelivery }]
@@ -327,7 +328,7 @@ async function buildSubcontractReply(ctx: Ctx): Promise<AssistantReply> {
       'subcontract',
       '可拆部件',
       allocPick.candidates.map(
-        (a) => `${a.alias ?? a.componentType}：BOM ${fmt(a.bomQuantity)}，未分配 ${fmt(a.unallocatedQuantity)}`,
+        (a) => `${a.alias ?? a.componentType}：BOM ${formatComponentPieces(a.componentType, a.bomQuantity, refs[a.componentId]?.perSetQty)}，未分配 ${formatComponentPieces(a.componentType, a.unallocatedQuantity, refs[a.componentId]?.perSetQty)}`,
       ),
     )
   }

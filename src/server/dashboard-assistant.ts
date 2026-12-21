@@ -1131,7 +1131,7 @@ async function runDashboardAssistantInner(input: {
                 c.alias ?? c.type,
                 typeof v.sizeMm === 'string' ? v.sizeMm : null,
                 typeof v.outerSizeMm === 'string' ? v.outerSizeMm : null,
-                typeof v.quantity === 'number' ? `×${v.quantity}` : null,
+                typeof v.quantity === 'number' ? (c.type === 'card' ? `${v.quantity}张/套` : `${v.quantity}件/套`) : null,
                 typeof v.finish === 'string' ? v.finish : null,
               ].filter(Boolean)
               return bits.join(' ')
@@ -1764,7 +1764,7 @@ async function runDashboardAssistantInner(input: {
           {
             label: '装箱配件',
             before: null,
-            after: items.length > 0 ? items.map((i) => `${i.alias}×${i.quantity}`).join('，') : '无可发配件',
+            after: items.length > 0 ? items.map((i) => i.alias).join('，') : '无可发配件',
           },
         ],
         adminOnly: false,

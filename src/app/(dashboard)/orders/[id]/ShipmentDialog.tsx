@@ -23,6 +23,7 @@ import type { ComponentAllocation } from '@/server/orders'
 import { createShipment } from '@/server/shipments'
 
 import type { ComponentRef } from './OrderActions'
+import { formatComponentPieces } from '@/lib/subcontract-allocation'
 
 function clampToMaxInt(raw: string, max: number): { next: string; clamped: boolean } {
   const n = Number(raw)
@@ -252,11 +253,15 @@ export function ShipmentDialog({
                     </div>
                     {!g.isSolo && (
                       <ul className="mt-2 pl-6 grid sm:grid-cols-2 gap-1 text-xs text-muted-foreground">
-                        {g.items.map((a) => (
+                        {g.items.map((a) => {
+                          const ref = componentRefs[a.componentId]
+                          const kind = ref?.kindCode ?? a.componentType
+                          return (
                           <li key={a.componentId} className="truncate">
-                            · {a.alias ?? a.componentType} · 已发 {a.shippedQuantity}/{a.bomQuantity}（件）
+                            · {a.alias ?? a.componentType} · 已发 {formatComponentPieces(kind, a.shippedQuantity, ref?.perSetQty)} / {formatComponentPieces(kind, a.bomQuantity, ref?.perSetQty)}
                           </li>
-                        ))}
+                          )
+                        })}
                       </ul>
                     )}
                   </li>

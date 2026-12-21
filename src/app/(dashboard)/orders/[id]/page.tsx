@@ -39,6 +39,7 @@ import { SubContractsPackExport } from './SubContractsPackExport'
 import { OrderPaperOrdersPanel } from './OrderPaperOrdersPanel'
 import { listPaperOrders } from '@/server/paper-orders'
 import { resolveComponentKind } from '@/lib/component-kind'
+import { formatComponentPieces } from '@/lib/subcontract-allocation'
 
 export const dynamic = 'force-dynamic'
 
@@ -82,6 +83,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           : null
     componentRefs[it.id] = {
       type: it.type,
+      kindCode: resolveComponentKind({ type: it.type, kindCode: it.kindCode, alias: it.alias, values: it.values }).kindCode,
       alias: it.alias ?? (typeof it.values?.alias === 'string' ? (it.values.alias as string) : null),
       sku: typeof it.values?.sku === 'string' ? it.values.sku : null,
       productGroup: it.productGroup ?? null,
@@ -255,7 +257,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                   {g.items.length} 个配件
                   {!g.isSolo && (
                     <>
-                      <span className="mx-1">·</span>每件 {g.items[0]?.bomQuantity.toLocaleString()} 套
+                      <span className="mx-1">·</span>{(componentRefs[g.items[0]?.componentId]?.productSets ?? 0).toLocaleString()} 套
                     </>
                   )}
                 </span>
@@ -273,7 +275,11 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {g.items.map((a) => (
+                  {g.items.map((a) => {
+                    const ref = componentRefs[a.componentId]
+                    const qty = (n: number) =>
+                      formatComponentPieces(ref?.kindCode ?? a.componentType, n, ref?.perSetQty)
+                    return (
                     <TableRow key={a.componentId}>
                       <TableCell className="font-medium">
                         <div>{a.alias ?? '（未命名）'}</div>
@@ -286,21 +292,22 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                       <TableCell>
                         <Badge variant="outline">{a.componentType}</Badge>
                       </TableCell>
-                      <TableCell className="text-right">{a.bomQuantity.toLocaleString()}</TableCell>
-                      <TableCell className="text-right">{a.allocatedQuantity.toLocaleString()}</TableCell>
+                      <TableCell className="text-right">{qty(a.bomQuantity)}</TableCell>
+                      <TableCell className="text-right">{qty(a.allocatedQuantity)}</TableCell>
                       <TableCell
                         className={`text-right ${a.unallocatedQuantity > 0 ? 'text-amber-600 dark:text-amber-400' : ''}`}
                       >
-                        {a.unallocatedQuantity.toLocaleString()}
+                        {qty(a.unallocatedQuantity)}
                       </TableCell>
-                      <TableCell className="text-right">{a.shippedQuantity.toLocaleString()}</TableCell>
+                      <TableCell className="text-right">{qty(a.shippedQuantity)}</TableCell>
                       <TableCell
                         className={`text-right ${a.unshippedQuantity > 0 ? 'text-amber-600 dark:text-amber-400' : ''}`}
                       >
-                        {a.unshippedQuantity.toLocaleString()}
+                        {qty(a.unshippedQuantity)}
                       </TableCell>
                     </TableRow>
-                  ))}
+                    )
+                  })}
                 </TableBody>
               </Table>
             </div>
@@ -354,7 +361,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                               <span className="text-foreground">[{ref.productName}] </span>
                             )}
                             {ref?.alias ?? it.componentId.slice(0, 8)}{' '}
-                            <span className="text-foreground">×{it.allocatedQuantity}</span>
+                            <span className="text-foreground">{formatComponentPieces(ref?.kindCode ?? ref?.type ?? '', it.allocatedQuantity, ref?.perSetQty)}</span>
                           </li>
                         )
                       })}

@@ -251,16 +251,16 @@ export function validateAllocatedPieces(
       const per = perSetQtyOf(ref)
       const maxSets = Math.floor(available / per)
       errors.push(
-        `${label}分配量 ${it.allocatedQuantity.toLocaleString('zh-CN')} ${perSetUnit(alloc.componentType)}` +
-          `超过可分配量 ${available.toLocaleString('zh-CN')} ${perSetUnit(alloc.componentType)}` +
-          `（最多 ${maxSets.toLocaleString('zh-CN')} 套 × ${per} ${perSetUnit(alloc.componentType)}/套），请改小后重试`,
+        `${label}分配量 ${formatComponentPieces(alloc.componentType, it.allocatedQuantity, per)}` +
+          `超过可分配量 ${formatComponentPieces(alloc.componentType, available, per)}` +
+          `（最多 ${maxSets.toLocaleString('zh-CN')} 套 · ${per} ${perSetUnit(alloc.componentType)}/套），请改小后重试`,
       )
     }
   }
   return errors
 }
 
-/** 卡牌等配件的数量摘要：主显示每套用量，辅助显示总件数。 */
+/** 卡牌等配件的数量摘要：只显示套数 + 每套用量，不显示总张数。 */
 export function componentQuantitySummary(input: {
   componentType: string
   perSetQty: number
@@ -270,7 +270,27 @@ export function componentQuantitySummary(input: {
   const totalPieces = setsToPieces(input.sets, input.perSetQty)
   return {
     perSetLabel: `${input.perSetQty.toLocaleString('zh-CN')} ${unit}/套`,
-    totalLabel: `${input.sets.toLocaleString('zh-CN')} 套 × ${input.perSetQty.toLocaleString('zh-CN')} ${unit}/套 = ${totalPieces.toLocaleString('zh-CN')} ${unit}`,
+    // 统一口径：只显示套数 + 每套张数，不显示卡牌总张数
+    totalLabel: `${input.sets.toLocaleString('zh-CN')} 套 · ${input.perSetQty.toLocaleString('zh-CN')} ${unit}/套`,
     totalPieces,
   }
+}
+
+/**
+ * 商品明细统一数量显示：卡牌只显示「套数 · 每套张数」，不显示总张数
+ * （如 25000 张、25 张/套 → 1,000 套 · 25 张/套）；盒子/说明书等保持件数。
+ * 分配量不是每套张数整数倍时标注余数，避免静默丢量。
+ */
+export function formatComponentPieces(
+  componentType: string,
+  totalPieces: number,
+  perSetQty: number | null | undefined,
+): string {
+  const fmt = (n: number) => n.toLocaleString('zh-CN')
+  if (componentType !== 'card' || !perSetQty || perSetQty <= 0) {
+    return `${fmt(totalPieces)} 件`
+  }
+  const sets = Math.floor(totalPieces / perSetQty)
+  const rest = totalPieces - sets * perSetQty
+  return `${fmt(sets)} 套 · ${fmt(perSetQty)} 张/套${rest > 0 ? `（余 ${fmt(rest)} 张）` : ''}`
 }

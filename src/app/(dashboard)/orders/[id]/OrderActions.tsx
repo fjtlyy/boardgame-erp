@@ -13,6 +13,7 @@ import { ShipmentDialog } from './ShipmentDialog'
 
 export type ComponentRef = {
   type: string
+  kindCode?: string | null
   alias: string | null
   sku: string | null
   productGroup: string | null
