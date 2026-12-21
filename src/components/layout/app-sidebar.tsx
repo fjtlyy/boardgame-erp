@@ -10,6 +10,7 @@ import {
   Factory,
   FileText,
   FolderOpen,
+  KeyRound,
   Landmark,
   Layers,
   LayoutDashboard,
@@ -22,6 +23,7 @@ import {
   ScrollText,
   Scale,
   TrendingUp,
+  UserCog,
   Users,
 } from 'lucide-react'
 
@@ -54,8 +56,11 @@ const mainNav = [
   { href: '/finance', label: '应收应付', icon: Scale, adminOnly: true, match: (p: string) => p.startsWith('/finance') },
   // 退税数据仅管理员可见
   { href: '/tax-rebates', label: '退税跟踪', icon: Landmark, adminOnly: true, match: (p: string) => p.startsWith('/tax-rebates') },
-  // 审计记录含金额变更，仅管理员可见
-  { href: '/audit', label: '审计记录', icon: ScrollText, adminOnly: true, match: (p: string) => p.startsWith('/audit') },
+  // 操作日志含金额变更，仅管理员可见
+  { href: '/audit', label: '操作日志', icon: ScrollText, adminOnly: true, match: (p: string) => p.startsWith('/audit') },
+  // 账号管理仅管理员可见
+  { href: '/users', label: '账号管理', icon: UserCog, adminOnly: true, match: (p: string) => p.startsWith('/users') },
+  { href: '/account', label: '修改我的密码', icon: KeyRound, match: (p: string) => p.startsWith('/account') },
   { href: '/card-dies', label: '已有刀模', icon: Scissors, match: (p: string) => p.startsWith('/card-dies') },
   { href: '/#accessories', label: '配件表单', icon: Boxes, match: (p: string) => p.startsWith('/accessories') },
 ] as const

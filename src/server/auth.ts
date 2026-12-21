@@ -29,8 +29,8 @@ const LOGIN_LOCK_MINUTES = 15
 // 避免响应时间差异泄露用户名是否存在。此哈希对应一个无意义口令，不是真实凭据。
 const DUMMY_PASSWORD_HASH = '$2b$10$FBClNu9PD9ddWi2XFaj6wuLPdza6uVlgA/vO8bSMDP3brSGmxYlGe'
 
-async function setSessionCookie(user: SessionUser) {
-  const token = await new SignJWT({ username: user.username, role: user.role })
+async function setSessionCookie(user: SessionUser, sessionVersion = 0) {
+  const token = await new SignJWT({ username: user.username, role: user.role, sv: sessionVersion })
     .setProtectedHeader({ alg: 'HS256' })
     .setSubject(user.id)
     .setIssuedAt()
@@ -54,6 +54,11 @@ async function setSessionCookie(user: SessionUser) {
   })
 }
 
+/** 改密后给当前会话重发 cookie（新 session_version），其他旧会话随版本递增失效 */
+export async function refreshSessionCookie(user: SessionUser, sessionVersion: number) {
+  await setSessionCookie(user, sessionVersion)
+}
+
 export async function loginAction(username: string, password: string) {
   'use server'
 
@@ -67,8 +72,10 @@ export async function loginAction(username: string, password: string) {
     password_hash: string
     locked_until: string | null
     active: boolean
+    session_version: number | null
   }>(
-    `SELECT id, username, role, password_hash, locked_until::text AS locked_until, active
+    `SELECT id, username, role, password_hash, locked_until::text AS locked_until, active,
+            session_version
      FROM erp.users WHERE username = $1 LIMIT 1`,
     [u],
   )
@@ -125,7 +132,7 @@ export async function loginAction(username: string, password: string) {
      WHERE id = $1`,
     [row.id],
   )
-  await setSessionCookie({ id: row.id, username: row.username, role: row.role })
+  await setSessionCookie({ id: row.id, username: row.username, role: row.role }, row.session_version ?? 0)
   return { ok: true as const }
 }
 
@@ -166,9 +173,12 @@ export async function getCurrentUser(): Promise<SessionUser | null> {
   const key = sessionSecretKey()
 
   let id: unknown
+  let tokenSv = 0
   try {
     const { payload } = await jwtVerify(token, key)
     id = payload.sub
+    // 旧 token 无 sv 声明按 0 处理；改密/重置/停用递增 session_version 后旧 token 失效
+    tokenSv = typeof payload.sv === 'number' ? payload.sv : 0
   } catch {
     return null
   }
@@ -178,12 +188,18 @@ export async function getCurrentUser(): Promise<SessionUser | null> {
   // 删用户、停用、改角色后旧 token 立即按新状态生效，不再信任 token 里的旧声明。
   // 代价是每次调用多一次主键查询（内网低并发可接受）；
   // middleware 只验签名不查库（edge 无 DB 连接），真正的拦截靠这里和各入口的 requireUser。
-  const r = await query<{ id: string; username: string; role: string }>(
-    'SELECT id, username, role FROM erp.users WHERE id = $1 AND active LIMIT 1',
+  const r = await query<{
+    id: string
+    username: string
+    role: string
+    session_version: number | null
+  }>(
+    'SELECT id, username, role, session_version FROM erp.users WHERE id = $1 AND active LIMIT 1',
     [id],
   )
   const row = r.rows[0]
   if (!row) return null
+  if ((row.session_version ?? 0) !== tokenSv) return null
   return { id: row.id, username: row.username, role: row.role }
 }
 
