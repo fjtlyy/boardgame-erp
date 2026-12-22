@@ -732,6 +732,13 @@ export async function repairMergedOrderQuantities(
           ok: false as const,
           error: '该订单没有合并来源，不做数量修复（如需改分配请在子订单里手工调整）',
         }
+      const mergedNames = await client.query(
+        `SELECT DISTINCT l.product_name
+           FROM erp.orders m
+           JOIN erp.order_lines l ON l.order_id = m.id
+          WHERE m.merged_into_order_id = $1 AND l.product_name IS NOT NULL`,
+        [orderId],
+      )
       const comps = await client.query(
         `SELECT c.component_id, l.product_name, l.sets
            FROM erp.order_components c
@@ -754,6 +761,9 @@ export async function repairMergedOrderQuantities(
         [orderId],
       )
       const plan = planMergedQuantityRepair({
+        mergedProductNames: (mergedNames.rows as Array<Record<string, unknown>>).map(
+          (r) => r.product_name as string,
+        ),
         components: (comps.rows as Array<Record<string, unknown>>).map((r) => ({
           componentId: r.component_id as string,
           productName: (r.product_name as string) ?? null,
@@ -780,7 +790,7 @@ export async function repairMergedOrderQuantities(
       })
       for (const fix of plan.subFixes) {
         await client.query(
-          'UPDATE erp.sub_contract_items SET allocated_quantity = $2 WHERE id = $1',
+          'UPDATE erp.sub_contract_items SET allocated_quantity = $2::integer WHERE id = $1',
           [fix.itemId, fix.to],
         )
         // 金额按单价重算：全行有单价按行合计，否则按差额×单价调整
@@ -799,7 +809,7 @@ export async function repairMergedOrderQuantities(
                 0,
               ) * 100,
             ) / 100
-          await client.query('UPDATE erp.sub_contracts SET amount = $2 WHERE id = $1', [
+          await client.query('UPDATE erp.sub_contracts SET amount = $2::numeric WHERE id = $1', [
             fix.subContractId,
             amount,
           ])
@@ -807,7 +817,7 @@ export async function repairMergedOrderQuantities(
           await client.query(
             `UPDATE erp.sub_contracts
                 SET amount = CASE WHEN amount IS NULL THEN NULL
-                     ELSE round((amount + $2)::numeric, 2) END
+                     ELSE round((amount + $2::numeric)::numeric, 2) END
               WHERE id = $1`,
             [fix.subContractId, (fix.to - fix.from) * fix.unitPriceIncTax],
           )
@@ -815,7 +825,7 @@ export async function repairMergedOrderQuantities(
         await client.query(
           `UPDATE erp.sub_contracts
               SET notes = concat_ws(E'\n', nullif(trim(notes), ''),
-                $2)
+                $2::text)
             WHERE id = $1`,
           [
             fix.subContractId,
@@ -833,6 +843,7 @@ export async function repairMergedOrderQuantities(
           refreshConfirmed: true,
           // 管理员点一键修复即确认覆盖手工订纸数量口径
           confirmOverwriteManual: true,
+          onlyComponentIds: plan.paperRefreshComponentIds,
         })
         paperRefreshed = summary.updated
         if (summary.stale > 0)

@@ -261,6 +261,8 @@ export async function generatePaperOrdersForOrderInTx(
     /** 只计算差异不写库（重新生成预览）。 */
     dryRun?: boolean
     onlyComponentId?: string
+    /** 只刷新这些部件（合并修复只动合并相关游戏，不碰其他游戏订纸） */
+    onlyComponentIds?: string[]
     /** 手工改过的草稿确认覆盖后才允许强制重算。 */
     confirmOverwriteManual?: boolean
     /** 多卡关联同规格汇总：按全部关联套数合计重算主关联部件。 */
@@ -298,6 +300,11 @@ export async function generatePaperOrdersForOrderInTx(
 
   for (const row of cards.rows) {
     if (input.onlyComponentId && row.component_id !== input.onlyComponentId) continue
+    if (
+      input.onlyComponentIds &&
+      !input.onlyComponentIds.includes(row.component_id)
+    )
+      continue
     const spec = cardSpecFromComponent({
       componentId: row.component_id,
       alias: row.alias,

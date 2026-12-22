@@ -556,6 +556,7 @@ export type MergedQuantityRepairPlan = {
     unitPriceIncTax: number | null
   }>
   paperRefreshIds: string[]
+  paperRefreshComponentIds: string[]
   warnings: string[]
   lines: string[]
 }
@@ -569,17 +570,43 @@ export type MergedQuantityRepairPlan = {
  *   已下单只警告（已向供应商下单不能静默改量）；
  * - 已取消（作废留痕）订纸不参与修复，展示时标作废时数量。
  */
+/**
+ * 是否合并导致的订纸过期：作废留痕不算，卡牌规格变化等其他过期不算。
+ * 横幅计数与一键修复入口只认这类，避免把 OG 等无关过期说成合并前套数。
+ */
+export function isMergeStalePaperOrder(input: {
+  status: string
+  isStale: boolean
+  staleReason: string | null
+}): boolean {
+  if (!input.isStale || input.status === 'cancelled') return false
+  const r = input.staleReason ?? ''
+  return r.includes('已合并到') || r.includes('合并后') || r.includes('合并为')
+}
+
 export function planMergedQuantityRepair(input: {
   components: MergedQtyComponent[]
   subAllocations: MergedQtySubAllocation[]
   paperOrders: MergedQtyPaper[]
+  /** 被合并后单包含的游戏名；给了就只修复这些游戏，其他游戏不动 */
+  mergedProductNames?: string[]
 }): MergedQuantityRepairPlan {
   const subFixes: MergedQuantityRepairPlan['subFixes'] = []
   const paperRefreshIds: string[] = []
+  const paperRefreshComponentIds: string[] = []
   const warnings: string[] = []
   const lines: string[] = []
+  const mergedNames = (input.mergedProductNames ?? [])
+    .map((n) => n.trim().toLowerCase())
+    .filter(Boolean)
   for (const comp of input.components) {
     if (!(comp.sets > 0)) continue
+    // 只刷新合并相关游戏：OG 等未参与合并的游戏即使过期/套数不一致也不动
+    if (
+      mergedNames.length > 0 &&
+      !mergedNames.includes((comp.productName ?? '').trim().toLowerCase())
+    )
+      continue
     const name = comp.productName ?? '部件'
     const allocs = input.subAllocations.filter(
       (a) => a.componentId === comp.componentId && a.status !== 'cancelled',
@@ -620,13 +647,15 @@ export function planMergedQuantityRepair(input: {
         )
       } else if (po.status === 'draft' || po.status === 'confirmed') {
         paperRefreshIds.push(po.id)
+        if (!paperRefreshComponentIds.includes(comp.componentId))
+          paperRefreshComponentIds.push(comp.componentId)
         lines.push(
           `订纸工单 ${po.code}（${name}）按合并后 ${comp.sets} 套刷新数量（原 ${po.orderSets ?? '—'} 套${po.isStale ? '，已过期' : ''}）`,
         )
       }
     }
   }
-  return { subFixes, paperRefreshIds, warnings, lines }
+  return { subFixes, paperRefreshIds, paperRefreshComponentIds, warnings, lines }
 }
 
 /** 作废订纸展示口径：数量是作废时快照，不是合并后数量 */

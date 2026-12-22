@@ -20,6 +20,7 @@ import {
   generatePaperOrdersForOrder,
   regeneratePaperOrdersForOrder,
 } from '@/server/paper-order-actions'
+import { isMergeStalePaperOrder } from '@/lib/order-merge'
 import { repairMergedOrderQuantities } from '@/server/order-merge'
 import type { PaperOrder } from '@/server/paper-orders'
 
@@ -36,7 +37,11 @@ export function OrderPaperOrdersPanel({
   const [pending, startTransition] = useTransition()
   const [busy, setBusy] = useState(false)
 
-  const staleActive = paperOrders.filter((po) => po.isStale && po.status !== 'cancelled')
+  // 只数合并导致的过期：作废留痕不算，OG 等其他游戏的规格过期不算合并前套数
+  const staleActive = paperOrders.filter((po) => isMergeStalePaperOrder(po))
+  const otherStale = paperOrders.filter(
+    (po) => po.isStale && po.status !== 'cancelled' && !isMergeStalePaperOrder(po),
+  )
   async function repairMerged() {
     setBusy(true)
     try {
@@ -89,9 +94,11 @@ export function OrderPaperOrdersPanel({
         {staleActive.length > 0 && (
           <div className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm">
             <span>
-              {staleActive.length} 张订纸工单已过期（数量还是合并前套数）。
-              点一键修复按合并后总套数刷新子订单分配与订纸数量；
+              {staleActive.length} 张订纸工单因订单合并已过期（数量还是合并前套数）。
+              点一键修复只按合并后总套数刷新合并相关游戏的子订单分配与订纸数量；
               已下单订纸不自动改量，会提示与供应商核对。
+              {otherStale.length > 0 &&
+                `另有 ${otherStale.length} 张过期与合并无关（如规格变化），不在本次修复范围。`}
             </span>
             <Button size="sm" onClick={repairMerged} disabled={busy || pending}>
               一键按合并后套数刷新

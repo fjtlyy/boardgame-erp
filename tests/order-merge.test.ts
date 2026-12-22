@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import {
   paperOrderQuantityLabel,
   pickMergeTarget,
+  isMergeStalePaperOrder,
   planMergedQuantityRepair,
   planOrderMerge,
   type MergeDownstream,
@@ -433,5 +434,44 @@ describe('合并后数量刷新与存量补救', () => {
     expect(panel).toContain('一键按合并后套数刷新')
     expect(panel).toContain('已作废留痕（数量为作废时快照）')
     expect(paperPanel).toContain('paperOrderQuantityLabel')
+  })
+})
+
+describe('一键修复 SQL 参数类型与过期口径', () => {
+  it('concat_ws 参数显式 cast：variadic any 无法推断 $2 类型是报错根因', () => {
+    const server = readFileSync('src/server/order-merge.ts', 'utf8')
+    expect(server).toContain('$2::text)')
+    expect(server).not.toMatch(/concat_ws\(E'\\n', nullif\(trim\(notes\), ''\),\s*\$2\)/)
+    expect(server).toContain('allocated_quantity = $2::integer')
+    expect(server).toContain('amount = $2::numeric')
+    expect(server).toContain('amount + $2::numeric')
+    expect(server).toContain('onlyComponentIds: plan.paperRefreshComponentIds')
+    expect(server).toContain('mergedProductNames')
+  })
+  it('过期口径：只数合并过期，作废与 OG 规格过期不算', () => {
+    expect(isMergeStalePaperOrder({ status: 'confirmed', isStale: true, staleReason: '订单 ORD-2026-0010 已合并到 ORD-2026-0005，订纸合并为本汇总工单' })).toBe(true)
+    expect(isMergeStalePaperOrder({ status: 'cancelled', isStale: true, staleReason: '订单已合并到 ORD-2026-0005，本工单作废留痕' })).toBe(false)
+    expect(isMergeStalePaperOrder({ status: 'confirmed', isStale: true, staleReason: '订单卡牌套数/规格已变化，工单未自动修改' })).toBe(false)
+    expect(isMergeStalePaperOrder({ status: 'confirmed', isStale: false, staleReason: null })).toBe(false)
+  })
+  it('只修复合并游戏 Country，OG 分配与订纸不动', () => {
+    const plan = planMergedQuantityRepair({
+      mergedProductNames: ['Country'],
+      components: [
+        { componentId: 'card1', productName: 'Country', sets: 30080 },
+        { componentId: 'card2', productName: 'OG', sets: 8964 },
+      ],
+      subAllocations: [
+        { itemId: 'i1', subContractId: 's1', subCode: 'SUB-1', status: 'issued', componentId: 'card1', allocatedQuantity: 20032, unitPriceIncTax: 1.5 },
+        { itemId: 'i2', subContractId: 's2', subCode: 'SUB-2', status: 'issued', componentId: 'card2', allocatedQuantity: 8000, unitPriceIncTax: 1.5 },
+      ],
+      paperOrders: [
+        { id: 'p1', code: 'P1', status: 'confirmed', componentId: 'card1', orderSets: 20032, isStale: true },
+        { id: 'p2', code: 'P2', status: 'confirmed', componentId: 'card2', orderSets: 8000, isStale: true },
+      ],
+    })
+    expect(plan.subFixes.map((f) => f.itemId)).toEqual(['i1'])
+    expect(plan.paperRefreshIds).toEqual(['p1'])
+    expect(plan.paperRefreshComponentIds).toEqual(['card1'])
   })
 })
