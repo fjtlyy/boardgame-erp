@@ -1221,7 +1221,7 @@ async function buildCustomsReply(ctx: Ctx): Promise<AssistantReply> {
 
 function paperLine(p: PaperOrder, today: string): string {
   const overdue = p.deliveryDate && p.deliveryDate < today
-  return `${p.code} · ${p.plateName ?? '未填版名'}（${p.customerName ?? '未关联客户'}）· 状态 ${p.status}${p.orderCode ? ` · 订单 ${p.orderCode}` : ''}${p.productName ? ` · 产品 ${p.productName}` : ''} · ${p.paperName ?? ''}${p.paperWeightGsm ? ` ${p.paperWeightGsm}g` : ''}${p.paperTotal ? ` · 总数 ${fmt(p.paperTotal)} 张` : ''}${p.deliveryDate ? ` · 交期 ${p.deliveryDate}${overdue ? '（已逾期）' : ''}` : ' · 未填交期'}${p.isStale ? ' · 已过期待核对' : ''}`
+  return `${p.code} · ${p.plateName ?? '未填版名'}（${p.customerName ?? '未关联客户'}）· 状态 ${p.status}${p.orderCode ? ` · 订单 ${p.orderCode}` : ''}${p.productName ? ` · 产品 ${p.productName}` : ''} · ${p.paperName ?? ''}${p.paperWeightGsm ? ` ${p.paperWeightGsm}g` : ''}${p.paperTotal ? ` · 总数 ${fmt(p.paperTotal)} 张` : ''}${p.deliveryDate ? ` · 交期 ${p.deliveryDate}${overdue ? '（已逾期）' : ''}` : ' · 未填交期'}${p.isStale && p.status === 'draft' ? ' · 草稿已过期，刷新数量后确认' : ''}`
 }
 
 async function buildPaperReply(ctx: Ctx): Promise<AssistantReply> {

@@ -41,6 +41,8 @@ type ChainCandidate = {
   currentVersion: number | null; latestDraftVersion: number | null; latestAt: string
 }
 
+const REQUIRED_ARTWORK_ONLY: OrderFileCategory[] = ['artwork']
+
 export function OrderFilesPanel({
   orderId,
   initialFiles,
@@ -67,7 +69,8 @@ export function OrderFilesPanel({
   const [progress,setProgress]=useState<{name:string;done:number;total:number;speed:number}|null>(null)
   const [showDeleted, setShowDeleted] = useState(false)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
-  const [required, setRequired] = useState<OrderFileCategory[]>(requiredCategories)
+  void requiredCategories
+  const required = REQUIRED_ARTWORK_ONLY
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [sharedTargets,setSharedTargets]=useState<Set<string>>(new Set())
   const [assignTarget, setAssignTarget] = useState('')
@@ -295,16 +298,6 @@ export function OrderFilesPanel({
     await refresh()
   }
 
-  async function saveRequired(next: OrderFileCategory[]) {
-    setRequired(next)
-    const res = await fetch('/api/order-files/settings', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ requiredCategories: next }),
-    })
-    if (!res.ok) toast.error('必备类别保存失败（可能未跑迁移 0032）')
-    else toast.success('必备类别已保存（按每个游戏部件判定，合同按整单）')
-  }
 
   const visible = files.filter((f) => filter === 'all' || f.category === filter)
   const tree = useMemo(
@@ -479,7 +472,7 @@ export function OrderFilesPanel({
       <CardContent className="space-y-4">
         {missing.length > 0 && (
           <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
-            缺必备文稿：{missing.join('；')}（上传到对应部件后自动消除）
+            缺必备印刷稿件：{missing.join('；')}（上传到对应部件后自动消除）
           </div>
         )}
         <div className="flex flex-wrap items-center gap-2">
@@ -492,7 +485,7 @@ export function OrderFilesPanel({
         </div>
         {!settingsPersisted && (
           <p className="text-xs text-amber-700 dark:text-amber-400">
-            文件设置/归属迁移未跑（0032/0040），必备类别暂用默认值（印刷稿件、刀模）。
+            文件设置/归属迁移未跑（0032/0040），必备文稿只有印刷稿件。
           </p>
         )}
 
@@ -608,23 +601,9 @@ export function OrderFilesPanel({
           </section>
         )}
 
-        {isAdmin && (
-          <div className="rounded-md border px-3 py-2 text-xs">
-            <span className="font-medium">必备类别（仅管理员，按每个部件判定，合同按整单）：</span>
-            <span className="ml-2 inline-flex flex-wrap gap-3">
-              {ORDER_FILE_CATEGORIES.map((c) => (
-                <label key={c} className="flex items-center gap-1">
-                  <input
-                    type="checkbox"
-                    checked={required.includes(c)}
-                    onChange={(e) => void saveRequired(e.target.checked ? [...required, c] : required.filter((x) => x !== c))}
-                  />
-                  {ORDER_FILE_CATEGORY_LABELS[c]}
-                </label>
-              ))}
-            </span>
-          </div>
-        )}
+        <div className="rounded-md border px-3 py-2 text-xs text-muted-foreground">
+          必备文稿只有印刷稿件（按每个游戏部件判定）；刀模、合同、打样稿件、客户确认等不是必备，缺了不提示。
+        </div>
 
         <Dialog open={choice != null} onOpenChange={(o) => { if (!o) setChoice(null) }}>
           <DialogContent>

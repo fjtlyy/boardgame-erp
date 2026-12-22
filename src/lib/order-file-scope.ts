@@ -1,6 +1,6 @@
 import { componentKindLabel, resolveComponentKind } from './component-kind'
 import { normalizeProductName } from './product-identity'
-import type { OrderFileCategory } from './order-files'
+import { normalizeRequiredCategories, type OrderFileCategory } from './order-files'
 import { componentLabelFromValues, sortComponentsByAccessoryOrder } from './sort-components'
 
 /** 订单 BOM 部件的文稿归属选项（游戏=产品组，部件=BOM component）。 */
@@ -130,8 +130,8 @@ export function buildOrderFileTree<T extends ScopedFileLike>(
 }
 
 /**
- * 每部件必备类别：沿用全局必备设置，但合同是整单文件不按部件要求；
- * 默认图稿+刀模即每部件都要有图稿与刀模。
+ * 每部件必备类别：只有印刷稿件是必备（用户规则）；
+ * 刀模/合同/打样/客户确认/其他缺了不提示。
  */
 export function missingForComponent(
   files: readonly ScopedFileLike[],
@@ -140,7 +140,7 @@ export function missingForComponent(
   const present = new Set(
     files.filter((f) => f.isCurrent && !f.deletedAt).map((f) => f.category),
   )
-  return requiredCategories.filter((c) => c !== 'contract' && !present.has(c))
+  return normalizeRequiredCategories(requiredCategories).filter((c) => !present.has(c))
 }
 
 export function missingComponentLabels<T extends ScopedFileLike>(

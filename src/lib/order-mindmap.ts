@@ -490,7 +490,7 @@ function buildPaperOrderLeaf(componentId: string, po: MindmapPaperOrderSummary):
     })
   }
 
-  if (po.isStale) {
+  if (po.isStale && po.status === 'draft') {
     metrics.push({
       id: `comp:${componentId}:po:${po.id}:stale`,
       title: '工单待重新核算',
@@ -513,7 +513,7 @@ function buildPaperOrderLeaf(componentId: string, po: MindmapPaperOrderSummary):
         ? `${po.paperReams} 令`
         : '',
     po.paperName ? `${po.paperWeightGsm ? `${po.paperWeightGsm}g ` : ''}${po.paperName}` : '',
-    po.isStale ? '需重算' : '',
+    po.isStale && po.status === 'draft' ? '需重算' : '',
   ].filter(Boolean)
 
   return {
@@ -521,7 +521,7 @@ function buildPaperOrderLeaf(componentId: string, po: MindmapPaperOrderSummary):
     title: po.plateName ? `订纸工单 · ${po.code}（${po.plateName}）` : `订纸工单 · ${po.code}`,
     sub: summaryParts.join(' · ') || po.statusLabel,
     badge: po.statusLabel,
-    warn: po.isStale,
+    warn: po.isStale && po.status === 'draft',
     href,
     tone: 'paper_order',
     children: metrics.length > 0 ? metrics : undefined,

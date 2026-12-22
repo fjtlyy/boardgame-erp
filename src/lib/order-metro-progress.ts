@@ -126,7 +126,8 @@ export function deriveOrderMetroStations(input: MetroInput): MetroStation[] {
 
   // 3 订纸
   const papers = input.paperOrders.filter((p) => p.status !== 'cancelled')
-  const paperStale = papers.filter((p) => p.isStale).length
+  // 已确认/已下单不再提示过期核对，只有草稿过期才报警
+  const paperStale = papers.filter((p) => p.isStale && p.status === 'draft').length
   const paperDraft = papers.filter((p) => p.status === 'draft').length
   stations.push({
     key: 'paper',

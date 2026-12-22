@@ -11,6 +11,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import {
   PAPER_ORDER_SOURCE_LABELS,
   PAPER_ORDER_STATUS_LABELS,
+  showPaperStaleBadge,
 } from '@/lib/paper-order-card-link'
 import {
   formatProductionDetail,
@@ -38,9 +39,10 @@ export function OrderPaperOrdersPanel({
   const [busy, setBusy] = useState(false)
 
   // 只数合并导致的过期：作废留痕不算，OG 等其他游戏的规格过期不算合并前套数
-  const staleActive = paperOrders.filter((po) => isMergeStalePaperOrder(po))
+  // 已确认/已下单不再提示过期核对，只有草稿过期才提示刷新
+  const staleActive = paperOrders.filter((po) => po.status === 'draft' && isMergeStalePaperOrder(po))
   const otherStale = paperOrders.filter(
-    (po) => po.isStale && po.status !== 'cancelled' && !isMergeStalePaperOrder(po),
+    (po) => showPaperStaleBadge(po.status, po.isStale) && !isMergeStalePaperOrder(po),
   )
   async function repairMerged() {
     setBusy(true)
@@ -124,7 +126,7 @@ export function OrderPaperOrdersPanel({
                 </span>
                 <Badge variant="outline">{PAPER_ORDER_STATUS_LABELS[po.status]}</Badge>
                 <Badge variant="secondary">{PAPER_ORDER_SOURCE_LABELS[po.source]}</Badge>
-                {po.status === 'cancelled' ? <Badge variant="destructive">已作废留痕（数量为作废时快照）</Badge> : po.isStale && <Badge variant="destructive">已过期待核对</Badge>}
+                {po.status === 'cancelled' ? <Badge variant="destructive">已作废留痕（数量为作废时快照）</Badge> : showPaperStaleBadge(po.status, po.isStale) && <Badge variant="destructive">已过期，刷新数量后确认</Badge>}
                 <span className="text-muted-foreground text-xs">
                   {po.paperName ?? '纸名待确认'}
                   {po.paperWeightGsm ? ` ${po.paperWeightGsm}g` : ''}

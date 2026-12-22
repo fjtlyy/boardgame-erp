@@ -571,8 +571,11 @@ export async function generatePaperOrdersForOrderInTx(
           changes: summary.diffs.find((d) => d.paperOrderId === existing.id)?.changes,
         },
       })
+    } else if (existing.status === 'confirmed' || existing.status === 'ordered') {
+      // 已确认/已下单不再标过期提示核对：确认了就 OK、已下单就行，不改量不拦截
+      summary.unchanged++
     } else {
-      // 手工改过的草稿 / 已下单：不静默覆盖，标过期待人工处理
+      // 手工改过的草稿：不静默覆盖，标过期提示刷新
       await client.query(
         `UPDATE erp.paper_orders
          SET is_stale=true,
@@ -583,9 +586,7 @@ export async function generatePaperOrdersForOrderInTx(
         [
           existing.id, JSON.stringify(snapshot), JSON.stringify(candidates),
           JSON.stringify(basis),
-          existing.status === 'ordered'
-            ? '订单套数已变化（合并），本订纸工单已下单未自动改量，请与供应商核对后手工调整或新建工单'
-            : '订单卡牌套数/规格已变化，工单未自动修改，请核对后重新生成或手工调整',
+          '订单卡牌套数/规格已变化，草稿未自动修改，请刷新数量后确认',
         ],
       )
       summary.stale++
@@ -841,16 +842,7 @@ export async function regeneratePaperOrder(input: {
       orderId: paper.order_id, componentId: paper.component_id,
     })
     if (!decision.allowed) {
-      // 已确认/已下单标过期提示，不原地改
-      if (paper.status === 'confirmed' || paper.status === 'ordered') {
-        const { query } = await import('@/lib/db')
-        await query(
-          `UPDATE erp.paper_orders SET is_stale = true,
-             stale_reason = '计算规则已更新，已确认/已下单工单未原地修改，请退回草稿重新生成或新建工单'
-           WHERE id = $1`,
-          [paper.id],
-        )
-      }
+      // 已确认/已下单不原地改，也不再标过期提示核对
       return { ok: false as const, error: decision.reason }
     }
     if (decision.needsManualConfirm && !input.confirmOverwriteManual) {

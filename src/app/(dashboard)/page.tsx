@@ -274,7 +274,7 @@ export default async function HomePage(props: {
           )}
           {missingFileOrders.length > 0 && (
             <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm md:col-span-2">
-              <span className="font-medium">缺必备文件：</span>{' '}
+              <span className="font-medium">缺必备印刷稿件：</span>{' '}
               {missingFileOrders.map((o, i) => (
                 <span key={o.orderId}>
                   {i > 0 ? '；' : ''}

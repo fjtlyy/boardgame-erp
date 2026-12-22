@@ -42,13 +42,21 @@ describe('订单地铁流程图推导', () => {
     const s = byKey({
       status: 'confirmed',
       subContracts: [{ status: 'draft', amount: null }],
-      paperOrders: [{ status: 'confirmed', isStale: true }],
+      paperOrders: [{ status: 'draft', isStale: true }],
       artwork: { confirmed: 1, draftPending: 2, missingLabels: [] },
     })
     expect(s.subcontract.note).toContain('草稿待下发')
     expect(s.paper.state).toBe('alert')
     expect(s.paper.note).toContain('刷新')
     expect(s.artwork.note).toContain('待客户确认生产版')
+  })
+
+  it('订纸已确认/已下单即使过期也不报警，确认了就 OK', () => {
+    for (const status of ['confirmed', 'ordered']) {
+      const s = byKey({ status: 'confirmed', paperOrders: [{ status, isStale: true }] })
+      expect(s.paper.state).toBe('done')
+      expect(s.paper.note).not.toContain('过期')
+    }
   })
 
   it('无卡牌部件订纸站直接完成不挡路', () => {

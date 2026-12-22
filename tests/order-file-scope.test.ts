@@ -64,14 +64,15 @@ describe('订单文稿按游戏/部件归属', () => {
     expect(labels).not.toContain('游戏A·卡牌缺印刷稿件')
     expect(labels).toContain('游戏B·卡牌缺印刷稿件')
     expect(labels).toContain('游戏A·盒子缺印刷稿件')
-    expect(labels).toContain('游戏B·说明书缺刀模')
+    expect(labels).not.toContain('游戏B·说明书缺刀模') // 刀模不是必备
+    expect(labels.some((l) => l.includes('缺刀模'))).toBe(false)
   })
 
   it('打样稿件已上传时不误报缺失（缺失按全部文件判定，不受类别筛选影响）', () => {
     const files = [file({ category: 'sample_photo', componentId: 'a-box', productName: '游戏A', componentLabel: '盒子' })]
     const labels = missingComponentLabels(options, files, ['sample_photo'], ORDER_FILE_CATEGORY_LABELS)
-    expect(labels).not.toContain('游戏A·盒子缺打样稿件')
-    expect(labels).toContain('游戏B·盒子缺打样稿件')
+    expect(labels.some((l) => l.includes('打样'))).toBe(false) // 打样不是必备
+    expect(labels).toContain('游戏A·盒子缺印刷稿件')
     const panel = readFileSync(join(__dirname, '..', 'src/app/(dashboard)/orders/[id]/OrderFilesPanel.tsx'), 'utf8')
     expect(panel).toContain('visibleUploadCategories(filter)')
     expect(panel).toContain('missingByComponent')

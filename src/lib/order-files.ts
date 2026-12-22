@@ -24,6 +24,15 @@ export const ORDER_FILE_CATEGORY_LABELS: Record<OrderFileCategory, string> = {
 }
 
 export function visibleUploadCategories(filter:'all'|OrderFileCategory):OrderFileCategory[]{return filter==='all'?[...ORDER_FILE_CATEGORIES]:[filter]}
+/** 必备文稿只有印刷稿件（用户规则）：刀模/合同/打样/客户确认/其他都不算必备，不触发缺失提示。 */
+export const REQUIRED_FILE_CATEGORIES: OrderFileCategory[] = ['artwork']
+
+/** 旧设置里存的刀模等一律忽略，必备口径恒为印刷稿件。 */
+export function normalizeRequiredCategories(required?: readonly string[] | null): OrderFileCategory[] {
+  void required
+  return [...REQUIRED_FILE_CATEGORIES]
+}
+
 export function isOrderFileCategory(value: unknown): value is OrderFileCategory {
   return typeof value === 'string' && (ORDER_FILE_CATEGORIES as readonly string[]).includes(value)
 }
@@ -304,7 +313,7 @@ export function missingRequiredCategories(
   required: readonly OrderFileCategory[],
 ): OrderFileCategory[] {
   const present = new Set(presentCategories)
-  return required.filter((c) => !present.has(c))
+  return normalizeRequiredCategories(required).filter((c) => !present.has(c))
 }
 
 /** 订单状态是否需要必备文件提醒：已确认起、未终止。 */
@@ -313,9 +322,8 @@ export function orderNeedsFiles(status: string): boolean {
 }
 
 export function parseRequiredCategories(value: unknown): OrderFileCategory[] {
-  if (!Array.isArray(value)) return ['artwork', 'die']
-  const out = value.filter(isOrderFileCategory)
-  return [...new Set(out)]
+  void value
+  return normalizeRequiredCategories()
 }
 
 /** 共用文件关联规划：去重、排除自身部件、限量 */

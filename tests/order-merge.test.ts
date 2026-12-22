@@ -430,7 +430,7 @@ describe('合并后数量刷新与存量补救', () => {
     expect(server).toContain('refreshConfirmed: true')
     expect(server).toContain('repairMergedOrderQuantities')
     expect(gen).toContain("input.refreshConfirmed && existing.status === 'confirmed'")
-    expect(gen).toContain('已下单未自动改量')
+    expect(gen).toContain('已确认/已下单不再标过期提示核对')
     expect(panel).toContain('一键按合并后套数刷新')
     expect(panel).toContain('已作废留痕（数量为作废时快照）')
     expect(paperPanel).toContain('paperOrderQuantityLabel')

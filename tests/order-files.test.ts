@@ -141,9 +141,10 @@ describe('版本规划与回滚提升', () => {
 
 describe('缺文件提醒', () => {
   it('必备类别缺失判定', () => {
-    expect(missingRequiredCategories(['artwork'], ['artwork', 'die'])).toEqual(['die'])
+    expect(missingRequiredCategories(['artwork'], ['artwork', 'die'])).toEqual([]) // 缺刀模不提示
     expect(missingRequiredCategories(['die', 'artwork', 'contract'], ['artwork', 'die'])).toEqual([])
-    expect(missingRequiredCategories([], [])).toEqual([])
+    expect(missingRequiredCategories([], [])).toEqual(['artwork']) // 缺印刷稿提示
+    expect(missingRequiredCategories(['die','contract','sample_photo','customer_confirm'], ['artwork','die','contract'])).toEqual(['artwork'])
   })
 
   it('草稿/终止订单不提醒，已确认起提醒', () => {
@@ -156,7 +157,8 @@ describe('缺文件提醒', () => {
 
   it('设置解析过滤非法值', () => {
     expect(parseRequiredCategories(['artwork', 'bogus', 'artwork'])).toEqual(['artwork'])
-    expect(parseRequiredCategories(null)).toEqual(['artwork', 'die'])
+    expect(parseRequiredCategories(null)).toEqual(['artwork'])
+    expect(parseRequiredCategories(['die','contract'])).toEqual(['artwork']) // 旧设置忽略
   })
 })
 

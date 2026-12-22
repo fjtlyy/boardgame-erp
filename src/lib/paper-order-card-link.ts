@@ -62,6 +62,15 @@ export const PAPER_ORDER_STATUS_LABELS: Record<PaperOrderStatus, string> = {
   legacy: '历史存量',
 }
 
+/**
+ * 过期提示口径（用户定）：订纸工单已确认/已下单后不再提示「已过期核对」，
+ * 确认了就 OK、已下单就行；只有草稿过期才提示刷新。
+ * 存量已确认/已下单工单的过期标记保留在库里但不显示、不拦截。
+ */
+export function showPaperStaleBadge(status: string, isStale: boolean): boolean {
+  return isStale && status === 'draft'
+}
+
 /** 成本计算器页面现行默认值（无主数据表；快照标注待确认，不冒充实价）。 */
 export const CARD_COST_DEFAULTS = {
   paperTonPrice: 6100,

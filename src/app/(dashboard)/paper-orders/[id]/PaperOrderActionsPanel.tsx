@@ -12,6 +12,7 @@ import {
   PAPER_ORDER_SOURCE_LABELS,
   PAPER_ORDER_STATUS_LABELS,
   paperCandidatePriorityLabel,
+  showPaperStaleBadge,
   type PaperOrderStatus,
 } from '@/lib/paper-order-card-link'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -90,7 +91,7 @@ export function PaperOrderActionsPanel({ order, isAdmin }: { order: PaperOrder; 
         <div className="flex flex-wrap gap-2">
           <Badge variant="outline">{PAPER_ORDER_STATUS_LABELS[order.status]}</Badge>
           <Badge variant="secondary">{PAPER_ORDER_SOURCE_LABELS[order.source]}</Badge>
-          {order.isStale && <Badge variant="destructive" className="whitespace-normal text-left">已过期：{order.staleReason}</Badge>}
+          {showPaperStaleBadge(order.status, order.isStale) && <Badge variant="destructive" className="whitespace-normal text-left">已过期：{order.staleReason}</Badge>}
           {order.orderId && (
             <Link href={`/orders/${order.orderId}`} className="underline">
               关联订单 {order.orderCode ?? ''}
@@ -317,8 +318,8 @@ export function PaperOrderActionsPanel({ order, isAdmin }: { order: PaperOrder; 
               </>
             ) : (
               <p className="text-xs text-muted-foreground">
-                已确认/已下单工单不能原地重新生成：请先退回草稿再重新生成，
-                或新建工单；规则更新会标过期提示核对。
+                已确认/已下单工单不能原地重新生成，也不再提示过期核对：确认了就 OK、已下单就行；
+                如需改量请先退回草稿再重新生成，或新建工单。
               </p>
             )}
           </div>

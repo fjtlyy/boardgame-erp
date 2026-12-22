@@ -40,7 +40,7 @@ import {
 import type { PaperRegeneratePreview } from '@/server/paper-order-generation'
 import { Checkbox } from '@/components/ui/checkbox'
 import type { PaperOrder } from '@/server/paper-orders'
-import { PAPER_ORDER_SOURCE_LABELS, PAPER_ORDER_STATUS_LABELS } from '@/lib/paper-order-card-link'
+import { PAPER_ORDER_SOURCE_LABELS, PAPER_ORDER_STATUS_LABELS, showPaperStaleBadge } from '@/lib/paper-order-card-link'
 
 export function PaperOrdersClient({
   orders,
@@ -418,7 +418,7 @@ export function PaperOrdersClient({
                     <TableCell className="text-xs whitespace-nowrap">
                       <Badge variant="outline">{PAPER_ORDER_STATUS_LABELS[o.status]}</Badge>{' '}
                       <span className="text-muted-foreground">{PAPER_ORDER_SOURCE_LABELS[o.source]}</span>
-                      {o.isStale && <Badge variant="destructive" className="ml-1">过期</Badge>}
+                      {showPaperStaleBadge(o.status, o.isStale) && <Badge variant="destructive" className="ml-1">过期</Badge>}
                     </TableCell>
                     <TableCell className="text-xs">
                       {o.cardLinks.length > 0

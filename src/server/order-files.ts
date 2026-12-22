@@ -18,6 +18,7 @@ import {
   isPdfCompatibleHead,
   missingRequiredCategories,
   normalizeFileNameKey,
+  normalizeRequiredCategories,
   orderNeedsFiles,
   parseRequiredCategories,
   pickDiffBaseline, planMergeIntoChain, planNextVersion, planSharedLinks,
@@ -208,14 +209,14 @@ export async function getOrderFileSettings(): Promise<OrderFileSettings> {
   } catch {
     // 表未迁移时降级默认值，不拖垮订单页/首页
   }
-  return { requiredCategories: ['artwork', 'die'], persisted: false }
+  return { requiredCategories: ['artwork'], persisted: false }
 }
 
 export async function updateOrderFileSettings(
   required: OrderFileCategory[],
   actorId: string,
 ): Promise<void> {
-  const clean = [...new Set(required.filter(isOrderFileCategory))]
+  const clean = normalizeRequiredCategories(required)
   await query(
     `INSERT INTO erp.order_file_settings (id, required_categories, updated_by)
      VALUES (1, $1::text[], $2)
