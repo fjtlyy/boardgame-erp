@@ -135,7 +135,7 @@ export function SubContractEditDialog({
     <Dialog open onOpenChange={(v) => !v && onClose()}>
       <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>编辑子合同（草稿）</DialogTitle>
+          <DialogTitle>编辑子合同</DialogTitle>
           <DialogDescription>
             以游戏名分配为主：改游戏套数即带全部配件，展开配件可单独微调。可分配套数 = 当前未分配 + 本子合同原有分配。
           </DialogDescription>

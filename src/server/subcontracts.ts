@@ -168,8 +168,8 @@ export async function createSubContract(
       await assertAllocationWithinLimit(client, data.orderId, data.items)
 
       const ins = await client.query<{ id: string; code: string }>(
-        `INSERT INTO erp.sub_contracts (order_id, supplier_id, amount, currency, expected_delivery, notes, created_by)
-         VALUES ($1, $2, $3, COALESCE($4, 'USD'), $5, $6, $7)
+        `INSERT INTO erp.sub_contracts (order_id, supplier_id, amount, currency, expected_delivery, notes, created_by, status)
+         VALUES ($1, $2, $3, COALESCE($4, 'USD'), $5, $6, $7, 'issued'::erp.subcontract_status) -- 拆单确认即已下发供应商
          RETURNING id, code`,
         [
           data.orderId,
@@ -225,7 +225,7 @@ export async function createSubContract(
           currency: data.currency ?? 'USD',
           expectedDelivery: data.expectedDelivery ?? null,
           notes: data.notes ?? null,
-          status: 'draft',
+          status: 'issued',
           items: data.items.map((it) => ({
             componentId: it.componentId,
             allocatedQuantity: it.allocatedQuantity,
@@ -305,8 +305,8 @@ export async function updateSubContractDraft(input: UpdateSubContractInput): Pro
         [data.subContractId],
       )
       if (!cur.rows.length) throw new Error('子合同不存在')
-      if (cur.rows[0].status !== 'draft') {
-        throw new Error('仅草稿状态的子合同允许修改')
+      if (!['draft', 'issued'].includes(cur.rows[0].status)) {
+        throw new Error('仅已下发（或存量草稿）状态的子合同允许修改')
       }
       if (cur.rows[0].order_id !== orderId) {
         throw new Error('订单与子合同不匹配')
@@ -430,3 +430,4 @@ export async function updateSubContractDraft(input: UpdateSubContractInput): Pro
     return { ok: false, errors: [redactActionError('updateSubContractDraft', e)] }
   }
 }
+

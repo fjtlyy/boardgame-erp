@@ -30,11 +30,12 @@ import {
 import { listSuppliers } from '@/server/suppliers'
 import { scopeOptionsFromBom } from '@/lib/order-file-scope'
 
-import { OrderActions, type ComponentRef } from './OrderActions'
+import { OrderActions, SplitOrderButton, type ComponentRef } from './OrderActions'
 import { MergeOrderButton } from './MergeOrderDialog'
 import { OrderFilesPanel } from './OrderFilesPanel'
 import { OrderStatusPanel } from './OrderStatusPanel'
 import { OrderMetroProgress } from './OrderMetroProgress'
+import { subcontractStatusLabel } from '@/lib/subcontract-status'
 import { deriveOrderMetroStations } from '@/lib/order-metro-progress'
 import { ShipmentInvoiceActions } from './ShipmentInvoiceActions'
 import { SubContractRowActions } from './SubContractRowActions'
@@ -357,8 +358,20 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       <div className="grid min-w-0 gap-4 md:grid-cols-2 md:gap-6">
         <Card id="subcontracts" className="scroll-mt-20">
           <CardHeader>
-            <CardTitle className="text-base">子合同 ({order.subContracts.length})</CardTitle>
-            <CardDescription>按「供应商 × 工艺」拆分</CardDescription>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <CardTitle className="text-base">子合同 ({order.subContracts.length})</CardTitle>
+                <CardDescription>按「供应商 × 工艺」拆分</CardDescription>
+              </div>
+              <SplitOrderButton
+                prominent
+                orderId={order.id}
+                orderStatus={order.status}
+                allocations={order.allocations}
+                componentRefs={componentRefs}
+                suppliers={suppliers}
+              />
+            </div>
           </CardHeader>
           <CardContent>
             {order.subContracts.length === 0 ? (
@@ -379,7 +392,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2 min-w-0">
                         <span className="font-mono text-xs">{sc.code}</span>
-                        <Badge variant="secondary">{sc.status}</Badge>
+                        <Badge variant="secondary">{subcontractStatusLabel(sc.status)}</Badge>
                         <span className="text-sm font-medium truncate">{sc.supplierName}</span>
                       </div>
                       <SubContractRowActions

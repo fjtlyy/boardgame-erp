@@ -28,6 +28,54 @@ export type ComponentRef = {
   cardBackLabel?: string | null
 }
 
+/** 拆单入口（顶部操作区与子合同区共用同一弹窗与权限/禁用条件） */
+export function SplitOrderButton({
+  orderId,
+  orderStatus,
+  allocations,
+  componentRefs,
+  suppliers,
+  prominent = false,
+}: {
+  orderId: string
+  orderStatus: OrderStatus
+  allocations: ComponentAllocation[]
+  componentRefs: Record<string, ComponentRef>
+  suppliers: Supplier[]
+  prominent?: boolean
+}) {
+  const [splitOpen, setSplitOpen] = useState(false)
+  const hasUnallocated = allocations.some((a) => a.unallocatedQuantity > 0)
+  const canSplit = hasUnallocated && ORDER_STATUSES_ALLOW_SUBCONTRACT.has(orderStatus)
+  const disabledReason = !ORDER_STATUSES_ALLOW_SUBCONTRACT.has(orderStatus)
+    ? '当前订单状态不可拆单（确认订单后拆单）'
+    : !hasUnallocated
+      ? '已全部拆单分配，无未分配数量'
+      : undefined
+  return (
+    <>
+      <Button
+        variant={prominent ? 'default' : 'outline'}
+        className={prominent ? undefined : 'flex-1 sm:flex-none'}
+        onClick={() => setSplitOpen(true)}
+        disabled={!canSplit}
+        title={disabledReason}
+      >
+        <Split className="size-4" /> 拆单
+      </Button>
+      {splitOpen && (
+        <SplitDialog
+          orderId={orderId}
+          allocations={allocations}
+          componentRefs={componentRefs}
+          suppliers={suppliers}
+          onClose={() => setSplitOpen(false)}
+        />
+      )}
+    </>
+  )
+}
+
 export function OrderActions({
   orderId,
   orderStatus,
@@ -41,31 +89,23 @@ export function OrderActions({
   componentRefs: Record<string, ComponentRef>
   suppliers: Supplier[]
 }) {
-  const [splitOpen, setSplitOpen] = useState(false)
   const [shipOpen, setShipOpen] = useState(false)
-  const hasUnallocated = allocations.some((a) => a.unallocatedQuantity > 0)
   const hasUnshipped = allocations.some((a) => a.unshippedQuantity > 0)
-  const canSplit = hasUnallocated && ORDER_STATUSES_ALLOW_SUBCONTRACT.has(orderStatus)
   const canShip = hasUnshipped && ORDER_STATUSES_ALLOW_SHIPMENT.has(orderStatus)
 
   return (
     <div className="flex w-full items-center gap-2 sm:w-auto">
-      <Button variant="outline" className="flex-1 sm:flex-none" onClick={() => setSplitOpen(true)} disabled={!canSplit}>
-        <Split className="size-4" /> 拆单
-      </Button>
+      <SplitOrderButton
+        orderId={orderId}
+        orderStatus={orderStatus}
+        allocations={allocations}
+        componentRefs={componentRefs}
+        suppliers={suppliers}
+      />
       <Button className="flex-1 sm:flex-none" onClick={() => setShipOpen(true)} disabled={!canShip}>
         <Truck className="size-4" /> 新建发货批次
       </Button>
 
-      {splitOpen && (
-        <SplitDialog
-          orderId={orderId}
-          allocations={allocations}
-          componentRefs={componentRefs}
-          suppliers={suppliers}
-          onClose={() => setSplitOpen(false)}
-        />
-      )}
       {shipOpen && (
         <ShipmentDialog
           orderId={orderId}

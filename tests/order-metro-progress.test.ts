@@ -38,14 +38,15 @@ describe('订单地铁流程图推导', () => {
     expect(s.shipment.state).toBe('todo')
   })
 
-  it('子订单草稿、订纸过期、文稿待确认分别提示', () => {
+  it('存量草稿子订单按已下发、订纸过期、文稿待确认分别提示', () => {
     const s = byKey({
       status: 'confirmed',
       subContracts: [{ status: 'draft', amount: null }],
       paperOrders: [{ status: 'draft', isStale: true }],
       artwork: { confirmed: 1, draftPending: 2, missingLabels: [] },
     })
-    expect(s.subcontract.note).toContain('草稿待下发')
+    expect(s.subcontract.note).toContain('已下发')
+    expect(s.subcontract.note).not.toContain('待下发')
     expect(s.paper.state).toBe('alert')
     expect(s.paper.note).toContain('刷新')
     expect(s.artwork.note).toContain('待客户确认生产版')

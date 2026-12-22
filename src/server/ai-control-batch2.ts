@@ -340,9 +340,9 @@ async function buildSubcontractReply(ctx: Ctx): Promise<AssistantReply> {
   const qtyPieces =
     cmd.quantity === null ? null : /套/.test(ctx.text) ? cmd.quantity * perSet : cmd.quantity
 
-  // update：定位草稿子合同
+  // update：定位可编辑子合同（拆单确认即已下发，存量草稿同口径）
   const drafts = order.subContracts.filter(
-    (sc) => sc.status === 'draft' && sc.items.some((it) => it.componentId === alloc.componentId),
+    (sc) => ['draft', 'issued'].includes(sc.status) && sc.items.some((it) => it.componentId === alloc.componentId),
   )
   const subPick = pickCandidate(drafts, cmd.supplierHint, (sc) => sc.supplierName)
   if (!subPick.ok) {
@@ -350,14 +350,14 @@ async function buildSubcontractReply(ctx: Ctx): Promise<AssistantReply> {
       ? reply(
           {
             intent: 'subcontract',
-            message: `订单 ${order.code} 的${compLabel}没有草稿状态的拆单可调整（非草稿拆单不能改）。`,
+            message: `订单 ${order.code} 的${compLabel}没有可调整的拆单（已交付/已作废拆单不能改）。`,
           },
           ctx,
         )
       : ambiguous(
           ctx,
           'subcontract',
-          '草稿拆单',
+          '拆单',
           subPick.candidates.map((sc) => `${sc.code} · ${sc.supplierName} · 分配 ${fmt(sc.items.find((it) => it.componentId === alloc.componentId)?.allocatedQuantity ?? 0)}`),
         )
   }

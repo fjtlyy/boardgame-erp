@@ -96,7 +96,7 @@ export function deriveOrderMetroStations(input: MetroInput): MetroStation[] {
 
   // 2 子订单（定制工单）
   const subs = input.subContracts.filter((s) => s.status !== 'cancelled')
-  const subDraft = subs.filter((s) => s.status === 'draft').length
+  // 拆单确认即已下发：存量 draft 子订单不再提示待下发
   const subDelivered = subs.filter((s) => s.status === 'delivered').length
   stations.push({
     key: 'subcontract',
@@ -107,7 +107,7 @@ export function deriveOrderMetroStations(input: MetroInput): MetroStation[] {
         ? rank >= 1
           ? 'current'
           : 'todo'
-        : subDraft > 0 || input.unallocatedCount > 0
+        : input.unallocatedCount > 0
           ? 'current'
           : 'done',
     note:
@@ -115,9 +115,7 @@ export function deriveOrderMetroStations(input: MetroInput): MetroStation[] {
         ? rank >= 1
           ? '尚未拆单，可新建子订单'
           : '确认订单后拆单'
-        : subDraft > 0
-          ? `${subDraft} 张草稿待下发供应商`
-          : input.unallocatedCount > 0
+        : input.unallocatedCount > 0
             ? `${input.unallocatedCount} 个部件未分配完`
             : subDelivered === subs.length
               ? `${subs.length} 张已全部交付`

@@ -24,7 +24,8 @@ export function SubContractRowActions({
   suppliers: Supplier[]
 }) {
   const [editOpen, setEditOpen] = useState(false)
-  const isDraft = sub.status === 'draft'
+  // 拆单确认即已下发：草稿（存量）/已下发均可编辑，导出始终可用
+  const canEdit = sub.status === 'draft' || sub.status === 'issued'
 
   return (
     <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -46,7 +47,7 @@ export function SubContractRowActions({
           打印 / PDF
         </a>
       </Button>
-      {isDraft && (
+      {canEdit && (
         <>
           <Button type="button" variant="secondary" size="sm" className="h-8" onClick={() => setEditOpen(true)}>
             <Pencil className="size-3.5" />
