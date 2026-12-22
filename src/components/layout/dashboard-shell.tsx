@@ -48,7 +48,7 @@ export function DashboardShell({
   const closeMobile = React.useCallback(() => setMobileOpen(false), [])
 
   return (
-    <div className="flex min-h-screen w-full bg-muted/30">
+    <div className="flex h-dvh w-full overflow-hidden bg-muted/30 print:h-auto print:overflow-visible">
       {mobileOpen ? (
         <button
           type="button"
@@ -60,15 +60,21 @@ export function DashboardShell({
 
       <aside
         className={cn(
-          'fixed inset-y-0 left-0 z-50 flex flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground transition-[width,transform] duration-200 ease-out md:static md:translate-x-0',
-          collapsed ? 'w-[4.25rem]' : 'w-60',
+          'fixed inset-y-0 left-0 z-50 flex shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground transition-[width,transform] duration-200 ease-out md:sticky md:top-0 md:h-dvh md:translate-x-0 print:static print:h-auto',
+          collapsed ? 'w-60 md:w-[4.25rem]' : 'w-60',
           mobileOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0',
         )}
       >
-        <AppSidebar collapsed={collapsed} onNavigate={closeMobile} username={username} isAdmin={isAdmin} />
+        <AppSidebar
+          collapsed={collapsed}
+          onNavigate={closeMobile}
+          onToggleCollapsed={toggleCollapsed}
+          username={username}
+          isAdmin={isAdmin}
+        />
       </aside>
 
-      <div className="flex min-h-screen flex-1 flex-col min-w-0">
+      <div className="flex h-dvh min-w-0 flex-1 flex-col print:h-auto">
         <header
           className="sticky top-0 z-30 flex h-14 shrink-0 items-center gap-2 border-b bg-background/80 px-3 backdrop-blur-md supports-[backdrop-filter]:bg-background/70"
         >
@@ -87,7 +93,9 @@ export function DashboardShell({
             variant="ghost"
             size="icon"
             className="hidden size-9 md:inline-flex"
-            aria-label={collapsed ? '展开侧栏' : '收起侧栏'}
+            aria-label={collapsed ? '展开侧栏' : '收起侧栏（精简模式）'}
+            title={collapsed ? '展开侧栏' : '收起侧栏（精简模式：只显示图标）'}
+            aria-pressed={collapsed}
             onClick={toggleCollapsed}
           >
             {collapsed ? <PanelLeftOpen className="size-5" /> : <PanelLeftClose className="size-5" />}
@@ -96,7 +104,7 @@ export function DashboardShell({
           <ModeToggle />
         </header>
 
-        <div className="flex-1 overflow-x-hidden overflow-y-auto pb-8">{children}</div>
+        <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto pb-8 print:overflow-visible">{children}</div>
       </div>
       <React.Suspense fallback={null}>
         <GlobalAssistant isAdmin={Boolean(isAdmin)} />

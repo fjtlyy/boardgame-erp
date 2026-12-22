@@ -18,6 +18,8 @@ import {
   MessageCircle,
   Package,
   PackagePlus,
+  PanelLeftClose,
+  PanelLeftOpen,
   Receipt,
   Scissors,
   ScrollText,
@@ -71,38 +73,39 @@ const mainNav = [
 export function AppSidebar({
   collapsed,
   onNavigate,
+  onToggleCollapsed,
   username,
   isAdmin,
 }: {
+  /** 精简模式：桌面端只显示图标、不显示文字（小屏抽屉不受影响） */
   collapsed: boolean
   onNavigate?: () => void
+  onToggleCollapsed?: () => void
   username?: string | null
   isAdmin?: boolean
 }) {
   const pathname = usePathname()
 
   return (
-    <div className="flex h-full flex-col gap-1 px-2 py-3">
+    <div className="flex h-full min-h-0 flex-col gap-1 px-2 py-3">
       <Link
         href="/"
         onClick={onNavigate}
         className={cn(
-          'mb-2 flex items-center gap-2 rounded-md px-2 py-2 text-sm font-semibold tracking-tight text-sidebar-foreground hover:bg-sidebar-accent',
-          collapsed && 'justify-center px-0',
+          'mb-2 flex shrink-0 items-center gap-2 rounded-md px-2 py-2 text-sm font-semibold tracking-tight text-sidebar-foreground hover:bg-sidebar-accent',
+          collapsed && 'md:justify-center md:px-0',
         )}
       >
         <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-foreground text-background text-xs font-bold">
           ERP
         </span>
-        {!collapsed && (
-          <span className="truncate">
-            桌游协作
-            <span className="block text-xs font-normal text-muted-foreground">OEM / ODM</span>
-          </span>
-        )}
+        <span className={cn('truncate', collapsed && 'md:hidden')}>
+          桌游协作
+          <span className="block text-xs font-normal text-muted-foreground">OEM / ODM</span>
+        </span>
       </Link>
 
-      <nav className="flex flex-1 flex-col gap-0.5" aria-label="主导航">
+      <nav className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain" aria-label="主导航">
         {mainNav
           .filter((item) => !('adminOnly' in item && item.adminOnly) || isAdmin)
           .map((item) => {
@@ -114,39 +117,67 @@ export function AppSidebar({
               href={item.href}
               onClick={onNavigate}
               title={collapsed ? item.label : undefined}
+              aria-label={item.label}
+              aria-current={active ? 'page' : undefined}
               className={cn(
                 'flex items-center gap-3 rounded-md px-2.5 py-2 text-sm transition-colors',
-                collapsed && 'justify-center px-0',
+                collapsed && 'md:justify-center md:px-0',
                 active
-                  ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
+                  ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground shadow-[inset_2px_0_0_0_var(--sidebar-ring)]'
                   : 'text-sidebar-foreground/80 hover:bg-sidebar-accent/80 hover:text-sidebar-accent-foreground',
               )}
             >
               <Icon className="size-4 shrink-0 opacity-90" />
-              {!collapsed && <span>{item.label}</span>}
+              <span className={cn(collapsed && 'md:hidden')}>{item.label}</span>
             </Link>
           )
         })}
       </nav>
 
-      <form action={logoutAction} className="mt-auto pt-2 border-t border-sidebar-border/60">
+      <div className="mt-auto shrink-0 border-t border-sidebar-border/60 pt-2">
+        {onToggleCollapsed ? (
+          <button
+            type="button"
+            onClick={onToggleCollapsed}
+            title={collapsed ? '展开侧栏' : '收起侧栏（精简模式：只显示图标）'}
+            aria-label={collapsed ? '展开侧栏' : '收起侧栏（精简模式）'}
+            aria-pressed={collapsed}
+            className={cn(
+              'mb-1 hidden w-full items-center gap-3 rounded-md px-2.5 py-2 text-sm text-sidebar-foreground/80 transition-colors hover:bg-sidebar-accent/80 hover:text-sidebar-accent-foreground md:flex',
+              collapsed && 'md:justify-center md:px-0',
+            )}
+          >
+            {collapsed ? (
+              <PanelLeftOpen className="size-4 shrink-0 opacity-90" />
+            ) : (
+              <PanelLeftClose className="size-4 shrink-0 opacity-90" />
+            )}
+            <span className={cn(collapsed && 'md:hidden')}>收起侧栏（精简模式）</span>
+          </button>
+        ) : null}
+      <form action={logoutAction}>
         <button
           type="submit"
           title={collapsed ? `登出 ${username ?? ''}`.trim() : undefined}
+          aria-label={`登出 ${username ?? ''}`.trim()}
           className={cn(
             'flex w-full items-center gap-3 rounded-md px-2.5 py-2 text-sm text-sidebar-foreground/80 transition-colors hover:bg-sidebar-accent/80 hover:text-sidebar-accent-foreground',
-            collapsed && 'justify-center px-0',
+            collapsed && 'md:justify-center md:px-0',
           )}
         >
           <LogOut className="size-4 shrink-0 opacity-90" />
-          {!collapsed && (
-            <span className="flex min-w-0 flex-1 items-center justify-between gap-2">
-              <span className="truncate">{username ?? '登出'}</span>
-              <span className="text-xs text-muted-foreground">登出</span>
-            </span>
-          )}
+          <span
+            className={cn(
+              'flex min-w-0 flex-1 items-center justify-between gap-2',
+              collapsed && 'md:hidden',
+            )}
+          >
+            <span className="truncate">{username ?? '登出'}</span>
+            <span className="text-xs text-muted-foreground">登出</span>
+          </span>
         </button>
       </form>
+      </div>
     </div>
   )
 }
