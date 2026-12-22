@@ -332,13 +332,53 @@ export type SubContractMergePair = {
   note: string
 }
 
+/** 合并后未分配套数补分配到既有子订单（同一工厂） */
+export type AllocationTopUp = {
+  subContractId: string
+  subCode: string
+  supplierName: string
+  componentId: string
+  from: number
+  to: number
+  unitPriceIncTax: number | null
+  /** true=已并入子订单合并对的 mergedItems/金额，服务端随合并对写入，不再单独加量 */
+  appliedViaPair: boolean
+}
+
 export type SubContractMergePlan = {
   pairs: SubContractMergePair[]
   /** 不合并、只迁移到保留单的后单子订单 id */
   migratedSourceIds: string[]
+  /** 合并套数相加后仍未分配的部分，补分配到既有子订单使未分配归零 */
+  allocationTopUps: AllocationTopUp[]
   warnings: string[]
   /** 清单展示行：哪些合并、数量金额变化、哪些只迁移 */
   lines: string[]
+}
+
+/**
+ * 把未分配套数分给既有分配行：单行全给；多工厂按原分配比例
+ * （最大余数法凑整，合计严格等于 shortfall）。原分配全为 0 时全给第一行（主工厂）。
+ */
+export function distributeAllocationShortfall(
+  quantities: number[],
+  shortfall: number,
+): number[] {
+  if (quantities.length === 0 || shortfall <= 0) return quantities.map(() => 0)
+  const total = quantities.reduce((s, q) => s + Math.max(0, q), 0)
+  if (total <= 0) return quantities.map((_, i) => (i === 0 ? shortfall : 0))
+  const exact = quantities.map((q) => (Math.max(0, q) / total) * shortfall)
+  const base = exact.map((v) => Math.floor(v))
+  let rest = shortfall - base.reduce((s, v) => s + v, 0)
+  const order = exact
+    .map((v, i) => ({ i, frac: v - Math.floor(v) }))
+    .sort((a, b) => b.frac - a.frac || a.i - b.i)
+  for (const { i } of order) {
+    if (rest <= 0) break
+    base[i] += 1
+    rest -= 1
+  }
+  return base
 }
 
 const SUB_STATUS_RANK: Record<string, number> = {
@@ -370,9 +410,16 @@ export function planSubContractMerge(
   sourceSubs: MergeSubContract[],
   componentIdMap: Record<string, string>,
   componentProduct: Record<string, string>,
+  /**
+   * 套数相加部件的合并后总套数（componentId → 套数）。
+   * 给了就把合并后仍未分配的套数全部分配到既有子订单（同一工厂；
+   * 多工厂按原比例），未分配归零——后单没拆子订单时新增套数不再悬空。
+   */
+  combinedComponentSets?: Record<string, number>,
 ): SubContractMergePlan {
   const pairs: SubContractMergePair[] = []
   const migratedSourceIds: string[] = []
+  const allocationTopUps: AllocationTopUp[] = []
   const warnings: string[] = []
   const lines: string[] = []
   // 目标子订单的当前合并后状态（多个后单子订单可并入同一张）
@@ -519,7 +566,115 @@ export function planSubContractMerge(
     t.status = status
     t.expectedDelivery = expectedDelivery
   }
-  return { pairs, migratedSourceIds, warnings, lines }
+
+  // 合并套数相加后未分配补分配：后单没拆子订单（或只分配一部分）时，
+  // 新增套数全部分配到保留单同部件既有子订单（同一工厂），未分配归零；
+  // 多工厂按原分配比例分，清单逐张明示；已交付只警告不加量。
+  for (const [componentId, sets] of Object.entries(combinedComponentSets ?? {})) {
+    if (!(sets > 0)) continue
+    const name = componentProduct[componentId] ?? '部件'
+    type AllocEntry = {
+      subId: string
+      subCode: string
+      supplierName: string
+      status: string
+      qty: number
+      unitPriceIncTax: number | null
+      pair: SubContractMergePair | null
+    }
+    const entries: AllocEntry[] = []
+    for (const t of targetState.values())
+      for (const i of t.items)
+        if (i.componentId === componentId)
+          entries.push({
+            subId: t.sub.id,
+            subCode: t.sub.code,
+            supplierName: t.sub.supplierName ?? '供应商',
+            status: t.status,
+            qty: i.allocatedQuantity,
+            unitPriceIncTax: i.unitPriceIncTax,
+            pair: pairs.find((p) => p.targetId === t.sub.id) ?? null,
+          })
+    for (const src of sourceSubs) {
+      if (src.status === 'cancelled' || !migratedSourceIds.includes(src.id)) continue
+      for (const i of src.items)
+        if ((componentIdMap[i.componentId] ?? i.componentId) === componentId)
+          entries.push({
+            subId: src.id,
+            subCode: src.code,
+            supplierName: src.supplierName ?? '供应商',
+            status: src.status,
+            qty: i.allocatedQuantity,
+            unitPriceIncTax: i.unitPriceIncTax,
+            pair: null,
+          })
+    }
+    if (entries.length === 0) continue // 两单都没拆该部件，不凭空建子订单
+    const allocated = entries.reduce((s, e) => s + e.qty, 0)
+    const shortfall = sets - allocated
+    if (shortfall === 0) continue
+    if (shortfall < 0) {
+      warnings.push(
+        `${name} 合并后分配合计 ${allocated} 套超过订单 ${sets} 套，不自动减量，请人工核对分配`,
+      )
+      continue
+    }
+    if (entries.some((e) => e.status === 'delivered')) {
+      warnings.push(
+        `${name} 合并后还有 ${shortfall} 套未分配，但既有子订单已交付，不自动加量，请人工核对后新建子订单分配`,
+      )
+      continue
+    }
+    const shares = distributeAllocationShortfall(
+      entries.map((e) => e.qty),
+      shortfall,
+    )
+    const detail: string[] = []
+    entries.forEach((e, idx) => {
+      const add = shares[idx]
+      if (add <= 0) return
+      const to = e.qty + add
+      allocationTopUps.push({
+        subContractId: e.subId,
+        subCode: e.subCode,
+        supplierName: e.supplierName,
+        componentId,
+        from: e.qty,
+        to,
+        unitPriceIncTax: e.unitPriceIncTax,
+        appliedViaPair: e.pair != null,
+      })
+      detail.push(`${e.subCode}（${e.supplierName}）${e.qty} → ${to} 套`)
+      if (e.pair) {
+        const item = e.pair.mergedItems.find((i) => i.componentId === componentId)
+        if (item) item.allocatedQuantity = to
+        // 金额随补分配重算：全行有单价按单价合计，否则按差额×单价调整
+        if (e.pair.mergedItems.every((i) => i.unitPriceIncTax != null)) {
+          e.pair.amount =
+            Math.round(
+              e.pair.mergedItems.reduce(
+                (s, i) => s + i.allocatedQuantity * (i.unitPriceIncTax ?? 0),
+                0,
+              ) * 100,
+            ) / 100
+        } else if (e.pair.amount != null && e.unitPriceIncTax != null) {
+          e.pair.amount = Math.round((e.pair.amount + add * e.unitPriceIncTax) * 100) / 100
+        }
+        const st = targetState.get(e.subId)
+        if (st) {
+          const ti = st.items.find((i) => i.componentId === componentId)
+          if (ti) ti.allocatedQuantity = to
+          st.amount = e.pair.amount
+        }
+      }
+    })
+    lines.push(
+      entries.length === 1
+        ? `${name} 合并后未分配 ${shortfall} 套全部分配到同一工厂子订单 ${detail.join('；')}，分配合计 = 合并后 ${sets} 套，未分配归零，金额按单价重算`
+        : `${name} 合并后未分配 ${shortfall} 套按原分配比例补分配到多工厂子订单：${detail.join('；')}，分配合计 = 合并后 ${sets} 套，未分配归零，金额按单价重算`,
+    )
+  }
+  return { pairs, migratedSourceIds, allocationTopUps, warnings, lines }
 }
 
 /** 合并后数量一致性修复计划（存量补救 + 展示口径，纯逻辑） */
@@ -563,8 +718,8 @@ export type MergedQuantityRepairPlan = {
 
 /**
  * 检测合并保留单的子订单分配 / 订纸套数与订单部件套数是否一致：
- * - 部件只有一张未取消子订单分配且套数不一致 → 修复为订单套数
- *   （多张分配可能是分供应商部分分配，只警告不自动改）；
+ * - 未分配套数补分配到既有子订单使未分配归零：单张全补到订单套数，
+ *   多工厂按原分配比例补；分配合计超过订单套数只警告不减量；
  * - 已交付子订单不自动改数量，只警告；
  * - 未取消订纸套数不一致或已过期 → 草稿/已确认可刷新，
  *   已下单只警告（已向供应商下单不能静默改量）；
@@ -611,31 +766,48 @@ export function planMergedQuantityRepair(input: {
     const allocs = input.subAllocations.filter(
       (a) => a.componentId === comp.componentId && a.status !== 'cancelled',
     )
-    if (allocs.length === 1 && allocs[0].allocatedQuantity !== comp.sets) {
-      if (allocs[0].status === 'delivered') {
+    if (allocs.length >= 1) {
+      const sum = allocs.reduce((s, a) => s + a.allocatedQuantity, 0)
+      const shortfall = comp.sets - sum
+      if (shortfall > 0) {
+        if (allocs.some((a) => a.status === 'delivered')) {
+          warnings.push(
+            `${name} 还有 ${shortfall} 套未分配（分配合计 ${sum} / 订单 ${comp.sets} 套），但既有子订单已交付，不自动加量，请人工核对后新建子订单分配`,
+          )
+        } else {
+          // 未分配全部分配到既有子订单：单张全补，多工厂按原比例补
+          const shares = distributeAllocationShortfall(
+            allocs.map((a) => a.allocatedQuantity),
+            shortfall,
+          )
+          const detail: string[] = []
+          allocs.forEach((a, idx) => {
+            const add = shares[idx]
+            if (add <= 0) return
+            subFixes.push({
+              itemId: a.itemId,
+              subContractId: a.subContractId,
+              subCode: a.subCode,
+              componentId: comp.componentId,
+              from: a.allocatedQuantity,
+              to: a.allocatedQuantity + add,
+              unitPriceIncTax: a.unitPriceIncTax,
+            })
+            detail.push(
+              `子订单 ${a.subCode} 分配 ${a.allocatedQuantity} → ${a.allocatedQuantity + add} 套`,
+            )
+          })
+          lines.push(
+            allocs.length === 1
+              ? `${name} 未分配 ${shortfall} 套全部分配到同一工厂子订单：${detail.join('；')}，未分配归零`
+              : `${name} 未分配 ${shortfall} 套按原分配比例补分配到多工厂子订单：${detail.join('；')}，未分配归零`,
+          )
+        }
+      } else if (shortfall < 0) {
         warnings.push(
-          `子订单 ${allocs[0].subCode}（${name}）已交付，分配 ${allocs[0].allocatedQuantity} 套与订单 ${comp.sets} 套不一致，不自动改，请人工核对`,
-        )
-      } else {
-        subFixes.push({
-          itemId: allocs[0].itemId,
-          subContractId: allocs[0].subContractId,
-          subCode: allocs[0].subCode,
-          componentId: comp.componentId,
-          from: allocs[0].allocatedQuantity,
-          to: comp.sets,
-          unitPriceIncTax: allocs[0].unitPriceIncTax,
-        })
-        lines.push(
-          `子订单 ${allocs[0].subCode}（${name}）分配 ${allocs[0].allocatedQuantity} → ${comp.sets} 套`,
+          `${name} 有 ${allocs.length} 张子订单分配合计 ${sum} 套超过订单 ${comp.sets} 套，不自动减量，请人工核对分配`,
         )
       }
-    } else if (allocs.length > 1) {
-      const sum = allocs.reduce((s, a) => s + a.allocatedQuantity, 0)
-      if (sum !== comp.sets)
-        warnings.push(
-          `${name} 有 ${allocs.length} 张子订单分配合计 ${sum} 套与订单 ${comp.sets} 套不一致，可能是分供应商分配，不自动改，请人工核对`,
-        )
     }
     for (const po of input.paperOrders.filter(
       (p) => p.componentId === comp.componentId && p.status !== 'cancelled',

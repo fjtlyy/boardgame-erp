@@ -475,3 +475,89 @@ describe('一键修复 SQL 参数类型与过期口径', () => {
     expect(plan.paperRefreshComponentIds).toEqual(['card1'])
   })
 })
+
+describe('合并后未分配补分配到同一工厂', () => {
+  const sub = (partial: Record<string, unknown> = {}) => ({
+    id: 'sub-t', code: 'SUB-T', supplierId: 'sup-1', supplierName: '工厂甲',
+    status: 'issued', amount: 20032, currency: 'CNY', expectedDelivery: null, notes: null,
+    items: [{ componentId: 'c1', allocatedQuantity: 20032, unitPriceIncTax: 1, notes: null }],
+    ...partial,
+  }) as never
+
+  it('后单没拆子订单：新增10048套全部分配到保留单同一工厂，未分配归零金额重算', async () => {
+    const { planSubContractMerge } = await import('@/lib/order-merge')
+    const plan = planSubContractMerge([sub()], [], { c2: 'c1' }, { c1: 'Country' }, { c1: 30080 })
+    expect(plan.pairs).toEqual([])
+    expect(plan.allocationTopUps).toEqual([
+      expect.objectContaining({ subContractId: 'sub-t', from: 20032, to: 30080, appliedViaPair: false }),
+    ])
+    expect(plan.lines.join()).toContain('未分配 10048 套全部分配到同一工厂')
+    expect(plan.lines.join()).toContain('未分配归零')
+  })
+
+  it('后单只分配一部分且同工厂合并：补分配并入合并对数量金额，不重复加量', async () => {
+    const { planSubContractMerge } = await import('@/lib/order-merge')
+    const src = sub({
+      id: 'sub-s', code: 'SUB-S', amount: 5000,
+      items: [{ componentId: 'c2', allocatedQuantity: 5000, unitPriceIncTax: 1, notes: null }],
+    })
+    const plan = planSubContractMerge([sub()], [src], { c2: 'c1' }, { c1: 'Country' }, { c1: 30080 })
+    expect(plan.pairs[0].mergedItems[0].allocatedQuantity).toBe(30080)
+    expect(plan.pairs[0].amount).toBe(30080)
+    expect(plan.allocationTopUps).toEqual([
+      expect.objectContaining({ from: 25032, to: 30080, appliedViaPair: true }),
+    ])
+  })
+
+  it('多工厂按原比例补分配，合计严格等于合并套数；已交付只警告', async () => {
+    const { planSubContractMerge, distributeAllocationShortfall } = await import('@/lib/order-merge')
+    expect(distributeAllocationShortfall([6000, 4000], 10001)).toEqual([6001, 4000])
+    const a = sub({ items: [{ componentId: 'c1', allocatedQuantity: 6000, unitPriceIncTax: 1, notes: null }], amount: 6000 })
+    const b = sub({
+      id: 'sub-b', code: 'SUB-B', supplierId: 'sup-2', supplierName: '工厂乙', amount: 4000,
+      items: [{ componentId: 'c1', allocatedQuantity: 4000, unitPriceIncTax: 1, notes: null }],
+    })
+    const plan = planSubContractMerge([a, b], [], { c2: 'c1' }, { c1: 'Country' }, { c1: 20001 })
+    expect(plan.allocationTopUps.map((t) => t.to)).toEqual([12001, 8000])
+    expect(plan.allocationTopUps.reduce((s, t) => s + t.to, 0)).toBe(20001)
+    expect(plan.lines.join()).toContain('按原分配比例补分配到多工厂')
+    const delivered = planSubContractMerge(
+      [sub({ status: 'delivered' })], [], { c2: 'c1' }, { c1: 'Country' }, { c1: 30080 },
+    )
+    expect(delivered.allocationTopUps).toEqual([])
+    expect(delivered.warnings.join()).toContain('已交付')
+  })
+
+  it('存量一键修复：多工厂未分配按原比例补，单工厂全补，未分配归零', () => {
+    const multi = planMergedQuantityRepair({
+      mergedProductNames: ['Country'],
+      components: [{ componentId: 'card1', productName: 'Country', sets: 30080 }],
+      subAllocations: [
+        { itemId: 'i1', subContractId: 's1', subCode: 'SUB-1', status: 'issued', componentId: 'card1', allocatedQuantity: 12000, unitPriceIncTax: 1 },
+        { itemId: 'i2', subContractId: 's2', subCode: 'SUB-2', status: 'issued', componentId: 'card1', allocatedQuantity: 8032, unitPriceIncTax: 1 },
+      ],
+      paperOrders: [],
+    })
+    expect(multi.subFixes.map((f) => f.to)).toEqual([18019, 12061])
+    expect(multi.subFixes.reduce((s, f) => s + f.to, 0)).toBe(30080)
+    expect(multi.lines.join()).toContain('未分配归零')
+    const single = planMergedQuantityRepair({
+      mergedProductNames: ['Country'],
+      components: [{ componentId: 'card1', productName: 'Country', sets: 30080 }],
+      subAllocations: [
+        { itemId: 'i1', subContractId: 's1', subCode: 'SUB-1', status: 'issued', componentId: 'card1', allocatedQuantity: 20032, unitPriceIncTax: 1 },
+      ],
+      paperOrders: [],
+    })
+    expect(single.subFixes[0]).toEqual(expect.objectContaining({ from: 20032, to: 30080 }))
+    expect(single.lines.join()).toContain('全部分配到同一工厂')
+  })
+
+  it('接线：服务端传合并后套数、补分配落库重算金额并审计', () => {
+    const server = readFileSync('src/server/order-merge.ts', 'utf8')
+    expect(server).toContain('combinedComponentSets(target, plan)')
+    expect(server).toContain('allocationTopUps')
+    expect(server).toContain('未分配套数全部分配到本子订单（同一工厂）')
+    expect(server).toContain('if (topUp.appliedViaPair) continue')
+  })
+})

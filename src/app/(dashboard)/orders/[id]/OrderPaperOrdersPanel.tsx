@@ -95,7 +95,7 @@ export function OrderPaperOrdersPanel({
           <div className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm">
             <span>
               {staleActive.length} 张订纸工单因订单合并已过期（数量还是合并前套数）。
-              点一键修复只按合并后总套数刷新合并相关游戏的子订单分配与订纸数量；
+              点一键修复只按合并后总套数刷新合并相关游戏的子订单分配与订纸数量，未分配套数全部分配到既有子订单（多工厂按原比例）；
               已下单订纸不自动改量，会提示与供应商核对。
               {otherStale.length > 0 &&
                 `另有 ${otherStale.length} 张过期与合并无关（如规格变化），不在本次修复范围。`}

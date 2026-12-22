@@ -213,6 +213,22 @@ async function loadSubContracts(
   }))
 }
 
+/** 套数相加部件的合并后总套数：后单部件映射到保留单既有部件的才算 */
+function combinedComponentSets(
+  target: MergeOrderSnapshot,
+  plan: OrderMergePlan,
+): Record<string, number> {
+  const targetIds = new Set(target.items.map((i) => i.id))
+  const combinedIds = new Set(
+    Object.values(plan.componentIdMap).filter((id) => targetIds.has(id)),
+  )
+  const out: Record<string, number> = {}
+  for (const it of plan.mergedItems)
+    if (combinedIds.has(it.id) && it.productSets && it.productSets > 0)
+      out[it.id] = it.productSets
+  return out
+}
+
 function componentProductMap(
   target: MergeOrderSnapshot,
   source: MergeOrderSnapshot,
@@ -276,6 +292,7 @@ export async function previewOrderMerge(input: {
     await loadSubContracts({ query }, source.id),
     plan.componentIdMap,
     componentProductMap(target, source, plan.componentIdMap),
+    combinedComponentSets(target, plan),
   )
   plan.warnings.push(...subContractPlan.warnings)
   return {
@@ -342,6 +359,7 @@ export async function executeOrderMerge(
       await loadSubContracts(client, source.id),
       map,
       componentProductMap(target, source, map),
+      combinedComponentSets(target, plan),
     )
 
     // 目标单：部件/金额/交期/备注服务端按计划重算写入
@@ -498,6 +516,71 @@ export async function executeOrderMerge(
             srcSub.rows[0]?.amount == null ? null : Number(srcSub.rows[0].amount),
         },
         after: { status: 'cancelled', mergedIntoSubContract: pair.targetCode },
+      })
+    }
+
+    // 未分配补分配（非子订单合并对的部分：保留单原有/迁移过来的子订单）：
+    // 合并新增套数全部分配到同一工厂既有子订单，未分配归零，金额按单价重算。
+    // 合并对内的补分配已并入 mergedItems/金额随合并对写入，不重复加量。
+    for (const topUp of subContractPlan.allocationTopUps) {
+      if (topUp.appliedViaPair) continue
+      await client.query(
+        `UPDATE erp.sub_contract_items SET allocated_quantity = $3::integer
+          WHERE sub_contract_id = $1 AND component_id = $2`,
+        [topUp.subContractId, topUp.componentId, topUp.to],
+      )
+      const items = await client.query(
+        `SELECT allocated_quantity, unit_price_inc_tax
+           FROM erp.sub_contract_items WHERE sub_contract_id = $1`,
+        [topUp.subContractId],
+      )
+      const rows = items.rows as Array<Record<string, unknown>>
+      if (rows.every((r) => r.unit_price_inc_tax != null)) {
+        const amount =
+          Math.round(
+            rows.reduce(
+              (sum, r) =>
+                sum + Number(r.allocated_quantity) * Number(r.unit_price_inc_tax),
+              0,
+            ) * 100,
+          ) / 100
+        await client.query('UPDATE erp.sub_contracts SET amount = $2::numeric WHERE id = $1', [
+          topUp.subContractId,
+          amount,
+        ])
+      } else if (topUp.unitPriceIncTax != null) {
+        await client.query(
+          `UPDATE erp.sub_contracts
+              SET amount = CASE WHEN amount IS NULL THEN NULL
+                   ELSE round((amount + $2::numeric)::numeric, 2) END
+            WHERE id = $1`,
+          [topUp.subContractId, (topUp.to - topUp.from) * topUp.unitPriceIncTax],
+        )
+      }
+      await client.query(
+        `UPDATE erp.sub_contracts
+            SET notes = concat_ws(E'\n', nullif(trim(notes), ''), $2::text)
+          WHERE id = $1`,
+        [
+          topUp.subContractId,
+          `【订单合并补分配】订单 ${source.code} 合并到 ${target.code}，未分配套数全部分配到本子订单（同一工厂）：分配 ${topUp.from} → ${topUp.to} 套，未分配归零，金额按单价重算`,
+        ],
+      )
+      await recordEntityAudit(client, {
+        entityType: 'sub_contract',
+        entityId: topUp.subContractId,
+        entityLabel: topUp.subCode,
+        action: 'update',
+        actorId: admin.id,
+        orderId: target.id,
+        customerId: target.customerId,
+        before: { allocatedQuantity: topUp.from, componentId: topUp.componentId },
+        after: {
+          allocatedQuantity: topUp.to,
+          componentId: topUp.componentId,
+          mergedFromOrder: source.code,
+          note: '合并未分配套数全部分配到同一工厂子订单，未分配归零',
+        },
       })
     }
 
@@ -660,6 +743,9 @@ export async function executeOrderMerge(
         mergedFromOrder: source.code,
         combineSameGame,
         subContractMerges: subContractPlan.pairs.map((x) => `${x.sourceCode}→${x.targetCode}`),
+        allocationTopUps: subContractPlan.allocationTopUps.map(
+          (x) => `${x.subCode} ${x.from}→${x.to}套`,
+        ),
       },
     })
     await recordEntityAudit(client, {
@@ -706,8 +792,8 @@ export type RepairMergedQtyResult =
 /**
  * 存量补救：已合并订单（合并修复上线前合并的）子订单分配/订纸数量
  * 仍是旧套数时，管理员一键按合并后订单套数刷新。
- * 子订单只有一张分配时改到订单套数并按单价重算金额；多张分配/
- * 已交付/已下单订纸只警告不自动改。整批一个事务并写操作日志。
+ * 未分配套数补分配到既有子订单（单张全补、多工厂按原比例）并按单价
+ * 重算金额；已交付/已下单订纸只警告不自动改。整批一个事务并写操作日志。
  */
 export async function repairMergedOrderQuantities(
   orderId: string,
