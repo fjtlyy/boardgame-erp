@@ -232,6 +232,9 @@ export function NewOrderForm({
         components: flat,
         carryFromOrderId: carrySelected.size > 0 ? carryFromOrderId : null,
         carryFileIds: [...carrySelected],
+        // 复制订单已手动勾选带入文件：尊重勾选（含全不选），不自动带历史文稿；
+        // 智能录入/手动新建未勾选时，服务端按同客户同产品自动带入历史文稿。
+        skipAutoCarryArtwork: Boolean(initial?.carryFromOrderId),
         validationAck: ackCodes,
       })
       if (!r.ok) {

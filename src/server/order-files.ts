@@ -27,6 +27,7 @@ import {
   validateOrderFileMeta,
   type OrderFileCategory,
 } from '@/lib/order-files'
+import { planHistoricalArtworkCarry } from '@/lib/order-file-carry'
 import {
   mapCarryScope,
   missingComponentLabels,
@@ -1060,6 +1061,7 @@ export async function attachCarryReferencesInTx(
   const src = await client.query<{
     id: string
     order_id: string
+    order_code: string
     version: number
     category: string
     product_group: string | null
@@ -1071,15 +1073,21 @@ export async function attachCarryReferencesInTx(
     mime_type: string
     size_bytes: string
     sha256: string
+    version_status: string | null
+    confirmed_by: string | null
+    confirmed_at: string | null
   }>(
-    `SELECT id, order_id, version, category, product_group, product_name, component_id, component_type, component_label,
-            file_name, mime_type, size_bytes::text AS size_bytes, sha256
-     FROM erp.order_files
-     WHERE id = ANY($1::uuid[]) AND deleted_at IS NULL AND is_current`,
+    `SELECT f.id, f.order_id, o.code AS order_code, f.version, f.category, f.product_group,
+            f.product_name, f.component_id, f.component_type, f.component_label,
+            f.file_name, f.mime_type, f.size_bytes::text AS size_bytes, f.sha256,
+            f.version_status, f.confirmed_by, f.confirmed_at::text AS confirmed_at
+     FROM erp.order_files f JOIN erp.orders o ON o.id = f.order_id
+     WHERE f.id = ANY($1::uuid[]) AND f.deleted_at IS NULL
+       AND COALESCE(f.version_status, 'confirmed') <> 'void'`,
     [ids],
   )
   if (src.rows.length !== ids.length) {
-    throw new OrderFileError('带入文件中有不存在、已删除或非当前版的文件，请刷新后重试', 422)
+    throw new OrderFileError('带入文件中有不存在、已删除或已作废的文件，请刷新后重试', 422)
   }
   if (input.sourceOrderId && src.rows.some((r) => r.order_id !== input.sourceOrderId)) {
     throw new OrderFileError('带入文件不属于来源订单', 422)
@@ -1102,8 +1110,9 @@ export async function attachCarryReferencesInTx(
       `INSERT INTO erp.order_files
          (order_id, version_group_id, version, is_current, category, product_group, product_name,
           component_id, component_type, component_label, file_name, mime_type, size_bytes, sha256,
-          content, source_order_id, source_file_id, note, uploaded_by)
-       VALUES ($1,$2,$3,true,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NULL,$14,$15,$16,$17)
+          content, source_order_id, source_file_id, note, uploaded_by,
+          version_status, confirmed_by, confirmed_at)
+       VALUES ($1,$2,$3,true,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NULL,$14,$15,$16,$17,$18,$19,$20)
        RETURNING id`,
       [
         input.newOrderId,
@@ -1121,8 +1130,11 @@ export async function attachCarryReferencesInTx(
         r.sha256,
         r.order_id,
         r.id,
-        mapped || !r.component_id ? '返单带入引用（未复制文件字节）' : '返单带入引用（新订单无对应部件，进未归属待指派）',
+        `历史带入引用：来源 ${r.order_code} v${r.version}${r.version_status === 'confirmed' ? '（客户确认生产版）' : '（草稿版）'}，未复制文件字节${mapped || !r.component_id ? '' : '；新订单无对应部件，进未归属待指派'}`,
         input.actorId,
+        r.version_status ?? 'confirmed',
+        r.version_status === 'confirmed' ? r.confirmed_by : null,
+        r.version_status === 'confirmed' ? r.confirmed_at : null,
       ],
     )
     await audit(
@@ -1131,11 +1143,112 @@ export async function attachCarryReferencesInTx(
       input.newOrderId,
       'carry_reference',
       input.actorId,
-      `返单带入「${r.file_name}」v${r.version} 引用`,
+      `历史带入「${r.file_name}」来源 ${r.order_code} v${r.version} 引用`,
     )
     attached++
   }
   return attached
+}
+
+export type HistoricalCarryResult = {
+  attached: number
+  /** 目标订单游戏名；无游戏名或无历史时 attached=0，界面据此明示 */
+  productNames: string[]
+}
+
+/**
+ * 同客户同产品历史文稿自动带入（建单事务内 / 已建空草稿补救共用）：
+ * 按 BOM 游戏名找该客户其他订单的印刷/打样稿，确认生产版优先，
+ * 以引用行带入（字节一份、独立版本组，新订单上传新版不影响旧链）。
+ * 已有同名同类文件跳过，可重复调用。
+ */
+export async function carryHistoricalArtworkInTx(
+  client: PoolClient,
+  input: {
+    orderId: string
+    actorId: string
+    /** 建单事务内已知客户与游戏名时直传，免重复查刚插入的订单行 */
+    customerId?: string
+    productNames?: string[]
+  },
+): Promise<HistoricalCarryResult> {
+  let customerId = input.customerId
+  let productNames = input.productNames
+  if (!customerId || !productNames) {
+    const target = await client.query<{
+      customer_id: string
+      components: { items?: BomComponentLike[] }
+    }>('SELECT customer_id, components FROM erp.orders WHERE id = $1', [input.orderId])
+    if (!target.rows[0]) throw new OrderFileError('订单不存在', 404)
+    customerId = target.rows[0].customer_id
+    const items = target.rows[0].components?.items ?? []
+    productNames = [
+      ...new Set(items.map((it) => it.productName?.trim()).filter(Boolean) as string[]),
+    ]
+  }
+  if (productNames.length === 0) return { attached: 0, productNames }
+  const [cand, existing] = await Promise.all([
+    client.query<{
+      id: string; order_id: string; order_code: string; order_created_at: string
+      version_group_id: string; version: number; is_current: boolean
+      version_status: string | null; category: string; product_name: string | null
+      component_id: string | null; component_type: string | null
+      component_label: string | null; file_name: string
+    }>(
+      `SELECT f.id, f.order_id, o.code AS order_code, o.created_at::text AS order_created_at,
+              f.version_group_id, f.version, f.is_current, f.version_status, f.category,
+              f.product_name, f.component_id, f.component_type, f.component_label, f.file_name
+       FROM erp.order_files f JOIN erp.orders o ON o.id = f.order_id
+       WHERE o.customer_id = $1 AND o.id <> $2
+         AND o.status::text NOT IN ('cancelled', 'merged')
+         AND f.deleted_at IS NULL
+         AND f.category IN ('artwork', 'sample_photo')
+         AND f.product_name IS NOT NULL
+       ORDER BY o.created_at DESC
+       LIMIT 500`,
+      [customerId, input.orderId],
+    ),
+    client.query<{
+      category: string; product_name: string | null; component_id: string | null
+      file_name: string; source_file_id: string | null
+    }>(
+      `SELECT category, product_name, component_id, file_name, source_file_id
+       FROM erp.order_files WHERE order_id = $1 AND deleted_at IS NULL AND is_current`,
+      [input.orderId],
+    ),
+  ])
+  const planned = planHistoricalArtworkCarry({
+    targetProductNames: productNames,
+    candidates: cand.rows.map((r) => ({
+      id: r.id, orderId: r.order_id, orderCode: r.order_code,
+      orderCreatedAt: r.order_created_at, versionGroupId: r.version_group_id,
+      version: r.version, isCurrent: r.is_current, versionStatus: r.version_status,
+      category: r.category, productName: r.product_name, componentId: r.component_id,
+      componentType: r.component_type, componentLabel: r.component_label,
+      fileName: r.file_name,
+    })),
+    existing: existing.rows.map((r) => ({
+      category: r.category, productName: r.product_name, componentId: r.component_id,
+      fileName: r.file_name, sourceFileId: r.source_file_id,
+    })),
+  })
+  if (planned.length === 0) return { attached: 0, productNames }
+  const attached = await attachCarryReferencesInTx(client, {
+    newOrderId: input.orderId,
+    fileIds: planned.map((p) => p.id),
+    actorId: input.actorId,
+  })
+  return { attached, productNames }
+}
+
+/** 已建空草稿补救入口：登录可用（路由层守卫），事务内带入并审计。 */
+export async function carryHistoricalArtwork(
+  orderId: string,
+  actorId: string,
+): Promise<HistoricalCarryResult> {
+  return withTransaction((client) =>
+    carryHistoricalArtworkInTx(client, { orderId, actorId }),
+  )
 }
 
 // ─── 缺文件提醒 ─────────────────────────────────────────────────────────────

@@ -162,6 +162,7 @@ const NewOrderSchema = z.object({
   /** 返单带出：来源订单当前版文件以引用行带入（不复制字节） */
   carryFromOrderId: z.string().uuid().optional().nullable(),
   carryFileIds: z.array(z.string().uuid()).max(100).optional(),
+  skipAutoCarryArtwork: z.boolean().optional(),
   /** AI 校验已确认的黄级提醒代码（表单路径传入时服务端复检并记审计） */
   validationAck: z.array(z.string().max(64)).max(50).optional(),
 })

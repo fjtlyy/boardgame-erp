@@ -74,6 +74,7 @@ export function OrderFilesPanel({
   const [choice, setChoice] = useState<{ target: UploadTarget; dropped?: File[]; candidates: ChainCandidate[]; selected: string } | null>(null)
   const [mergeState, setMergeState] = useState<{ source: OrderFileRow; sourceNextNote: string; candidates: ChainCandidate[]; selected: string } | null>(null)
   const [merging, setMerging] = useState(false)
+  const [carrying, setCarrying] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const targetRef = useRef<UploadTarget>({ kind: 'order' })
 
@@ -81,6 +82,32 @@ export function OrderFilesPanel({
     const res = await fetch(`/api/orders/${orderId}/files${includeDeleted ? '?deleted=1' : ''}`)
     const data = (await res.json().catch(() => null)) as { ok?: boolean; files?: OrderFileRow[] } | null
     if (res.ok && data?.files) setFiles(data.files)
+  }
+
+  /** 已建空草稿补救：从同客户同产品历史订单带入文稿引用 */
+  async function carryHistory() {
+    setCarrying(true)
+    try {
+      const res = await fetch(`/api/orders/${orderId}/files/carry-history`, { method: 'POST' })
+      const data = (await res.json().catch(() => null)) as
+        | { ok?: boolean; attached?: number; productNames?: string[]; error?: string }
+        | null
+      if (!res.ok || !data?.ok) throw new Error(data?.error ?? '带入历史文稿失败')
+      if ((data.attached ?? 0) > 0) {
+        toast.success(`已从历史订单带入 ${data.attached} 份文稿（引用，来源订单与版本见文件备注）`)
+        await refresh()
+      } else {
+        toast.info(
+          data.productNames?.length
+            ? `未找到同客户「${data.productNames.join('、')}」的历史文稿，请手动上传`
+            : '本订单游戏未命名，无法按同产品找历史文稿，请手动上传',
+        )
+      }
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : '带入历史文稿失败')
+    } finally {
+      setCarrying(false)
+    }
   }
 
   /** 同部件同类别已有版本链候选（上传前让用户选下一版还是新文件，不靠同名猜） */
@@ -455,6 +482,14 @@ export function OrderFilesPanel({
             缺必备文稿：{missing.join('；')}（上传到对应部件后自动消除）
           </div>
         )}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="outline" disabled={carrying} onClick={() => void carryHistory()}>
+            <History className="size-3.5" /> {carrying ? '带入中…' : '从历史订单带入文稿'}
+          </Button>
+          <span className="text-xs text-muted-foreground">
+            同客户同游戏上一订单的印刷/打样稿以引用带入（确认生产版优先，不复制文件）；新订单上传新版不影响旧订单。
+          </span>
+        </div>
         {!settingsPersisted && (
           <p className="text-xs text-amber-700 dark:text-amber-400">
             文件设置/归属迁移未跑（0032/0040），必备类别暂用默认值（印刷稿件、刀模）。
@@ -694,7 +729,7 @@ function FileRow({
           <Badge variant="secondary">类别：{ORDER_FILE_CATEGORY_LABELS[file.category]}</Badge>
           <Badge variant={file.isCurrent && !deleted ? 'default' : 'outline'}>v{file.version}</Badge>
           {file.category==='artwork' && <Badge variant={file.versionStatus==='confirmed'?'default':file.versionStatus==='draft'?'secondary':'destructive'}>{file.versionStatus==='confirmed'?'确认生产版':file.versionStatus==='draft'?'草稿待确认':'已作废'}</Badge>}
-          {file.isReference && <Badge variant="outline">共用引用（同一文件）</Badge>}
+          {file.isReference && <Badge variant="outline">共用引用{file.sourceOrderCode ? `（来源 ${file.sourceOrderCode}）` : '（同一文件）'}</Badge>}
           {deleted && <Badge variant="destructive">已删除</Badge>}
         </div>
         <p className="mt-0.5 text-xs text-muted-foreground">

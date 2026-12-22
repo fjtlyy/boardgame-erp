@@ -1,4 +1,5 @@
 import { componentKindLabel, resolveComponentKind } from './component-kind'
+import { normalizeProductName } from './product-identity'
 import type { OrderFileCategory } from './order-files'
 import { componentLabelFromValues, sortComponentsByAccessoryOrder } from './sort-components'
 
@@ -233,7 +234,9 @@ export function mapCarryScope(
   const label = src?.label ?? source.componentLabel
   if (!type) return null
   const sameProduct = targetOptions.filter(
-    (o) => (o.productName ?? '') === (productName ?? '') && o.componentType === type,
+    (o) =>
+      normalizeProductName(o.productName ?? '') === normalizeProductName(productName ?? '') &&
+      o.componentType === type,
   )
   const pool = sameProduct.length > 0 ? sameProduct : []
   if (pool.length === 0) return null
@@ -241,7 +244,9 @@ export function mapCarryScope(
   if (exact.length === 1) return exact[0]
   // 同类型多个时按来源同类序号对应
   const srcSiblings = sourceOptions.filter(
-    (o) => (o.productName ?? '') === (productName ?? '') && o.componentType === type,
+    (o) =>
+      normalizeProductName(o.productName ?? '') === normalizeProductName(productName ?? '') &&
+      o.componentType === type,
   )
   const idx = srcSiblings.findIndex((o) => o.componentId === source.componentId)
   return idx >= 0 && pool[idx] ? pool[idx] : pool.length === 1 ? pool[0] : null

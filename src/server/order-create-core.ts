@@ -25,7 +25,7 @@ import {
 
 import { touchAccessoryLastValuesInTx } from './accessory-last-values'
 import { recordEntityAudit } from './entity-audit'
-import { attachCarryReferencesInTx } from './order-files'
+import { attachCarryReferencesInTx, carryHistoricalArtworkInTx } from './order-files'
 import { syncOrderProjectionInTx } from './order-projection'
 import { generatePaperOrdersForOrderInTx } from './paper-order-generation'
 import {
@@ -65,6 +65,8 @@ export type CreateOrderCoreInput = {
   components: OrderComponentInput[]
   carryFromOrderId?: string | null
   carryFileIds?: string[]
+  /** 复制订单手动勾选带入时置 true，尊重用户不带的选择；AI/导入/报价转单不传，自动带历史文稿 */
+  skipAutoCarryArtwork?: boolean
 }
 
 export type PreparedOrderItems =
@@ -406,6 +408,19 @@ export async function insertOrderInTx(
       sourceOrderId: data.carryFromOrderId ?? null,
       fileIds: data.carryFileIds,
       actorId,
+    })
+  } else if (!data.skipAutoCarryArtwork) {
+    // AI 起草/一句话/文件导入/报价转单此前只带规格不带文稿，新草稿文稿为空：
+    // 同客户同产品历史印刷/打样稿自动以引用带入（确认生产版优先），无历史则跳过。
+    await carryHistoricalArtworkInTx(client, {
+      orderId: ins.rows[0].id,
+      actorId,
+      customerId: data.customerId,
+      productNames: [
+        ...new Set(
+          itemsWithIds.map((it) => it.productName?.trim()).filter(Boolean) as string[],
+        ),
+      ],
     })
   }
 
