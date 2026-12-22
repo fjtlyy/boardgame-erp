@@ -266,6 +266,9 @@ export async function generatePaperOrdersForOrderInTx(
     /** 多卡关联同规格汇总：按全部关联套数合计重算主关联部件。 */
     aggregateSets?: number
     aggregateLinkSummary?: string
+    /** 订单合并/存量修复：已确认（未下单）订纸也按合并后套数刷新数量；
+     *  已下单仍不静默改量，只标过期警告。手工工单仍需 confirmOverwriteManual。 */
+    refreshConfirmed?: boolean
   },
 ): Promise<PaperGenerationSummary> {
   if (!(await paperLinkAvailable(client))) return { ...EMPTY, skipped: 1 }
@@ -501,10 +504,12 @@ export async function generatePaperOrdersForOrderInTx(
       continue
     }
     if (
-      existing.status === 'draft' &&
+      (existing.status === 'draft' ||
+        (input.refreshConfirmed && existing.status === 'confirmed')) &&
       (!multiLinked || input.aggregateSets) &&
       (existing.source !== 'manual' ||
-        (input.force && input.confirmOverwriteManual))
+        ((input.force || input.refreshConfirmed) &&
+          input.confirmOverwriteManual))
     ) {
       await client.query(
         `UPDATE erp.paper_orders SET
@@ -560,15 +565,21 @@ export async function generatePaperOrdersForOrderInTx(
         },
       })
     } else {
-      // 手工改过的草稿 / 已确认 / 已下单：不静默覆盖，标过期待人工处理
+      // 手工改过的草稿 / 已下单：不静默覆盖，标过期待人工处理
       await client.query(
         `UPDATE erp.paper_orders
          SET is_stale=true,
-             stale_reason='订单卡牌套数/规格已变化，工单未自动修改，请核对后重新生成或手工调整',
+             stale_reason=$5,
              card_snapshot=$2::jsonb, candidate_options=$3::jsonb,
              generation_basis=$4::jsonb
          WHERE id=$1`,
-        [existing.id, JSON.stringify(snapshot), JSON.stringify(candidates), JSON.stringify(basis)],
+        [
+          existing.id, JSON.stringify(snapshot), JSON.stringify(candidates),
+          JSON.stringify(basis),
+          existing.status === 'ordered'
+            ? '订单套数已变化（合并），本订纸工单已下单未自动改量，请与供应商核对后手工调整或新建工单'
+            : '订单卡牌套数/规格已变化，工单未自动修改，请核对后重新生成或手工调整',
+        ],
       )
       summary.stale++
       await recordEntityAudit(client, {

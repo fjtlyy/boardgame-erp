@@ -7,6 +7,7 @@ import {
   MERGEABLE_STATUSES,
   pickMergeTarget,
   planOrderMerge,
+  planMergedQuantityRepair,
   planSubContractMerge,
   type MergeDownstream,
   type MergeItem,
@@ -630,10 +631,13 @@ export async function executeOrderMerge(
       [source.id, target.id, admin.id],
     )
 
+    // 合并后订纸数量自动按合并总套数刷新：草稿/已确认原地重算，
+    // 已下单不静默改量（标过期警告与供应商核对），作废的后单工单不动。
     await generatePaperOrdersForOrderInTx(client, {
       orderId: target.id,
       actorId: admin.id,
       source: 'manual',
+      refreshConfirmed: true,
     })
 
     await recordEntityAudit(client, {
@@ -686,5 +690,185 @@ export async function executeOrderMerge(
       ? '合并失败：两单同部件都有订纸工单且迁移冲突，两单未做任何改动。请刷新后重试，仍失败请把这条提示发给管理员'
       : `合并失败，两单未做任何改动：${msg}`
     return { ok: false, error: friendly }
+  }
+}
+
+export type RepairMergedQtyResult =
+  | {
+      ok: true
+      lines: string[]
+      warnings: string[]
+      subFixed: number
+      paperRefreshed: number
+    }
+  | { ok: false; error: string }
+
+/**
+ * 存量补救：已合并订单（合并修复上线前合并的）子订单分配/订纸数量
+ * 仍是旧套数时，管理员一键按合并后订单套数刷新。
+ * 子订单只有一张分配时改到订单套数并按单价重算金额；多张分配/
+ * 已交付/已下单订纸只警告不自动改。整批一个事务并写操作日志。
+ */
+export async function repairMergedOrderQuantities(
+  orderId: string,
+): Promise<RepairMergedQtyResult> {
+  const admin = await getAdminUser()
+  if (!admin) return { ok: false, error: '合并数量修复仅管理员可操作' }
+  try {
+    return await withTransaction(async (client) => {
+      const ord = await client.query(
+        `SELECT o.id, o.code, o.customer_id,
+                (SELECT count(*) FROM erp.orders m
+                  WHERE m.merged_into_order_id = o.id) AS merged_sources
+           FROM erp.orders o WHERE o.id = $1 FOR UPDATE`,
+        [orderId],
+      )
+      const order = ord.rows[0] as
+        | { id: string; code: string; customer_id: string; merged_sources: string }
+        | undefined
+      if (!order) return { ok: false as const, error: '订单不存在' }
+      if (Number(order.merged_sources) === 0)
+        return {
+          ok: false as const,
+          error: '该订单没有合并来源，不做数量修复（如需改分配请在子订单里手工调整）',
+        }
+      const comps = await client.query(
+        `SELECT c.component_id, l.product_name, l.sets
+           FROM erp.order_components c
+           JOIN erp.order_lines l ON l.id = c.order_line_id
+          WHERE c.order_id = $1`,
+        [orderId],
+      )
+      const allocs = await client.query(
+        `SELECT sci.id AS item_id, sci.sub_contract_id, sc.code::text AS sub_code,
+                sc.status::text AS status, sci.component_id,
+                sci.allocated_quantity, sci.unit_price_inc_tax
+           FROM erp.sub_contract_items sci
+           JOIN erp.sub_contracts sc ON sc.id = sci.sub_contract_id
+          WHERE sci.order_id = $1`,
+        [orderId],
+      )
+      const papers = await client.query(
+        `SELECT id, code::text AS code, status, component_id, order_sets, is_stale
+           FROM erp.paper_orders WHERE order_id = $1`,
+        [orderId],
+      )
+      const plan = planMergedQuantityRepair({
+        components: (comps.rows as Array<Record<string, unknown>>).map((r) => ({
+          componentId: r.component_id as string,
+          productName: (r.product_name as string) ?? null,
+          sets: Number(r.sets),
+        })),
+        subAllocations: (allocs.rows as Array<Record<string, unknown>>).map((r) => ({
+          itemId: r.item_id as string,
+          subContractId: r.sub_contract_id as string,
+          subCode: r.sub_code as string,
+          status: r.status as string,
+          componentId: r.component_id as string,
+          allocatedQuantity: Number(r.allocated_quantity),
+          unitPriceIncTax:
+            r.unit_price_inc_tax == null ? null : Number(r.unit_price_inc_tax),
+        })),
+        paperOrders: (papers.rows as Array<Record<string, unknown>>).map((r) => ({
+          id: r.id as string,
+          code: r.code as string,
+          status: r.status as string,
+          componentId: (r.component_id as string) ?? null,
+          orderSets: r.order_sets == null ? null : Number(r.order_sets),
+          isStale: Boolean(r.is_stale),
+        })),
+      })
+      for (const fix of plan.subFixes) {
+        await client.query(
+          'UPDATE erp.sub_contract_items SET allocated_quantity = $2 WHERE id = $1',
+          [fix.itemId, fix.to],
+        )
+        // 金额按单价重算：全行有单价按行合计，否则按差额×单价调整
+        const items = await client.query(
+          `SELECT allocated_quantity, unit_price_inc_tax
+             FROM erp.sub_contract_items WHERE sub_contract_id = $1`,
+          [fix.subContractId],
+        )
+        const rows = items.rows as Array<Record<string, unknown>>
+        if (rows.every((r) => r.unit_price_inc_tax != null)) {
+          const amount =
+            Math.round(
+              rows.reduce(
+                (sum, r) =>
+                  sum + Number(r.allocated_quantity) * Number(r.unit_price_inc_tax),
+                0,
+              ) * 100,
+            ) / 100
+          await client.query('UPDATE erp.sub_contracts SET amount = $2 WHERE id = $1', [
+            fix.subContractId,
+            amount,
+          ])
+        } else if (fix.unitPriceIncTax != null) {
+          await client.query(
+            `UPDATE erp.sub_contracts
+                SET amount = CASE WHEN amount IS NULL THEN NULL
+                     ELSE round((amount + $2)::numeric, 2) END
+              WHERE id = $1`,
+            [fix.subContractId, (fix.to - fix.from) * fix.unitPriceIncTax],
+          )
+        }
+        await client.query(
+          `UPDATE erp.sub_contracts
+              SET notes = concat_ws(E'\n', nullif(trim(notes), ''),
+                $2)
+            WHERE id = $1`,
+          [
+            fix.subContractId,
+            `【合并数量修复】分配按合并后订单套数 ${fix.from} → ${fix.to} 套，金额按单价重算`,
+          ],
+        )
+      }
+      let paperRefreshed = 0
+      if (plan.paperRefreshIds.length > 0) {
+        const summary = await generatePaperOrdersForOrderInTx(client, {
+          orderId,
+          actorId: admin.id,
+          source: 'manual',
+          force: true,
+          refreshConfirmed: true,
+          // 管理员点一键修复即确认覆盖手工订纸数量口径
+          confirmOverwriteManual: true,
+        })
+        paperRefreshed = summary.updated
+        if (summary.stale > 0)
+          plan.warnings.push(
+            `${summary.stale} 张订纸仍未刷新（已下单或多卡关联），请按过期提示人工核对`,
+          )
+      }
+      await recordEntityAudit(client, {
+        entityType: 'order',
+        entityId: order.id,
+        entityLabel: order.code,
+        action: 'update',
+        actorId: admin.id,
+        orderId: order.id,
+        customerId: order.customer_id,
+        before: { mergedQuantityRepair: 'requested' },
+        after: {
+          subFixed: plan.subFixes.length,
+          paperRefreshed,
+          lines: plan.lines,
+          warnings: plan.warnings,
+        },
+      })
+      return {
+        ok: true as const,
+        lines: plan.lines,
+        warnings: plan.warnings,
+        subFixed: plan.subFixes.length,
+        paperRefreshed,
+      }
+    })
+  } catch (e) {
+    console.error('repairMergedOrderQuantities failed', e)
+    return {
+      ok: false,
+      error: `数量修复失败，未做任何改动：${e instanceof Error ? e.message : String(e)}`,
+    }
   }
 }

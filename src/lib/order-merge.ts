@@ -521,3 +521,121 @@ export function planSubContractMerge(
   }
   return { pairs, migratedSourceIds, warnings, lines }
 }
+
+/** 合并后数量一致性修复计划（存量补救 + 展示口径，纯逻辑） */
+export type MergedQtyComponent = {
+  componentId: string
+  productName: string | null
+  sets: number
+}
+export type MergedQtySubAllocation = {
+  itemId: string
+  subContractId: string
+  subCode: string
+  status: string
+  componentId: string
+  allocatedQuantity: number
+  unitPriceIncTax: number | null
+}
+export type MergedQtyPaper = {
+  id: string
+  code: string
+  status: string
+  componentId: string | null
+  orderSets: number | null
+  isStale: boolean
+}
+export type MergedQuantityRepairPlan = {
+  subFixes: Array<{
+    itemId: string
+    subContractId: string
+    subCode: string
+    componentId: string
+    from: number
+    to: number
+    unitPriceIncTax: number | null
+  }>
+  paperRefreshIds: string[]
+  warnings: string[]
+  lines: string[]
+}
+
+/**
+ * 检测合并保留单的子订单分配 / 订纸套数与订单部件套数是否一致：
+ * - 部件只有一张未取消子订单分配且套数不一致 → 修复为订单套数
+ *   （多张分配可能是分供应商部分分配，只警告不自动改）；
+ * - 已交付子订单不自动改数量，只警告；
+ * - 未取消订纸套数不一致或已过期 → 草稿/已确认可刷新，
+ *   已下单只警告（已向供应商下单不能静默改量）；
+ * - 已取消（作废留痕）订纸不参与修复，展示时标作废时数量。
+ */
+export function planMergedQuantityRepair(input: {
+  components: MergedQtyComponent[]
+  subAllocations: MergedQtySubAllocation[]
+  paperOrders: MergedQtyPaper[]
+}): MergedQuantityRepairPlan {
+  const subFixes: MergedQuantityRepairPlan['subFixes'] = []
+  const paperRefreshIds: string[] = []
+  const warnings: string[] = []
+  const lines: string[] = []
+  for (const comp of input.components) {
+    if (!(comp.sets > 0)) continue
+    const name = comp.productName ?? '部件'
+    const allocs = input.subAllocations.filter(
+      (a) => a.componentId === comp.componentId && a.status !== 'cancelled',
+    )
+    if (allocs.length === 1 && allocs[0].allocatedQuantity !== comp.sets) {
+      if (allocs[0].status === 'delivered') {
+        warnings.push(
+          `子订单 ${allocs[0].subCode}（${name}）已交付，分配 ${allocs[0].allocatedQuantity} 套与订单 ${comp.sets} 套不一致，不自动改，请人工核对`,
+        )
+      } else {
+        subFixes.push({
+          itemId: allocs[0].itemId,
+          subContractId: allocs[0].subContractId,
+          subCode: allocs[0].subCode,
+          componentId: comp.componentId,
+          from: allocs[0].allocatedQuantity,
+          to: comp.sets,
+          unitPriceIncTax: allocs[0].unitPriceIncTax,
+        })
+        lines.push(
+          `子订单 ${allocs[0].subCode}（${name}）分配 ${allocs[0].allocatedQuantity} → ${comp.sets} 套`,
+        )
+      }
+    } else if (allocs.length > 1) {
+      const sum = allocs.reduce((s, a) => s + a.allocatedQuantity, 0)
+      if (sum !== comp.sets)
+        warnings.push(
+          `${name} 有 ${allocs.length} 张子订单分配合计 ${sum} 套与订单 ${comp.sets} 套不一致，可能是分供应商分配，不自动改，请人工核对`,
+        )
+    }
+    for (const po of input.paperOrders.filter(
+      (p) => p.componentId === comp.componentId && p.status !== 'cancelled',
+    )) {
+      if (po.orderSets === comp.sets && !po.isStale) continue
+      if (po.status === 'ordered') {
+        warnings.push(
+          `订纸工单 ${po.code}（${name}）已下单，套数 ${po.orderSets ?? '—'} 与订单 ${comp.sets} 套不一致，未自动改量，请与供应商核对后手工调整或新建工单`,
+        )
+      } else if (po.status === 'draft' || po.status === 'confirmed') {
+        paperRefreshIds.push(po.id)
+        lines.push(
+          `订纸工单 ${po.code}（${name}）按合并后 ${comp.sets} 套刷新数量（原 ${po.orderSets ?? '—'} 套${po.isStale ? '，已过期' : ''}）`,
+        )
+      }
+    }
+  }
+  return { subFixes, paperRefreshIds, warnings, lines }
+}
+
+/** 作废订纸展示口径：数量是作废时快照，不是合并后数量 */
+export function paperOrderQuantityLabel(input: {
+  status: string
+  orderSets: number | null
+  cardsPerSet: number | null
+}): string | null {
+  if (input.orderSets === null) return null
+  const base = `${input.orderSets.toLocaleString()} 套 × ${input.cardsPerSet ?? 0} 张`
+  return input.status === 'cancelled' ? `作废时数量 ${base}（已作废留痕，不代表合并后数量）` : base
+}

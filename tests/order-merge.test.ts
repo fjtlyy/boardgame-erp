@@ -2,7 +2,9 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
 import {
+  paperOrderQuantityLabel,
   pickMergeTarget,
+  planMergedQuantityRepair,
   planOrderMerge,
   type MergeDownstream,
   type MergeItem,
@@ -369,5 +371,67 @@ describe('子订单（定制工单）合并计划', () => {
     )
     expect(dialog).toContain('subContractPlan.lines')
     expect(dialog).toContain('不可拆回')
+  })
+})
+
+describe('合并后数量刷新与存量补救', () => {
+  const comp = [{ componentId: 'card1', productName: 'Country', sets: 30080 }]
+  it('存量：子订单分配旧套数修复到合并后30080，订纸已确认过期刷新，作废工单不参与', () => {
+    const plan = planMergedQuantityRepair({
+      components: comp,
+      subAllocations: [{
+        itemId: 'i1', subContractId: 's1', subCode: 'SUB-1', status: 'issued',
+        componentId: 'card1', allocatedQuantity: 20032, unitPriceIncTax: 1.5,
+      }],
+      paperOrders: [
+        { id: 'p1', code: '20261222-1', status: 'confirmed', componentId: 'card1', orderSets: 20032, isStale: true },
+        { id: 'p2', code: '20261222-2', status: 'cancelled', componentId: 'card1', orderSets: 10048, isStale: true },
+      ],
+    })
+    expect(plan.subFixes).toEqual([expect.objectContaining({ from: 20032, to: 30080 })])
+    expect(plan.paperRefreshIds).toEqual(['p1'])
+    expect(plan.lines.join(' ')).toContain('30080')
+  })
+  it('已一致不修复；多张分配/已交付/已下单订纸只警告不自动改', () => {
+    const ok = planMergedQuantityRepair({
+      components: comp,
+      subAllocations: [{
+        itemId: 'i1', subContractId: 's1', subCode: 'SUB-1', status: 'issued',
+        componentId: 'card1', allocatedQuantity: 30080, unitPriceIncTax: null,
+      }],
+      paperOrders: [{ id: 'p1', code: 'P1', status: 'confirmed', componentId: 'card1', orderSets: 30080, isStale: false }],
+    })
+    expect(ok.subFixes).toHaveLength(0)
+    expect(ok.paperRefreshIds).toHaveLength(0)
+    const warn = planMergedQuantityRepair({
+      components: comp,
+      subAllocations: [
+        { itemId: 'i1', subContractId: 's1', subCode: 'SUB-1', status: 'delivered', componentId: 'card1', allocatedQuantity: 10048, unitPriceIncTax: null },
+        { itemId: 'i2', subContractId: 's2', subCode: 'SUB-2', status: 'issued', componentId: 'card1', allocatedQuantity: 10048, unitPriceIncTax: null },
+      ],
+      paperOrders: [{ id: 'p1', code: 'P1', status: 'ordered', componentId: 'card1', orderSets: 20032, isStale: true }],
+    })
+    expect(warn.subFixes).toHaveLength(0)
+    expect(warn.paperRefreshIds).toHaveLength(0)
+    expect(warn.warnings.length).toBeGreaterThanOrEqual(2)
+  })
+  it('作废订纸展示标作废时数量，不误导为合并后数量', () => {
+    expect(paperOrderQuantityLabel({ status: 'cancelled', orderSets: 10048, cardsPerSet: 151 }))
+      .toContain('作废时数量 10,048 套')
+    expect(paperOrderQuantityLabel({ status: 'confirmed', orderSets: 30080, cardsPerSet: 151 }))
+      .toBe('30,080 套 × 151 张')
+  })
+  it('接线：合并执行刷新已确认订纸，存量一键修复入口与作废标注存在', () => {
+    const server = readFileSync('src/server/order-merge.ts', 'utf8')
+    const gen = readFileSync('src/server/paper-order-generation.ts', 'utf8')
+    const panel = readFileSync('src/app/(dashboard)/orders/[id]/OrderPaperOrdersPanel.tsx', 'utf8')
+    const paperPanel = readFileSync('src/app/(dashboard)/paper-orders/[id]/PaperOrderActionsPanel.tsx', 'utf8')
+    expect(server).toContain('refreshConfirmed: true')
+    expect(server).toContain('repairMergedOrderQuantities')
+    expect(gen).toContain("input.refreshConfirmed && existing.status === 'confirmed'")
+    expect(gen).toContain('已下单未自动改量')
+    expect(panel).toContain('一键按合并后套数刷新')
+    expect(panel).toContain('已作废留痕（数量为作废时快照）')
+    expect(paperPanel).toContain('paperOrderQuantityLabel')
   })
 })

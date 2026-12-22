@@ -20,6 +20,7 @@ import {
   generatePaperOrdersForOrder,
   regeneratePaperOrdersForOrder,
 } from '@/server/paper-order-actions'
+import { repairMergedOrderQuantities } from '@/server/order-merge'
 import type { PaperOrder } from '@/server/paper-orders'
 
 export function OrderPaperOrdersPanel({
@@ -35,6 +36,21 @@ export function OrderPaperOrdersPanel({
   const [pending, startTransition] = useTransition()
   const [busy, setBusy] = useState(false)
 
+  const staleActive = paperOrders.filter((po) => po.isStale && po.status !== 'cancelled')
+  async function repairMerged() {
+    setBusy(true)
+    try {
+      const r = await repairMergedOrderQuantities(orderId)
+      if (!r.ok) { toast.error(r.error); return }
+      toast.success(
+        r.lines.length
+          ? `已按合并后套数刷新：${r.lines.join('；')}`
+          : '子订单与订纸数量已与合并后套数一致，无需修复',
+      )
+      r.warnings.forEach((w) => toast.warning(w))
+      startTransition(() => router.refresh())
+    } finally { setBusy(false) }
+  }
   async function generate() {
     setBusy(true)
     try {
@@ -70,6 +86,18 @@ export function OrderPaperOrdersPanel({
         )}
       </CardHeader>
       <CardContent>
+        {staleActive.length > 0 && (
+          <div className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm">
+            <span>
+              {staleActive.length} 张订纸工单已过期（数量还是合并前套数）。
+              点一键修复按合并后总套数刷新子订单分配与订纸数量；
+              已下单订纸不自动改量，会提示与供应商核对。
+            </span>
+            <Button size="sm" onClick={repairMerged} disabled={busy || pending}>
+              一键按合并后套数刷新
+            </Button>
+          </div>
+        )}
         {cardCount === 0 ? (
           <p className="text-sm text-muted-foreground">本订单没有卡牌部件，不生成订纸工单。</p>
         ) : paperOrders.length === 0 ? (
@@ -89,7 +117,7 @@ export function OrderPaperOrdersPanel({
                 </span>
                 <Badge variant="outline">{PAPER_ORDER_STATUS_LABELS[po.status]}</Badge>
                 <Badge variant="secondary">{PAPER_ORDER_SOURCE_LABELS[po.source]}</Badge>
-                {po.isStale && <Badge variant="destructive">已过期待核对</Badge>}
+                {po.status === 'cancelled' ? <Badge variant="destructive">已作废留痕（数量为作废时快照）</Badge> : po.isStale && <Badge variant="destructive">已过期待核对</Badge>}
                 <span className="text-muted-foreground text-xs">
                   {po.paperName ?? '纸名待确认'}
                   {po.paperWeightGsm ? ` ${po.paperWeightGsm}g` : ''}

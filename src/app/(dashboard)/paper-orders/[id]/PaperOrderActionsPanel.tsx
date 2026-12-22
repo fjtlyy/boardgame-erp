@@ -19,6 +19,7 @@ import {
   formatProductionDetail,
   productionDetailFromSnapshot,
 } from '@/lib/production-spoilage'
+import { paperOrderQuantityLabel } from '@/lib/order-merge'
 import {
   unlinkPaperOrder,
   unlinkPaperOrderCard,
@@ -89,7 +90,7 @@ export function PaperOrderActionsPanel({ order, isAdmin }: { order: PaperOrder; 
         <div className="flex flex-wrap gap-2">
           <Badge variant="outline">{PAPER_ORDER_STATUS_LABELS[order.status]}</Badge>
           <Badge variant="secondary">{PAPER_ORDER_SOURCE_LABELS[order.source]}</Badge>
-          {order.isStale && <Badge variant="destructive">已过期：{order.staleReason}</Badge>}
+          {order.isStale && <Badge variant="destructive" className="whitespace-normal text-left">已过期：{order.staleReason}</Badge>}
           {order.orderId && (
             <Link href={`/orders/${order.orderId}`} className="underline">
               关联订单 {order.orderCode ?? ''}
@@ -99,8 +100,14 @@ export function PaperOrderActionsPanel({ order, isAdmin }: { order: PaperOrder; 
           {order.supplierName && <span>供应商：{order.supplierName}</span>}
           {order.orderSets !== null && (
             <span>
-              {order.orderSets.toLocaleString()} 套 × {order.cardsPerSet ?? 0} 张
-              {order.totalCards !== null ? ` = ${order.totalCards.toLocaleString()} 张卡` : ''}
+              {paperOrderQuantityLabel(order)}
+              {order.status !== 'cancelled' && order.totalCards !== null ? ` = ${order.totalCards.toLocaleString()} 张卡` : ''}
+            </span>
+          )}
+          {order.status === 'cancelled' && (
+            <span className="w-full text-destructive">
+              本工单已作废留痕，下方数量是作废时快照；合并后数量看保留单的汇总工单，
+              在关联订单的订纸面板点「一键按合并后套数刷新」。
             </span>
           )}
           {order.estimatedCostCents !== null && (
