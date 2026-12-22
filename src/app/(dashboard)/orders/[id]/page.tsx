@@ -34,6 +34,8 @@ import { OrderActions, type ComponentRef } from './OrderActions'
 import { MergeOrderButton } from './MergeOrderDialog'
 import { OrderFilesPanel } from './OrderFilesPanel'
 import { OrderStatusPanel } from './OrderStatusPanel'
+import { OrderMetroProgress } from './OrderMetroProgress'
+import { deriveOrderMetroStations } from '@/lib/order-metro-progress'
 import { ShipmentInvoiceActions } from './ShipmentInvoiceActions'
 import { SubContractRowActions } from './SubContractRowActions'
 import { SubContractsPackExport } from './SubContractsPackExport'
@@ -122,6 +124,27 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   }
   const productGroups = Array.from(groupMap.values())
 
+  // 顶部地铁流程图：状态机主线 + 子订单/订纸/文稿/发货关联数据推导
+  const artworkFiles = orderFiles.filter((f) => f.category === 'artwork')
+  const metroStations = deriveOrderMetroStations({
+    status: order.status,
+    totalAmount: order.totalAmount,
+    totalSets: order.totalSets,
+    shippedSets: order.shippedSets,
+    expectedShipDate: order.expectedShipDate,
+    today: new Date().toISOString().slice(0, 10),
+    subContracts: order.subContracts.map((sc) => ({ status: sc.status, amount: sc.amount })),
+    unallocatedCount: order.allocations.filter((a) => a.unallocatedQuantity > 0).length,
+    cardComponentCount,
+    paperOrders: orderPaperOrders.map((po) => ({ status: po.status, isStale: po.isStale })),
+    artwork: {
+      confirmed: artworkFiles.filter((f) => f.versionStatus === 'confirmed').length,
+      draftPending: artworkFiles.filter((f) => f.versionStatus === 'draft').length,
+      missingLabels: missingFiles,
+    },
+    shipments: order.shipments.map((sh) => ({ status: sh.status })),
+  })
+
   return (
     <main className="mx-auto w-full max-w-6xl px-4 py-6 md:px-8 space-y-6">
       <div className="flex items-start justify-between gap-4">
@@ -181,6 +204,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           />
         </div>
       </div>
+
+      <OrderMetroProgress stations={metroStations} />
 
       <SummaryCards order={order} />
 
