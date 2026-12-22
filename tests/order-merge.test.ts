@@ -216,3 +216,158 @@ describe('订单合并服务端/迁移/入口接线', () => {
     expect(ai).toContain("confirmTier: 'admin_confirm'")
   })
 })
+
+describe('合并确认无反应回归（金额空+订纸警告+同部件订纸冲突）', () => {
+  it('金额为空、订纸警告、同部件订纸冲突都只是警告，计划仍可执行', () => {
+    const plan = planOrderMerge(order({ totalAmount: null }), later(), {
+      combineSameGame: true,
+      downstream: {
+        ...none,
+        paperOrders: 1,
+        targetSubContracts: 2,
+        targetPaperOrders: 1,
+        sourcePaperComponentIds: ['c2'],
+        targetPaperComponentIds: ['c1'],
+      },
+    })
+    expect(plan.ok).toBe(true)
+    expect(plan.blockers).toEqual([])
+    expect(plan.totalAmount).toBeNull()
+    expect(plan.warnings.join()).toContain('金额为空')
+    expect(plan.warnings.join()).toContain('同部件都有订纸工单')
+    expect(plan.warnings.join()).toContain('作废留痕')
+  })
+
+  it('不相加保留两行时同名游戏订纸不冲突', () => {
+    const plan = planOrderMerge(order({}), later(), {
+      combineSameGame: false,
+      downstream: {
+        ...none,
+        paperOrders: 1,
+        sourcePaperComponentIds: ['c2'],
+        targetPaperComponentIds: ['c1'],
+      },
+    })
+    expect(plan.ok).toBe(true)
+    expect(plan.warnings.join()).not.toContain('同部件都有订纸工单')
+  })
+
+  it('服务端处理订纸唯一索引冲突并把失败原因回给界面；弹窗有 catch 反馈', () => {
+    const server = readFileSync('src/server/order-merge.ts', 'utf8')
+    expect(server).toContain("status = 'cancelled'")
+    expect(server).toContain('uq_paper_orders_order_component_active')
+    expect(server).toContain('两单未做任何改动')
+    const dialog = readFileSync(
+      'src/app/(dashboard)/orders/[id]/MergeOrderDialog.tsx',
+      'utf8',
+    )
+    expect(dialog).toContain('catch (e)')
+    expect(dialog).toContain('合并失败，两单未做任何改动')
+    expect(dialog).toContain('不阻止合并')
+    expect(dialog).toContain('后单子订单')
+  })
+})
+
+describe('子订单（定制工单）合并计划', () => {
+  const sub = (partial: Record<string, unknown> = {}) => ({
+    id: 'sub-t',
+    code: 'SUB-ORD-2026-0001-01',
+    supplierId: 'sup-1',
+    supplierName: '示例供应商',
+    status: 'issued',
+    amount: 20032,
+    currency: 'CNY',
+    expectedDelivery: '2027-01-20',
+    notes: null,
+    items: [
+      { componentId: 'c1', allocatedQuantity: 20032, unitPriceIncTax: 1, notes: null },
+    ],
+    ...partial,
+  }) as never
+  const srcSub = (partial: Record<string, unknown> = {}) =>
+    sub({
+      id: 'sub-s',
+      code: 'SUB-ORD-2026-0002-01',
+      amount: 10048,
+      expectedDelivery: '2027-01-10',
+      items: [
+        { componentId: 'c2', allocatedQuantity: 10048, unitPriceIncTax: 1, notes: null },
+      ],
+      ...partial,
+    })
+
+  it('同供应商同游戏已确认子订单合并：套数相加、金额按单价重算、状态保留确认、合同草稿重生成', async () => {
+    const { planSubContractMerge } = await import('@/lib/order-merge')
+    const plan = planSubContractMerge([sub()], [srcSub()], { c2: 'c1' }, { c1: 'Country' })
+    expect(plan.pairs).toHaveLength(1)
+    expect(plan.pairs[0].mergedItems[0].allocatedQuantity).toBe(30080)
+    expect(plan.pairs[0].amount).toBe(30080)
+    expect(plan.pairs[0].status).toBe('issued')
+    expect(plan.pairs[0].expectedDelivery).toBe('2027-01-10')
+    expect(plan.lines.join()).toContain('合同草稿按合并后数量金额重新生成')
+    expect(plan.lines.join()).toContain('不可拆回')
+    expect(plan.migratedSourceIds).toEqual([])
+  })
+
+  it('草稿并入已确认：状态不回退；单价不全时金额相加', async () => {
+    const { planSubContractMerge } = await import('@/lib/order-merge')
+    const plan = planSubContractMerge(
+      [sub({ items: [{ componentId: 'c1', allocatedQuantity: 100, unitPriceIncTax: null, notes: null }], amount: 500 })],
+      [srcSub({ status: 'draft', amount: 250, items: [{ componentId: 'c2', allocatedQuantity: 50, unitPriceIncTax: null, notes: null }] })],
+      { c2: 'c1' },
+      { c1: 'Country' },
+    )
+    expect(plan.pairs[0].status).toBe('issued')
+    expect(plan.pairs[0].amount).toBe(750)
+    expect(plan.lines.join()).toContain('确认记录保留')
+  })
+
+  it('同部件单价不同默认不混算：保留两张迁移并警告', async () => {
+    const { planSubContractMerge } = await import('@/lib/order-merge')
+    const plan = planSubContractMerge(
+      [sub()],
+      [srcSub({ items: [{ componentId: 'c2', allocatedQuantity: 10048, unitPriceIncTax: 1.2, notes: null }] })],
+      { c2: 'c1' },
+      { c1: 'Country' },
+    )
+    expect(plan.pairs).toEqual([])
+    expect(plan.migratedSourceIds).toEqual(['sub-s'])
+    expect(plan.warnings.join()).toContain('单价不同')
+    expect(plan.lines.join()).toContain('不合并，迁移到保留单')
+  })
+
+  it('不同供应商不合并只迁移；已交付不合并', async () => {
+    const { planSubContractMerge } = await import('@/lib/order-merge')
+    const diff = planSubContractMerge(
+      [sub()],
+      [srcSub({ supplierId: 'sup-2', supplierName: '另一供应商' })],
+      { c2: 'c1' },
+      { c1: 'Country' },
+    )
+    expect(diff.pairs).toEqual([])
+    expect(diff.migratedSourceIds).toEqual(['sub-s'])
+    const delivered = planSubContractMerge(
+      [sub({ status: 'delivered' })],
+      [srcSub()],
+      { c2: 'c1' },
+      { c1: 'Country' },
+    )
+    expect(delivered.pairs).toEqual([])
+    expect(delivered.warnings.join()).toContain('已交付')
+  })
+
+  it('服务端执行子订单合并：作废留痕、付款/锁定指针迁移、审计；订纸合并为汇总工单', () => {
+    const server = readFileSync('src/server/order-merge.ts', 'utf8')
+    expect(server).toContain('planSubContractMerge')
+    expect(server).toContain('UPDATE erp.payment_allocations SET sub_contract_id')
+    expect(server).toContain('subcontract_artwork_locks')
+    expect(server).toContain('已合并到子订单')
+    expect(server).toContain('订纸合并为保留单汇总工单')
+    const dialog = readFileSync(
+      'src/app/(dashboard)/orders/[id]/MergeOrderDialog.tsx',
+      'utf8',
+    )
+    expect(dialog).toContain('subContractPlan.lines')
+    expect(dialog).toContain('不可拆回')
+  })
+})

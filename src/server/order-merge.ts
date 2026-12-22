@@ -7,10 +7,13 @@ import {
   MERGEABLE_STATUSES,
   pickMergeTarget,
   planOrderMerge,
+  planSubContractMerge,
   type MergeDownstream,
   type MergeItem,
   type MergeOrderSnapshot,
+  type MergeSubContract,
   type OrderMergePlan,
+  type SubContractMergePlan,
 } from '@/lib/order-merge'
 import { ORDER_STATUS_LABELS, type OrderStatus } from '@/lib/order-status-workflow'
 
@@ -91,8 +94,18 @@ async function downstreamCounts(
        (SELECT count(*) FROM erp.paper_order_card_links
          WHERE order_id = $2) AS paper_orders,
        (SELECT count(*) FROM erp.order_files
-         WHERE order_id = $2 AND deleted_at IS NULL) AS files`,
-    [[targetId, sourceId], sourceId],
+         WHERE order_id = $2 AND deleted_at IS NULL) AS files,
+       (SELECT count(*) FROM erp.sub_contracts
+         WHERE order_id = $3 AND status::text <> 'cancelled') AS target_sub_contracts,
+       (SELECT count(*) FROM erp.paper_orders
+         WHERE order_id = $3 AND status <> 'cancelled') AS target_paper_orders,
+       (SELECT COALESCE(array_agg(component_id::text), '{}') FROM erp.paper_orders
+         WHERE order_id = $2 AND status <> 'cancelled' AND component_id IS NOT NULL)
+         AS source_paper_components,
+       (SELECT COALESCE(array_agg(component_id::text), '{}') FROM erp.paper_orders
+         WHERE order_id = $3 AND status <> 'cancelled' AND component_id IS NOT NULL)
+         AS target_paper_components`,
+    [[targetId, sourceId], sourceId, targetId],
   )
   const row = r.rows[0] as Record<string, string | number>
   return {
@@ -102,6 +115,10 @@ async function downstreamCounts(
     subContracts: Number(row.sub_contracts),
     paperOrders: Number(row.paper_orders),
     files: Number(row.files),
+    targetSubContracts: Number(row.target_sub_contracts),
+    targetPaperOrders: Number(row.target_paper_orders),
+    sourcePaperComponentIds: Array.isArray(row.source_paper_components) ? (row.source_paper_components as string[]) : [],
+    targetPaperComponentIds: Array.isArray(row.target_paper_components) ? (row.target_paper_components as string[]) : [],
   }
 }
 
@@ -153,8 +170,63 @@ export async function listMergeCandidates(
   }
 }
 
+async function loadSubContracts(
+  runner: Runner,
+  orderId: string,
+): Promise<MergeSubContract[]> {
+  const r = await runner.query(
+    `SELECT sc.id, sc.code::text AS code, sc.supplier_id, sup.name AS supplier_name,
+            sc.status::text AS status, sc.amount, sc.currency,
+            sc.expected_delivery, sc.notes,
+            COALESCE(json_agg(json_build_object(
+              'componentId', sci.component_id,
+              'allocatedQuantity', sci.allocated_quantity,
+              'unitPriceIncTax', sci.unit_price_inc_tax,
+              'notes', sci.notes) ORDER BY sci.component_id)
+              FILTER (WHERE sci.id IS NOT NULL), '[]') AS items
+       FROM erp.sub_contracts sc
+       JOIN erp.suppliers sup ON sup.id = sc.supplier_id
+       LEFT JOIN erp.sub_contract_items sci ON sci.sub_contract_id = sc.id
+      WHERE sc.order_id = $1 AND sc.status::text <> 'cancelled'
+      GROUP BY sc.id, sup.name ORDER BY sc.created_at`,
+    [orderId],
+  )
+  return (r.rows as Array<Record<string, unknown>>).map((row) => ({
+    id: row.id as string,
+    code: row.code as string,
+    supplierId: row.supplier_id as string,
+    supplierName: row.supplier_name as string,
+    status: row.status as string,
+    amount: row.amount == null ? null : Number(row.amount),
+    currency: row.currency as string,
+    expectedDelivery: row.expected_delivery
+      ? new Date(row.expected_delivery as string).toISOString().slice(0, 10)
+      : null,
+    notes: row.notes as string | null,
+    items: (row.items as Array<Record<string, unknown>>).map((i) => ({
+      componentId: i.componentId as string,
+      allocatedQuantity: Number(i.allocatedQuantity),
+      unitPriceIncTax: i.unitPriceIncTax == null ? null : Number(i.unitPriceIncTax),
+      notes: i.notes as string | null,
+    })),
+  }))
+}
+
+function componentProductMap(
+  target: MergeOrderSnapshot,
+  source: MergeOrderSnapshot,
+  map: Record<string, string>,
+): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const it of target.items) if (it.productName) out[it.id] = it.productName
+  for (const it of source.items)
+    if (it.productName) out[map[it.id] ?? it.id] = it.productName
+  return out
+}
+
 export type MergePreview = {
   plan: OrderMergePlan
+  subContractPlan: SubContractMergePlan
   targetId: string
   sourceId: string
   currency: string
@@ -198,10 +270,18 @@ export async function previewOrderMerge(input: {
     combineSameGame: input.combineSameGame,
     downstream,
   })
+  const subContractPlan = planSubContractMerge(
+    await loadSubContracts({ query }, target.id),
+    await loadSubContracts({ query }, source.id),
+    plan.componentIdMap,
+    componentProductMap(target, source, plan.componentIdMap),
+  )
+  plan.warnings.push(...subContractPlan.warnings)
   return {
     ok: true,
     preview: {
       plan,
+      subContractPlan,
       targetId: target.id,
       sourceId: source.id,
       currency: target.currency,
@@ -232,7 +312,8 @@ export async function executeOrderMerge(
   const { orderId, otherOrderId, combineSameGame } = parsed.data
   if (orderId === otherOrderId) return { ok: false, error: '不能把订单与它自己合并' }
 
-  return withTransaction(async (client) => {
+  try {
+    return await withTransaction(async (client) => {
     const pair = await loadPair(client, orderId, otherOrderId, true)
     if (!pair) return { ok: false, error: '订单不存在' }
     const target = toSnapshot(pair.target)
@@ -255,6 +336,12 @@ export async function executeOrderMerge(
       return { ok: false as const, error: plan.blockers[0], blockers: plan.blockers }
     }
     const map = plan.componentIdMap
+    const subContractPlan = planSubContractMerge(
+      await loadSubContracts(client, target.id),
+      await loadSubContracts(client, source.id),
+      map,
+      componentProductMap(target, source, map),
+    )
 
     // 目标单：部件/金额/交期/备注服务端按计划重算写入
     await client.query(
@@ -289,6 +376,130 @@ export async function executeOrderMerge(
       )
     }
 
+    // 子订单合并：同供应商同游戏合并为一张（分配套数相加、金额按单价重算、
+    // 状态取更靠后进度保留确认、合同草稿导出时按合并后数据重新生成）；
+    // 后单子订单作废留痕不删，付款核销/印刷稿锁定指针改指合并后子订单。
+    for (const pair of subContractPlan.pairs) {
+      const srcItems = await client.query(
+        'SELECT id, component_id FROM erp.sub_contract_items WHERE sub_contract_id = $1',
+        [pair.sourceId],
+      )
+      for (const row of srcItems.rows as Array<{ id: string; component_id: string }>) {
+        const merged = pair.mergedItems.find((i) => i.componentId === row.component_id)
+        const tgtItem = await client.query(
+          'SELECT id FROM erp.sub_contract_items WHERE sub_contract_id = $1 AND component_id = $2',
+          [pair.targetId, row.component_id],
+        )
+        if (tgtItem.rows[0] && merged) {
+          // 先删后单分配行再加套数，避免分配上限触发器把两行重复计数
+          await client.query('DELETE FROM erp.sub_contract_items WHERE id = $1', [row.id])
+          await client.query(
+            'UPDATE erp.sub_contract_items SET allocated_quantity = $2, notes = $3 WHERE id = $1',
+            [tgtItem.rows[0].id, merged.allocatedQuantity, merged.notes ?? null],
+          )
+        } else {
+          await client.query(
+            'UPDATE erp.sub_contract_items SET sub_contract_id = $2 WHERE id = $1',
+            [row.id, pair.targetId],
+          )
+        }
+      }
+      await client.query(
+        'UPDATE erp.payment_allocations SET sub_contract_id = $2 WHERE sub_contract_id = $1',
+        [pair.sourceId, pair.targetId],
+      )
+      await client.query('SAVEPOINT merge_artwork_locks')
+      try {
+        await client.query(
+          `DELETE FROM erp.subcontract_artwork_locks
+            WHERE sub_contract_id = $1 AND version_group_id IN (
+              SELECT version_group_id FROM erp.subcontract_artwork_locks
+               WHERE sub_contract_id = $2)`,
+          [pair.sourceId, pair.targetId],
+        )
+        await client.query(
+          'UPDATE erp.subcontract_artwork_locks SET sub_contract_id = $2 WHERE sub_contract_id = $1',
+          [pair.sourceId, pair.targetId],
+        )
+        await client.query('RELEASE SAVEPOINT merge_artwork_locks')
+      } catch {
+        await client.query('ROLLBACK TO SAVEPOINT merge_artwork_locks')
+      }
+      const tgtSub = await client.query(
+        'SELECT notes FROM erp.sub_contracts WHERE id = $1',
+        [pair.targetId],
+      )
+      await client.query(
+        `UPDATE erp.sub_contracts
+            SET amount = $2, status = $3::erp.subcontract_status,
+                expected_delivery = $4::date, notes = $5
+          WHERE id = $1`,
+        [
+          pair.targetId,
+          pair.amount,
+          pair.status,
+          pair.expectedDelivery,
+          [
+            (tgtSub.rows[0]?.notes as string | null)?.trim(),
+            `【子订单合并 ${pair.sourceCode}】订单 ${source.code} 合并到 ${target.code}，${pair.note}`,
+          ]
+            .filter(Boolean)
+            .join('\n'),
+        ],
+      )
+      const srcSub = await client.query(
+        'SELECT notes, amount, status::text AS status FROM erp.sub_contracts WHERE id = $1',
+        [pair.sourceId],
+      )
+      await client.query(
+        `UPDATE erp.sub_contracts
+            SET status = 'cancelled', notes = $2
+          WHERE id = $1`,
+        [
+          pair.sourceId,
+          [
+            (srcSub.rows[0]?.notes as string | null)?.trim(),
+            `【已合并到子订单 ${pair.targetCode}】订单 ${source.code} 合并到 ${target.code}，分配与金额已并入 ${pair.targetCode}，本单作废留痕不可拆回`,
+          ]
+            .filter(Boolean)
+            .join('\n'),
+        ],
+      )
+      await recordEntityAudit(client, {
+        entityType: 'sub_contract',
+        entityId: pair.targetId,
+        entityLabel: pair.targetCode,
+        action: 'update',
+        actorId: admin.id,
+        orderId: target.id,
+        customerId: target.customerId,
+        before: { mergedFromSubContract: pair.sourceCode },
+        after: {
+          amount: pair.amount,
+          currency: pair.currency,
+          status: pair.status,
+          expectedDelivery: pair.expectedDelivery,
+          items: pair.mergedItems,
+          note: pair.note,
+        },
+      })
+      await recordEntityAudit(client, {
+        entityType: 'sub_contract',
+        entityId: pair.sourceId,
+        entityLabel: pair.sourceCode,
+        action: 'status',
+        actorId: admin.id,
+        orderId: target.id,
+        customerId: target.customerId,
+        before: {
+          status: srcSub.rows[0]?.status,
+          amount:
+            srcSub.rows[0]?.amount == null ? null : Number(srcSub.rows[0].amount),
+        },
+        after: { status: 'cancelled', mergedIntoSubContract: pair.targetCode },
+      })
+    }
+
     // 文稿迁移（游戏/部件归属不变，部件 id 按映射）
     const files = await client.query(
       'SELECT id, component_id FROM erp.order_files WHERE order_id = $1',
@@ -311,22 +522,67 @@ export async function executeOrderMerge(
 
     // 订纸迁移：主关联 + 关联表；套数已变的标过期待刷新，不静默沿用旧数量
     const papers = await client.query(
-      'SELECT id, component_id FROM erp.paper_orders WHERE order_id = $1',
+      'SELECT id, code, status, component_id FROM erp.paper_orders WHERE order_id = $1',
       [source.id],
     )
-    for (const row of papers.rows as Array<{ id: string; component_id: string | null }>) {
-      await client.query(
-        `UPDATE erp.paper_orders
-            SET order_id = $1, component_id = $2, order_line_id = NULL,
-                is_stale = true, stale_reason = $3
-          WHERE id = $4`,
-        [
-          target.id,
-          row.component_id ? (map[row.component_id] ?? row.component_id) : null,
-          `订单 ${source.code} 已合并到 ${target.code}，请刷新订纸数量`,
-          row.id,
-        ],
-      )
+    for (const row of papers.rows as Array<{
+      id: string
+      code: string
+      status: string
+      component_id: string | null
+    }>) {
+      const mappedComponent = row.component_id
+        ? (map[row.component_id] ?? row.component_id)
+        : null
+      // 同部件保留单已有未取消订纸工单：唯一索引只允许一张。
+      // 保留单工单标过期按合并后套数刷新；后单工单作废留痕（不删），
+      // 避免迁移撞 uq_paper_orders_order_component_active 整批回滚。
+      let conflict: { id: string; code: string } | null = null
+      if (mappedComponent && row.status !== 'cancelled') {
+        const existing = await client.query(
+          `SELECT id, code::text AS code FROM erp.paper_orders
+            WHERE order_id = $1 AND component_id = $2 AND status <> 'cancelled'
+              AND id <> $3 LIMIT 1`,
+          [target.id, mappedComponent, row.id],
+        )
+        conflict = (existing.rows[0] as { id: string; code: string }) ?? null
+      }
+      if (conflict) {
+        await client.query(
+          `UPDATE erp.paper_orders
+              SET is_stale = true, stale_reason = $2
+            WHERE id = $1`,
+          [
+            conflict.id,
+            `订单 ${source.code} 已合并到 ${target.code}，订纸合并为本汇总工单，套数已相加，请按合并后总套数刷新订纸数量（后单工单 ${row.code} 已作废留痕）`,
+          ],
+        )
+        await client.query(
+          `UPDATE erp.paper_orders
+              SET order_id = $1, component_id = $2, order_line_id = NULL,
+                  status = 'cancelled', is_stale = true, stale_reason = $3
+            WHERE id = $4`,
+          [
+            target.id,
+            mappedComponent,
+            `订单 ${source.code} 已合并到 ${target.code}，订纸合并为保留单汇总工单 ${conflict.code} 并按总套数刷新，本工单作废留痕`,
+            row.id,
+          ],
+        )
+      } else {
+        await client.query(
+          `UPDATE erp.paper_orders
+              SET order_id = $1, component_id = $2, order_line_id = NULL,
+                  is_stale = true, stale_reason = $3
+            WHERE id = $4`,
+          [
+            target.id,
+            mappedComponent,
+            `订单 ${source.code} 已合并到 ${target.code}，请刷新订纸数量`,
+            row.id,
+          ],
+        )
+      }
     }
     const links = await client.query(
       'SELECT id, component_id FROM erp.paper_order_card_links WHERE order_id = $1',
@@ -399,6 +655,7 @@ export async function executeOrderMerge(
         itemCount: plan.mergedItems.length,
         mergedFromOrder: source.code,
         combineSameGame,
+        subContractMerges: subContractPlan.pairs.map((x) => `${x.sourceCode}→${x.targetCode}`),
       },
     })
     await recordEntityAudit(client, {
@@ -420,5 +677,14 @@ export async function executeOrderMerge(
       sourceCode: source.code,
       alreadyMerged: false,
     }
-  })
+    })
+  } catch (e) {
+    // 事务已回滚、两单未动；把原因明确回给界面，不静默吞错
+    console.error('executeOrderMerge failed', e)
+    const msg = e instanceof Error ? e.message : String(e)
+    const friendly = msg.includes('uq_paper_orders_order_component_active')
+      ? '合并失败：两单同部件都有订纸工单且迁移冲突，两单未做任何改动。请刷新后重试，仍失败请把这条提示发给管理员'
+      : `合并失败，两单未做任何改动：${msg}`
+    return { ok: false, error: friendly }
+  }
 }

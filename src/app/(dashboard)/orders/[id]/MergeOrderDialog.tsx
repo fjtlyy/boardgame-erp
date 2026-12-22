@@ -75,20 +75,26 @@ function MergeOrderDialog({
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
-    listMergeCandidates(orderId).then((r) => {
-      if (r.ok) setCandidates(r.candidates)
-      else toast.error(r.error)
-    })
+    listMergeCandidates(orderId)
+      .then((r) => {
+        if (r.ok) setCandidates(r.candidates)
+        else toast.error(r.error)
+      })
+      .catch((e) => toast.error(`加载可合并订单失败：${e instanceof Error ? e.message : String(e)}`))
   }, [orderId])
 
   useEffect(() => {
     if (!otherId) return
     let live = true
-    previewOrderMerge({ orderId, otherOrderId: otherId, combineSameGame }).then((r) => {
-      if (!live) return
-      if (r.ok) setPreviewState({ otherId, combineSameGame, preview: r.preview })
-      else toast.error(r.error)
-    })
+    previewOrderMerge({ orderId, otherOrderId: otherId, combineSameGame })
+      .then((r) => {
+        if (!live) return
+        if (r.ok) setPreviewState({ otherId, combineSameGame, preview: r.preview })
+        else toast.error(r.error)
+      })
+      .catch((e) => {
+        if (live) toast.error(`生成合并清单失败：${e instanceof Error ? e.message : String(e)}`)
+      })
     return () => {
       live = false
     }
@@ -115,6 +121,9 @@ function MergeOrderDialog({
       onClose()
       router.push(`/orders/${r.targetId}`)
       router.refresh()
+    } catch (e) {
+      // 服务端抛错也必须有明确反馈，不能点了没反应
+      toast.error(`合并失败，两单未做任何改动：${e instanceof Error ? e.message : String(e)}`)
     } finally {
       setBusy(false)
     }
@@ -128,7 +137,7 @@ function MergeOrderDialog({
           <DialogTitle>合并订单（{orderCode}）</DialogTitle>
           <DialogDescription>
             同一个客人漏下又补下的两单合并成一单：保留先下的订单号，后单的游戏、金额、文稿并入，
-            后单标记「已合并」不再默认显示、不删除，可追溯。已出货、已开票或已付款核销的订单不能合并。
+            后单标记「已合并」不再默认显示、不删除，可追溯；合并不可拆回。已出货、已开票或已付款核销的订单不能合并。
           </DialogDescription>
         </DialogHeader>
         <DialogScrollBody className="space-y-4">
@@ -199,11 +208,25 @@ function MergeOrderDialog({
                 <b>{plan.totalAmount ?? '留空待核对'}</b>
                 ；交期取较早：<b>{plan.expectedShipDate ?? '未填'}</b>
               </div>
+              {preview.subContractPlan.lines.length > 0 && (
+                <ul className="list-disc pl-5 space-y-1">
+                  {preview.subContractPlan.lines.map((l, i) => (
+                    <li key={i}>{l}</li>
+                  ))}
+                </ul>
+              )}
               <div className="text-muted-foreground">
-                子订单 {preview.downstream.subContracts} 个、订纸关联{' '}
+                后单子订单 {preview.downstream.subContracts} 个（同供应商同游戏的合并为一张、其余迁移）、订纸关联{' '}
                 {preview.downstream.paperOrders} 张、文稿 {preview.downstream.files}{' '}
-                份随合并迁移到保留单。
+                份随合并迁移到保留单（保留单已有子订单{' '}
+                {preview.downstream.targetSubContracts ?? 0} 个、订纸工单{' '}
+                {preview.downstream.targetPaperOrders ?? 0} 张，不动）。
               </div>
+              {plan.warnings.length > 0 && (
+                <div className="text-muted-foreground">
+                  以下为警告，不阻止合并；点「确认合并」即按警告说明处理：
+                </div>
+              )}
               {plan.warnings.map((w, i) => (
                 <div key={i} className="text-amber-600">
                   ⚠ {w}
@@ -223,7 +246,7 @@ function MergeOrderDialog({
           </Button>
           <Button onClick={confirm} disabled={!plan?.ok || busy}>
             {busy && <Loader2 className="size-4 animate-spin" />}
-            确认合并
+            {busy ? '合并中…' : '确认合并'}
           </Button>
         </DialogFooter>
       </DialogContent>

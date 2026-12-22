@@ -47,6 +47,14 @@ subContracts: number
 paperOrders: number
 /** 文稿文件数（迁移） */
 files: number
+/** 保留单已有子订单数（不动，仅清单说明口径） */
+targetSubContracts?: number
+/** 保留单已有未取消订纸工单数 */
+targetPaperOrders?: number
+/** 后单未取消订纸工单的部件 id（算同部件冲突用） */
+sourcePaperComponentIds?: string[]
+/** 保留单未取消订纸工单的部件 id */
+targetPaperComponentIds?: string[]
 }
 
 export const MERGEABLE_STATUSES = new Set([
@@ -152,7 +160,7 @@ if (d.shipments > 0) blockers.push('已有发货批次，不能合并；请先�
 if (d.invoices > 0) blockers.push('已开票，不能合并')
 if (d.paymentAllocations > 0) blockers.push('已有付款核销分配到订单，不能合并')
 if (d.subContracts > 0)
-warnings.push(`后单已有 ${d.subContracts} 个子订单，确认后一并迁移到保留单`)
+warnings.push(`后单已有 ${d.subContracts} 个子订单，确认后同供应商同游戏的合并为一张、其余迁移到保留单`)
 if (d.paperOrders > 0)
 warnings.push(`后单已有 ${d.paperOrders} 张订纸工单关联，确认后一并迁移`)
 if (d.files > 0) warnings.push(`后单 ${d.files} 份文稿将迁移到保留单（按游戏/部件归属不变）`)
@@ -231,6 +239,17 @@ mergedItems.push(item)
 }
 }
 
+// 同部件两单都有未取消订纸工单（套数相加映射到同一部件）：
+// 唯一索引只允许一张，执行时保留单工单标过期刷新、后单工单作废留痕。
+const targetPaperComps = new Set(d.targetPaperComponentIds ?? [])
+const paperConflicts = (d.sourcePaperComponentIds ?? []).filter((cid) =>
+targetPaperComps.has(componentIdMap[cid] ?? cid),
+)
+if (paperConflicts.length > 0)
+warnings.push(
+`两单同部件都有订纸工单（${paperConflicts.length} 张冲突）：合并为保留单一张汇总工单、标过期按合并后总套数刷新数量，另一张作废留痕（不删）说明来源，请合并后核对订纸数量`,
+)
+
 let totalAmount: number | null = null
 if (target.totalAmount!= null && source.totalAmount!= null) {
 totalAmount = Math.round((target.totalAmount + source.totalAmount) * 100) / 100
@@ -273,4 +292,232 @@ totalAmount,
 expectedShipDate,
 notes: noteParts.join('\n'),
 }
+}
+
+/** 子订单（定制工单）快照：订单合并时同供应商同游戏的自动合并为一张 */
+export type MergeSubContractItem = {
+  componentId: string
+  allocatedQuantity: number
+  unitPriceIncTax: number | null
+  notes?: string | null
+}
+
+export type MergeSubContract = {
+  id: string
+  code: string
+  supplierId: string
+  supplierName?: string | null
+  status: string
+  amount: number | null
+  currency: string
+  expectedDelivery: string | null
+  notes?: string | null
+  items: MergeSubContractItem[]
+}
+
+export type SubContractMergePair = {
+  targetId: string
+  targetCode: string
+  sourceId: string
+  sourceCode: string
+  supplierName: string
+  /** 合并后分配行（同部件套数相加） */
+  mergedItems: MergeSubContractItem[]
+  /** 合并后金额：全行有单价按单价重算，否则两单金额相加，一单为空则留空 */
+  amount: number | null
+  currency: string
+  /** 合并后状态：取更靠后的进度（已确认不回退草稿） */
+  status: string
+  expectedDelivery: string | null
+  note: string
+}
+
+export type SubContractMergePlan = {
+  pairs: SubContractMergePair[]
+  /** 不合并、只迁移到保留单的后单子订单 id */
+  migratedSourceIds: string[]
+  warnings: string[]
+  /** 清单展示行：哪些合并、数量金额变化、哪些只迁移 */
+  lines: string[]
+}
+
+const SUB_STATUS_RANK: Record<string, number> = {
+  draft: 0,
+  issued: 1,
+  in_production: 2,
+  qc: 3,
+  delivered: 4,
+}
+export const SUB_STATUS_LABELS: Record<string, string> = {
+  draft: '草稿',
+  issued: '已确认下发',
+  in_production: '生产中',
+  qc: '质检',
+  delivered: '已交付',
+  cancelled: '已取消',
+}
+
+/**
+ * 子订单合并计划（纯逻辑）：
+ * - 同供应商、同币种、分配涉及同一游戏（部件映射后重叠或同游戏名）→ 合并为一张；
+ *   同部件分配套数相加，金额全行有单价时按单价重算。
+ * - 同部件单价不同（含一单一价一单未填）默认不混算：保留两张、后单迁移并警告。
+ * - 任一已交付不合并（数量已交付不能再往上加），只迁移并警告。
+ * - 不同供应商/不同游戏/候选不唯一 → 不合并，只迁移到保留单。
+ */
+export function planSubContractMerge(
+  targetSubs: MergeSubContract[],
+  sourceSubs: MergeSubContract[],
+  componentIdMap: Record<string, string>,
+  componentProduct: Record<string, string>,
+): SubContractMergePlan {
+  const pairs: SubContractMergePair[] = []
+  const migratedSourceIds: string[] = []
+  const warnings: string[] = []
+  const lines: string[] = []
+  // 目标子订单的当前合并后状态（多个后单子订单可并入同一张）
+  const targetState = new Map(
+    targetSubs
+      .filter((s) => s.status !== 'cancelled')
+      .map((s) => [s.id, { sub: s, items: s.items.map((i) => ({ ...i })), amount: s.amount, status: s.status, expectedDelivery: s.expectedDelivery }]),
+  )
+  const gamesOfSub = (items: MergeSubContractItem[], mapped: boolean) =>
+    new Set(
+      items
+        .map((i) => componentProduct[mapped ? (componentIdMap[i.componentId] ?? i.componentId) : i.componentId])
+        .filter(Boolean),
+    )
+
+  for (const src of sourceSubs) {
+    if (src.status === 'cancelled') continue
+    const srcItems = src.items.map((i) => ({
+      ...i,
+      componentId: componentIdMap[i.componentId] ?? i.componentId,
+    }))
+    const srcGames = gamesOfSub(src.items, true)
+    const candidates = [...targetState.values()].filter(
+      (t) => t.sub.supplierId === src.supplierId,
+    )
+    const scored = candidates
+      .map((t) => {
+        const overlap = srcItems.filter((i) =>
+          t.items.some((ti) => ti.componentId === i.componentId),
+        ).length
+        const sameGame = [...gamesOfSub(t.items, false)].some((g) => srcGames.has(g))
+        return { t, overlap, sameGame }
+      })
+      .filter((c) => c.overlap > 0 || c.sameGame)
+      .sort((a, b) => b.overlap - a.overlap)
+
+    const migrate = (reason: string) => {
+      migratedSourceIds.push(src.id)
+      lines.push(`子订单 ${src.code}（${src.supplierName ?? '供应商'}）不合并，迁移到保留单：${reason}`)
+    }
+    if (scored.length === 0) {
+      migrate(
+        candidates.length === 0
+          ? '保留单没有同供应商子订单'
+          : '与保留单同供应商子订单不是同一游戏/部件',
+      )
+      continue
+    }
+    if (scored.length > 1 && scored[0].overlap === scored[1].overlap && scored[0].overlap === 0) {
+      warnings.push(
+        `子订单 ${src.code} 同供应商同游戏候选不唯一，为免并错不自动合并，迁移后请人工核对`,
+      )
+      migrate('同供应商同游戏候选不唯一')
+      continue
+    }
+    const { t } = scored[0]
+    const tgt = t.sub
+    if (tgt.currency !== src.currency) {
+      warnings.push(`子订单 ${src.code} 与 ${tgt.code} 币种不同（${src.currency} / ${tgt.currency}），不合并、只迁移`)
+      migrate('币种不同')
+      continue
+    }
+    if (t.status === 'delivered' || src.status === 'delivered') {
+      warnings.push(`子订单 ${src.code} 与 ${tgt.code} 有一张已交付，已交付数量不能再合并相加，不合并、只迁移`)
+      migrate('有一张已交付')
+      continue
+    }
+    // 同部件单价核对：不同（含一填一未填）默认不混算
+    const priceConflicts: string[] = []
+    for (const si of srcItems) {
+      const ti = t.items.find((x) => x.componentId === si.componentId)
+      if (ti && ti.unitPriceIncTax !== si.unitPriceIncTax) {
+        priceConflicts.push(
+          `${componentProduct[si.componentId] ?? si.componentId} 单价 ${ti.unitPriceIncTax ?? '未填'} vs ${si.unitPriceIncTax ?? '未填'}`,
+        )
+      }
+    }
+    if (priceConflicts.length > 0) {
+      warnings.push(
+        `子订单 ${src.code} 与 ${tgt.code} 同部件单价不同（${priceConflicts.join('；')}），默认不混算，保留两张、后单迁移，请核对单价后人工处理`,
+      )
+      migrate('同部件单价不同')
+      continue
+    }
+
+    const mergedItems = t.items.map((i) => ({ ...i }))
+    const qtyNotes: string[] = []
+    for (const si of srcItems) {
+      const ti = mergedItems.find((x) => x.componentId === si.componentId)
+      if (ti) {
+        qtyNotes.push(
+          `${componentProduct[si.componentId] ?? '部件'} ${ti.allocatedQuantity} + ${si.allocatedQuantity} = ${ti.allocatedQuantity + si.allocatedQuantity} 套`,
+        )
+        ti.allocatedQuantity += si.allocatedQuantity
+        if (si.notes && si.notes !== ti.notes)
+          ti.notes = [ti.notes, si.notes].filter(Boolean).join('；')
+      } else {
+        mergedItems.push({ ...si })
+        qtyNotes.push(`${componentProduct[si.componentId] ?? '部件'} 新增分配 ${si.allocatedQuantity} 套`)
+      }
+    }
+    let amount: number | null
+    if (mergedItems.every((i) => i.unitPriceIncTax != null)) {
+      amount =
+        Math.round(
+          mergedItems.reduce((s, i) => s + i.allocatedQuantity * (i.unitPriceIncTax ?? 0), 0) * 100,
+        ) / 100
+    } else if (t.amount != null && src.amount != null) {
+      amount = Math.round((t.amount + src.amount) * 100) / 100
+    } else {
+      amount = null
+      warnings.push(`子订单 ${tgt.code} 合并后金额留空（有一张金额未填且分配行单价不全），请合并后核对补填`)
+    }
+    const status =
+      (SUB_STATUS_RANK[src.status] ?? 0) > (SUB_STATUS_RANK[t.status] ?? 0)
+        ? src.status
+        : t.status
+    const dates = [t.expectedDelivery, src.expectedDelivery].filter(Boolean) as string[]
+    const expectedDelivery = dates.length ? dates.sort()[0] : null
+    const note =
+      `子订单合并：${src.code} 并入 ${tgt.code}（${src.supplierName ?? tgt.supplierName ?? '同供应商'}），` +
+      `${qtyNotes.join('；')}；金额 ${t.amount ?? '—'} + ${src.amount ?? '—'} → ${amount ?? '留空待核对'} ${src.currency}；` +
+      `状态保留「${SUB_STATUS_LABELS[status] ?? status}」` +
+      (t.status !== src.status
+        ? `（${SUB_STATUS_LABELS[t.status] ?? t.status} + ${SUB_STATUS_LABELS[src.status] ?? src.status}，确认记录保留）`
+        : '') +
+      `；合同草稿按合并后数量金额重新生成，${src.code} 作废留痕不可拆回`
+    pairs.push({
+      targetId: tgt.id,
+      targetCode: tgt.code,
+      sourceId: src.id,
+      sourceCode: src.code,
+      supplierName: src.supplierName ?? tgt.supplierName ?? '',
+      mergedItems,
+      amount,
+      currency: src.currency,
+      status,
+      expectedDelivery,
+      note,
+    })
+    lines.push(note)
+    t.items = mergedItems
+    t.amount = amount
+    t.status = status
+    t.expectedDelivery = expectedDelivery
+  }
+  return { pairs, migratedSourceIds, warnings, lines }
 }
