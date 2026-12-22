@@ -117,6 +117,6 @@ describe('订单地铁流程图推导', () => {
     expect(page).toContain('<OrderMetroProgress stations={metroStations} />')
     expect(page.indexOf('OrderMetroProgress stations')).toBeLessThan(page.indexOf('<SummaryCards'))
     expect(comp).toContain('overflow-x-auto')
-    expect(comp).toContain('min-w-[760px]')
+    expect(comp).toContain('min-w-[900px]')
   })
 })

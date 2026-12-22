@@ -146,24 +146,24 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   })
 
   return (
-    <main className="mx-auto w-full max-w-6xl px-4 py-6 md:px-8 space-y-6">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <p className="text-xs text-muted-foreground mb-1">
+    <main className="mx-auto w-full min-w-0 max-w-6xl space-y-4 px-3 py-4 sm:space-y-6 sm:px-4 sm:py-6 md:px-8">
+      <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between md:gap-4">
+        <div className="min-w-0 w-full md:w-auto">
+          <p className="mb-1 flex flex-wrap items-center text-xs text-muted-foreground">
             <Link href="/orders" className="hover:text-foreground hover:underline">
               订单
             </Link>
             <span className="mx-1.5 text-border">/</span>
-            <span className="font-mono">{order.code}</span>
+            <span className="font-mono whitespace-nowrap">{order.code}</span>
           </p>
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl font-semibold tracking-tight">{order.title}</h1>
+            <h1 className="min-w-0 break-words text-xl font-semibold tracking-tight sm:text-2xl">{order.title}</h1>
             <Badge variant={orderStatusBadgeVariant(order.status as OrderStatus)}>
               {ORDER_STATUS_LABELS[order.status as OrderStatus]}
             </Badge>
           </div>
-          <p className="text-sm text-muted-foreground mt-1">
-            <span className="font-mono text-xs">{order.customerCode}</span>
+          <p className="mt-1 break-words text-sm text-muted-foreground">
+            <span className="font-mono text-xs break-all">{order.customerCode}</span>
             <span className="mx-1">·</span>
             {order.customerName}
             {order.poNumber && (
@@ -180,7 +180,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             )}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="grid w-full grid-cols-2 gap-2 [&>button]:w-full [&>div]:col-span-2 sm:flex sm:flex-wrap sm:items-center md:w-auto md:shrink-0 sm:[&>button]:w-auto sm:[&>div]:col-span-1">
           {order.status === 'draft' && (
             <Button variant="outline" size="sm" asChild>
               <Link href={`/orders/${order.id}/edit`}>编辑订单</Link>
@@ -300,7 +300,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                   )}
                 </span>
               </div>
-              <Table>
+              <p className="mb-1 text-[11px] text-muted-foreground sm:hidden">表格可左右滑动查看全部列 →</p>
+              <Table className="min-w-[640px]">
                 <TableHeader>
                   <TableRow>
                     <TableHead>配件</TableHead>
@@ -353,7 +354,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         </CardContent>
       </Card>
 
-      <div className="grid gap-6 md:grid-cols-2">
+      <div className="grid min-w-0 gap-4 md:grid-cols-2 md:gap-6">
         <Card id="subcontracts" className="scroll-mt-20">
           <CardHeader>
             <CardTitle className="text-base">子合同 ({order.subContracts.length})</CardTitle>
@@ -426,8 +427,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               <ul className="space-y-3">
                 {order.shipments.map((s) => (
                   <li key={s.id} className="border rounded-md p-3">
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-2">
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+                      <div className="flex flex-wrap items-center gap-2">
                         <Badge variant="outline">批次 {s.batchNo}</Badge>
                         <span className="font-mono text-xs">{s.code}</span>
                         <Badge variant="secondary">{s.status}</Badge>
@@ -551,7 +552,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
 function SummaryCards({ order }: { order: Awaited<ReturnType<typeof getOrder>> }) {
   if (!order) return null
   return (
-    <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+    <div className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-4">
       <SummaryCard label="配件种类" value={String(order.itemCount)} />
       <SummaryCard label="总套数" value={`${order.totalSets.toLocaleString()} 套`} />
       <SummaryCard
@@ -578,9 +579,9 @@ function SummaryCards({ order }: { order: Awaited<ReturnType<typeof getOrder>> }
 function SummaryCard({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
     <Card>
-      <CardContent className="py-4">
+      <CardContent className="px-4 py-3 sm:px-6 sm:py-4">
         <div className="text-xs text-muted-foreground">{label}</div>
-        <div className="text-2xl font-semibold tracking-tight mt-1">{value}</div>
+        <div className="mt-1 break-words text-xl font-semibold tracking-tight sm:text-2xl">{value}</div>
         {sub && <div className="text-xs text-muted-foreground mt-1">{sub}</div>}
       </CardContent>
     </Card>

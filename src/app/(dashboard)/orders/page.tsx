@@ -134,8 +134,8 @@ export default async function OrdersListPage(props: {
   if (filter.progressAlert) activeFilters.push('进度异常=' + ({overdue:'已逾期',due3:'3天内交期',stuck7:'卡住超7天',missing_artwork:'缺印刷稿',unpaid:'未收款'} as const)[filter.progressAlert])
 
   return (
-    <main className="mx-auto w-full max-w-6xl px-4 py-6 md:px-8 space-y-6">
-      <div className="flex items-center justify-between gap-4">
+    <main className="mx-auto w-full min-w-0 max-w-6xl space-y-4 px-3 py-4 sm:space-y-6 sm:px-4 sm:py-6 md:px-8">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
         <div className="min-w-0">
           <h1 className="text-2xl font-semibold tracking-tight">订单列表</h1>
           <p className="text-sm text-muted-foreground">
@@ -160,7 +160,7 @@ export default async function OrdersListPage(props: {
             )}
           </p>
         </div>
-        <div className="flex gap-2"><Button variant="outline" asChild><Link href="/sample-orders/new">新建打样单</Link></Button>
+        <div className="grid w-full grid-cols-2 gap-2 [&>a]:w-full sm:flex sm:w-auto sm:[&>a]:w-auto"><Button variant="outline" asChild><Link href="/sample-orders/new">新建打样单</Link></Button>
         <Button asChild>
           <Link href="/orders/new">
             <Plus className="size-4" /> 新建订单
@@ -170,7 +170,7 @@ export default async function OrdersListPage(props: {
 
       <form method="get" action="/orders" className="flex flex-wrap items-center gap-2">
         {initialView === 'mindmap' && <input type="hidden" name="view" value="mindmap" />}
-        <div className="relative min-w-60 flex-1 max-w-md">
+        <div className="relative w-full min-w-0 flex-1 sm:min-w-60 sm:max-w-md">
           <Search className="size-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
           <Input
             name="q"
@@ -184,7 +184,7 @@ export default async function OrdersListPage(props: {
           name="from"
           defaultValue={filter.createdFrom ?? ''}
           aria-label="下单开始日期"
-          className="w-36"
+          className="min-w-0 flex-1 sm:w-36 sm:flex-none"
         />
         <span className="text-xs text-muted-foreground">至</span>
         <Input
@@ -192,7 +192,7 @@ export default async function OrdersListPage(props: {
           name="to"
           defaultValue={filter.createdTo ?? ''}
           aria-label="下单结束日期"
-          className="w-36"
+          className="min-w-0 flex-1 sm:w-36 sm:flex-none"
         />
         <label className="flex items-center gap-1.5 text-sm text-muted-foreground">
           <input type="checkbox" name="showAll" value="1" defaultChecked={filter.showAll} className="size-4" />
@@ -255,7 +255,9 @@ export default async function OrdersListPage(props: {
               暂无订单。点击 “新建订单” 创建第一个订单。
             </div>
           ) : (
-            <Table>
+            <>
+            <p className="mb-1 text-[11px] text-muted-foreground sm:hidden">表格可左右滑动查看全部列 →</p>
+            <Table className="min-w-[860px]">
               <TableHeader>
                 <TableRow>
                   <TableHead>订单号</TableHead>
@@ -319,6 +321,7 @@ export default async function OrdersListPage(props: {
                 })}
               </TableBody>
             </Table>
+            </>
           )}
         </CardContent>
       </Card>

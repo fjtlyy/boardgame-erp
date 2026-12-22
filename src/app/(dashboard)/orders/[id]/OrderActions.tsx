@@ -49,11 +49,11 @@ export function OrderActions({
   const canShip = hasUnshipped && ORDER_STATUSES_ALLOW_SHIPMENT.has(orderStatus)
 
   return (
-    <div className="flex items-center gap-2">
-      <Button variant="outline" onClick={() => setSplitOpen(true)} disabled={!canSplit}>
+    <div className="flex w-full items-center gap-2 sm:w-auto">
+      <Button variant="outline" className="flex-1 sm:flex-none" onClick={() => setSplitOpen(true)} disabled={!canSplit}>
         <Split className="size-4" /> 拆单
       </Button>
-      <Button onClick={() => setShipOpen(true)} disabled={!canShip}>
+      <Button className="flex-1 sm:flex-none" onClick={() => setShipOpen(true)} disabled={!canShip}>
         <Truck className="size-4" /> 新建发货批次
       </Button>
 

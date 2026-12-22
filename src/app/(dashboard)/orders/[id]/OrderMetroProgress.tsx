@@ -41,14 +41,15 @@ const STATE_STYLE: Record<
 export function OrderMetroProgress({ stations }: { stations: MetroStation[] }) {
   return (
     <Card aria-label="订单流程进度">
-      <CardContent className="py-4">
-        <div className="overflow-x-auto pb-1">
-          <ol className="flex min-w-[760px]">
+      <CardContent className="px-3 py-4 sm:px-6">
+        <p className="mb-2 text-center text-[11px] text-muted-foreground sm:hidden">← 左右滑动查看全部 9 站 →</p>
+        <div className="snap-x overflow-x-auto pb-2">
+          <ol className="flex min-w-[900px] px-2">
             {stations.map((s, i) => {
               const st = STATE_STYLE[s.state]
               const prevDone = i > 0 && stations[i - 1].state === 'done'
               return (
-                <li key={s.key} className="relative flex-1">
+                <li key={s.key} className="relative min-w-[100px] flex-1 snap-center">
                   {i > 0 && (
                     <span
                       aria-hidden
@@ -57,7 +58,7 @@ export function OrderMetroProgress({ stations }: { stations: MetroStation[] }) {
                   )}
                   <Link
                     href={s.href}
-                    className="relative flex flex-col items-center gap-1 px-1 text-center group"
+                    className="group relative flex flex-col items-center gap-1 px-1.5 text-center"
                     aria-current={s.state === 'current' ? 'step' : undefined}
                     title={`${s.label}：${s.note}（点击前往）`}
                   >
@@ -72,8 +73,8 @@ export function OrderMetroProgress({ stations }: { stations: MetroStation[] }) {
                         i + 1
                       )}
                     </span>
-                    <span className={`text-xs whitespace-nowrap ${st.label}`}>{s.label}</span>
-                    <span className={`text-[11px] leading-tight ${st.note}`}>{s.note}</span>
+                    <span className={`text-xs leading-tight break-keep ${st.label}`}>{s.label}</span>
+                    <span className={`w-full text-[11px] leading-tight break-words ${st.note}`}>{s.note}</span>
                   </Link>
                 </li>
               )
