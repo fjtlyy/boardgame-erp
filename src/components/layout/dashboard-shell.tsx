@@ -104,7 +104,12 @@ export function DashboardShell({
           <ModeToggle />
         </header>
 
-        <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto pb-8 print:overflow-visible">{children}</div>
+        <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto pb-8 print:overflow-visible">
+          {children}
+          <footer className="px-4 pt-2 text-center text-xs text-muted-foreground print:hidden">
+            © 2026 宁波皓驰进出口贸易有限公司
+          </footer>
+        </div>
       </div>
       <React.Suspense fallback={null}>
         <GlobalAssistant isAdmin={Boolean(isAdmin)} />

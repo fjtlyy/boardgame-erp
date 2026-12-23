@@ -2,6 +2,8 @@
   "name": "boardgame-erp",
   "version": "1.3.0",
   "private": true,
+  "author": "宁波皓驰进出口贸易有限公司 (Ningbo HaoChi Import & Export Trading Co., Ltd.) <https://www.haochitrading.com/>",
+  "license": "UNLICENSED",
   "scripts": {
     "dev": "next dev --webpack",
     "dev:turbo": "next dev --turbopack",

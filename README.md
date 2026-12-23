@@ -1,5 +1,7 @@
 # 桌游 ERP（boardgame-erp）
 
+© 2026 宁波皓驰进出口贸易有限公司（Ningbo HaoChi Import & Export Trading Co., Ltd.）· [www.haochitrading.com](https://www.haochitrading.com/)
+
 当前版本：**v1.3.0**（2026-12-18 报价与利润新增中国银行现汇买入价一键同步与每日自动同步，功能清单见 [CHANGELOG.md](CHANGELOG.md)）。
 
 Next.js 16 + PostgreSQL：订单、BOM、拆单、分批发货。
@@ -125,6 +127,6 @@ sudo DB_USER=erp_app DB_NAME=postgres deploy/install-pg-backup.sh
 
 - Next.js 16（App Router）、React 19、Tailwind 4、Zod、PostgreSQL（`pg`）、会话 cookie（`jose` + bcrypt）。
 
-## 许可
+## 版权
 
-Private（`package.json`）。
+Copyright © 2026 宁波皓驰进出口贸易有限公司（Ningbo HaoChi Import & Export Trading Co., Ltd.）。保留所有权利，未经书面许可不得复制、修改、分发或商用，详见 [LICENSE](LICENSE)。

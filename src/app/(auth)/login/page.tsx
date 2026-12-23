@@ -89,6 +89,9 @@ export default async function LoginPage(props: {
             </form>
           </CardContent>
         </Card>
+        <p className="mt-4 text-center text-xs text-muted-foreground">
+          © 2026 宁波皓驰进出口贸易有限公司
+        </p>
       </div>
     </main>
   )
