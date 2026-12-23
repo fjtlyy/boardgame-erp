@@ -3,6 +3,7 @@
 import { z } from 'zod'
 
 import { query, withTransaction } from '@/lib/db'
+import { dbConstraintMessage } from '@/lib/db-error-messages'
 import {
   MERGEABLE_STATUSES,
   pickMergeTarget,
@@ -501,7 +502,8 @@ export async function executeOrderMerge(
 
     await syncOrderProjectionInTx(client, target.id)
 
-    // 子订单迁移（含部件指针重映射）
+    // 子订单迁移（含部件指针重映射）。父子两表 order_id 同事务内一起
+    // 换、中间态必然不一致，靠复合 FK 延迟到提交校验最终态（迁移 0074）。
     await client.query('UPDATE erp.sub_contracts SET order_id = $1 WHERE order_id = $2', [
       target.id,
       source.id,
@@ -725,6 +727,15 @@ export async function executeOrderMerge(
       'UPDATE erp.order_file_annotations SET order_id = $1 WHERE order_id = $2',
       [target.id, source.id],
     )
+    // 引用了已迁移文稿的来源指针跟随文稿新归属（复合 FK
+    // fk_of_source_file_order 要求 source_order_id 与来源文稿所在
+    // 订单一致；0074 起延迟到提交校验，这里把最终态补齐）。
+    await client.query(
+      `UPDATE erp.order_files SET source_order_id = $1
+        WHERE source_order_id = $2
+          AND source_file_id IN (SELECT id FROM erp.order_files WHERE order_id = $1)`,
+      [target.id, source.id],
+    )
 
     // 图稿冲突选择：未选中的当前版降为历史版（is_current=false，
     // version_status 不动、不删除）；选后单图稿只设当前版，
@@ -850,11 +861,28 @@ export async function executeOrderMerge(
       }
     }
 
-    // 其他指针：进项发票匹配、刀线项目、打样单关联一并指向保留单
-    await client.query('UPDATE erp.incoming_invoices SET order_id = $1 WHERE order_id = $2', [
-      target.id,
-      source.id,
-    ])
+    // 其他指针：进项发票匹配、刀线项目、打样单关联一并指向保留单。
+    // 进项发票若挂着后单的发货批次（合并只挡未取消批次，挂已取消批次
+    // 的发票仍可能存在）：批次不随合并迁移，发票改指保留单后批次链接
+    // 与订单归属不一致（fk_ii_shipment_order），须解除链接并留痕计数。
+    const clearedInvoiceLinks = await client.query(
+      `SELECT count(*)::int AS n FROM erp.incoming_invoices
+        WHERE order_id = $1
+          AND shipment_id IN (SELECT id FROM erp.shipments WHERE order_id = $1)`,
+      [source.id],
+    )
+    const incomingInvoiceShipmentLinksCleared = Number(
+      (clearedInvoiceLinks.rows[0] as { n: number } | undefined)?.n ?? 0,
+    )
+    await client.query(
+      `UPDATE erp.incoming_invoices
+          SET order_id = $1,
+              shipment_id = CASE
+                WHEN shipment_id IN (SELECT id FROM erp.shipments WHERE order_id = $2)
+                THEN NULL ELSE shipment_id END
+        WHERE order_id = $2`,
+      [target.id, source.id],
+    )
     await client.query('UPDATE erp.dieline_projects SET order_id = $1 WHERE order_id = $2', [
       target.id,
       source.id,
@@ -913,6 +941,7 @@ export async function executeOrderMerge(
         allocationTopUps: subContractPlan.allocationTopUps.map(
           (x) => `${x.subCode} ${x.from}→${x.to}套`,
         ),
+        incomingInvoiceShipmentLinksCleared,
       },
     })
     await recordEntityAudit(client, {
@@ -939,9 +968,13 @@ export async function executeOrderMerge(
     // 事务已回滚、两单未动；把原因明确回给界面，不静默吞错
     console.error('executeOrderMerge failed', e)
     const msg = e instanceof Error ? e.message : String(e)
-    const friendly = msg.includes('uq_paper_orders_order_component_active')
-      ? '合并失败：两单同部件都有订纸工单且迁移冲突，两单未做任何改动。请刷新后重试，仍失败请把这条提示发给管理员'
-      : `合并失败，两单未做任何改动：${msg}`
+    // 已知结构一致性约束走中文映射，不把英文原文/表名抛给用户
+    const constraintMessage = dbConstraintMessage(e)
+    const friendly = constraintMessage
+      ? `合并失败，两单未做任何改动：${constraintMessage}`
+      : msg.includes('uq_paper_orders_order_component_active')
+        ? '合并失败：两单同部件都有订纸工单且迁移冲突，两单未做任何改动。请刷新后重试，仍失败请把这条提示发给管理员'
+        : `合并失败，两单未做任何改动：${msg}`
     return { ok: false, error: friendly }
   }
 }
