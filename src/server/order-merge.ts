@@ -9,9 +9,13 @@ import {
   planOrderMerge,
   planMergedQuantityRepair,
   planSubContractMerge,
+  type ExchangeRateInfo,
   type MergeDownstream,
+  type MergeFileSnapshot,
   type MergeItem,
   type MergeOrderSnapshot,
+  type MergeProblem,
+  type MergeResolutions,
   type MergeSubContract,
   type OrderMergePlan,
   type SubContractMergePlan,
@@ -246,10 +250,100 @@ export type MergePreview = {
   subContractPlan: SubContractMergePlan
   targetId: string
   sourceId: string
+  targetCode: string
+  sourceCode: string
   currency: string
+  targetCurrency: string
+  sourceCurrency: string
   targetAmount: number | null
   sourceAmount: number | null
   downstream: MergeDownstream
+  exchangeRates: ExchangeRateInfo[]
+}
+
+/** 最新汇率（每币种取最近一条；CNY 恒为 1 不入表） */
+async function loadExchangeRates(runner: Runner): Promise<ExchangeRateInfo[]> {
+  const r = await runner.query(
+    `SELECT DISTINCT ON (currency) currency, rate_to_cny::text AS rate_to_cny,
+            rate_date::text AS rate_date, note
+       FROM erp.exchange_rates ORDER BY currency, rate_date DESC`,
+  )
+  return (r.rows as Array<Record<string, unknown>>).map((row) => ({
+    currency: row.currency as string,
+    rateToCny: Number(row.rate_to_cny),
+    rateDate: row.rate_date as string,
+    note: (row.note as string | null) ?? null,
+  }))
+}
+
+/** 当前版文件快照（图稿冲突哈希比对用） */
+async function loadCurrentFiles(
+  runner: Runner,
+  orderId: string,
+): Promise<MergeFileSnapshot[]> {
+  const r = await runner.query(
+    `SELECT id, category, product_name, component_id, component_label,
+            component_type, file_name, version, is_current, version_status,
+            sha256, size_bytes, created_at, version_group_id
+       FROM erp.order_files
+      WHERE order_id = $1 AND is_current AND deleted_at IS NULL
+        AND category IN ('artwork', 'die', 'sample_photo', 'customer_confirm')`,
+    [orderId],
+  )
+  return (r.rows as Array<Record<string, unknown>>).map((row) => ({
+    id: row.id as string,
+    category: row.category as string,
+    productName: (row.product_name as string | null) ?? null,
+    componentId: (row.component_id as string | null) ?? null,
+    componentLabel: (row.component_label as string | null) ?? null,
+    componentType: (row.component_type as string | null) ?? null,
+    fileName: row.file_name as string,
+    version: Number(row.version),
+    isCurrent: Boolean(row.is_current),
+    versionStatus: (row.version_status as string | null) ?? null,
+    sha256: row.sha256 as string,
+    sizeBytes: Number(row.size_bytes),
+    createdAt: new Date(row.created_at as string).toISOString(),
+    versionGroupId: row.version_group_id as string,
+  }))
+}
+
+async function buildMergePlan(
+  runner: Runner,
+  target: MergeOrderSnapshot,
+  source: MergeOrderSnapshot,
+  combineSameGame: boolean,
+  resolutions?: MergeResolutions,
+) {
+  const downstream = await downstreamCounts(runner, target.id, source.id)
+  const exchangeRates = await loadExchangeRates(runner)
+  const plan = planOrderMerge(target, source, {
+    combineSameGame,
+    downstream,
+    resolutions,
+    exchangeRates,
+    targetFiles: await loadCurrentFiles(runner, target.id),
+    sourceFiles: await loadCurrentFiles(runner, source.id),
+  })
+  const subContractPlan = planSubContractMerge(
+    await loadSubContracts(runner, target.id),
+    await loadSubContracts(runner, source.id),
+    plan.componentIdMap,
+    componentProductMap(target, source, plan.componentIdMap),
+    combinedComponentSets(target, plan),
+  )
+  plan.warnings.push(...subContractPlan.warnings)
+  for (const w of subContractPlan.warnings)
+    plan.problems.push({
+      id: `warn:subcontract:${plan.problems.length}`,
+      kind: 'warning',
+      title: w,
+      detail: w,
+      suggestion: '不阻止合并；确认合并即按此说明处理（合并或迁移），作废留痕不删除。',
+      resolvable: false,
+      resolved: true,
+    })
+  return { plan, subContractPlan, downstream, exchangeRates }
 }
 
 async function loadPair(
@@ -275,6 +369,7 @@ export async function previewOrderMerge(input: {
   orderId: string
   otherOrderId: string
   combineSameGame: boolean
+  resolutions?: MergeResolutions
 }): Promise<{ ok: true; preview: MergePreview } | { ok: false; error: string }> {
   const admin = await getAdminUser()
   if (!admin) return { ok: false, error: '订单合并仅管理员可操作' }
@@ -282,19 +377,13 @@ export async function previewOrderMerge(input: {
   if (!pair) return { ok: false, error: '订单不存在或两单相同' }
   const target = toSnapshot(pair.target)
   const source = toSnapshot(pair.source)
-  const downstream = await downstreamCounts({ query }, target.id, source.id)
-  const plan = planOrderMerge(target, source, {
-    combineSameGame: input.combineSameGame,
-    downstream,
-  })
-  const subContractPlan = planSubContractMerge(
-    await loadSubContracts({ query }, target.id),
-    await loadSubContracts({ query }, source.id),
-    plan.componentIdMap,
-    componentProductMap(target, source, plan.componentIdMap),
-    combinedComponentSets(target, plan),
+  const { plan, subContractPlan, downstream, exchangeRates } = await buildMergePlan(
+    { query },
+    target,
+    source,
+    input.combineSameGame,
+    input.resolutions,
   )
-  plan.warnings.push(...subContractPlan.warnings)
   return {
     ok: true,
     preview: {
@@ -302,23 +391,48 @@ export async function previewOrderMerge(input: {
       subContractPlan,
       targetId: target.id,
       sourceId: source.id,
-      currency: target.currency,
+      targetCode: target.code,
+      sourceCode: source.code,
+      currency: plan.currency,
+      targetCurrency: target.currency,
+      sourceCurrency: source.currency,
       targetAmount: target.totalAmount,
       sourceAmount: source.totalAmount,
       downstream,
+      exchangeRates,
     },
   }
 }
+
+const ResolutionsSchema = z
+  .object({
+    currencyChoice: z.enum(['target', 'source', 'custom']).optional(),
+    customCurrency: z.string().trim().max(3).optional(),
+    manualRateToCny: z.number().positive().max(100000).nullable().optional(),
+    targetAmountFill: z.number().min(0).max(1e12).nullable().optional(),
+    sourceAmountFill: z.number().min(0).max(1e12).nullable().optional(),
+    finalAmountOverride: z.number().min(0).max(1e12).nullable().optional(),
+    specChoices: z
+      .record(z.string().max(200), z.enum(['target', 'source', 'separate']))
+      .optional(),
+    artworkChoices: z
+      .record(z.string().max(500), z.enum(['target', 'source', 'both']))
+      .optional(),
+    shipDateChoice: z.enum(['target', 'source', 'earlier']).optional(),
+    poChoice: z.enum(['target', 'source', 'both']).optional(),
+  })
+  .optional()
 
 const ExecuteSchema = z.object({
   orderId: z.string().uuid(),
   otherOrderId: z.string().uuid(),
   combineSameGame: z.boolean(),
+  resolutions: ResolutionsSchema,
 })
 
 export type ExecuteMergeResult =
   | { ok: true; targetId: string; targetCode: string; sourceCode: string; alreadyMerged: boolean }
-  | { ok: false; error: string; blockers?: string[] }
+  | { ok: false; error: string; blockers?: string[]; problems?: MergeProblem[] }
 
 export async function executeOrderMerge(
   input: z.input<typeof ExecuteSchema>,
@@ -327,7 +441,7 @@ export async function executeOrderMerge(
   if (!admin) return { ok: false, error: '订单合并仅管理员可操作' }
   const parsed = ExecuteSchema.safeParse(input)
   if (!parsed.success) return { ok: false, error: '参数不正确' }
-  const { orderId, otherOrderId, combineSameGame } = parsed.data
+  const { orderId, otherOrderId, combineSameGame, resolutions } = parsed.data
   if (orderId === otherOrderId) return { ok: false, error: '不能把订单与它自己合并' }
 
   try {
@@ -348,32 +462,40 @@ export async function executeOrderMerge(
       }
     }
 
-    const downstream = await downstreamCounts(client, target.id, source.id)
-    const plan = planOrderMerge(target, source, { combineSameGame, downstream })
+    // 服务端重新预览校验选择：弹窗打开后数据变化导致选择失效时
+    // 报具体原因且两单未改（事务未写任何数据）。
+    const { plan, subContractPlan } = await buildMergePlan(
+      client,
+      target,
+      source,
+      combineSameGame,
+      resolutions,
+    )
     if (!plan.ok) {
-      return { ok: false as const, error: plan.blockers[0], blockers: plan.blockers }
+      return {
+        ok: false as const,
+        error: `${plan.blockers[0]}（两单未做任何改动）`,
+        blockers: plan.blockers,
+        problems: plan.problems,
+      }
     }
     const map = plan.componentIdMap
-    const subContractPlan = planSubContractMerge(
-      await loadSubContracts(client, target.id),
-      await loadSubContracts(client, source.id),
-      map,
-      componentProductMap(target, source, map),
-      combinedComponentSets(target, plan),
-    )
 
-    // 目标单：部件/金额/交期/备注服务端按计划重算写入
+    // 目标单：部件/币种/金额/交期/PO/备注服务端按计划重算写入
+    // （金额按汇率复算，用户手改的最终金额为确认值，日志标明手改）
     await client.query(
       `UPDATE erp.orders
-          SET components = $2::jsonb, total_amount = $3,
-              expected_ship_date = $4::date, notes = $5
+          SET components = $2::jsonb, total_amount = $3, currency = $4,
+              expected_ship_date = $5::date, notes = $6, po_number = $7
         WHERE id = $1`,
       [
         target.id,
         JSON.stringify({ items: plan.mergedItems }),
         plan.totalAmount,
+        plan.currency,
         plan.expectedShipDate,
         plan.notes,
+        plan.poNumber,
       ],
     )
 
@@ -604,6 +726,43 @@ export async function executeOrderMerge(
       [target.id, source.id],
     )
 
+    // 图稿冲突选择：未选中的当前版降为历史版（is_current=false，
+    // version_status 不动、不删除）；选后单图稿只设当前版，
+    // 不冒充客户确认生产版，未确认的需客户确认后才能锁定。
+    for (const action of plan.artworkActions) {
+      if (action.choice === 'target') {
+        await client.query(
+          'UPDATE erp.order_files SET is_current = false WHERE id = ANY($1::uuid[])',
+          [action.sourceFileIds],
+        )
+      } else if (action.choice === 'source') {
+        await client.query(
+          'UPDATE erp.order_files SET is_current = false WHERE id = ANY($1::uuid[])',
+          [action.targetFileIds],
+        )
+        await client.query(
+          'UPDATE erp.order_files SET is_current = true WHERE id = ANY($1::uuid[])',
+          [action.sourceFileIds],
+        )
+      }
+      // both：产品已分两行，两版各自保持当前版
+      await recordEntityAudit(client, {
+        entityType: 'order',
+        entityId: target.id,
+        entityLabel: `${target.code} ${action.productName}`,
+        action: 'update',
+        actorId: admin.id,
+        orderId: target.id,
+        customerId: target.customerId,
+        before: {
+          artworkConflict: action.conflictId,
+          targetFileIds: action.targetFileIds,
+          sourceFileIds: action.sourceFileIds,
+        },
+        after: { artworkChoice: action.choice, note: action.note },
+      })
+    }
+
     // 订纸迁移：主关联 + 关联表；套数已变的标过期待刷新，不静默沿用旧数量
     const papers = await client.query(
       'SELECT id, code, status, component_id FROM erp.paper_orders WHERE order_id = $1',
@@ -733,15 +892,23 @@ export async function executeOrderMerge(
       customerId: target.customerId,
       before: {
         totalAmount: target.totalAmount,
+        currency: target.currency,
+        poNumber: target.poNumber,
         expectedShipDate: target.expectedShipDate,
         itemCount: target.items.length,
       },
       after: {
         totalAmount: plan.totalAmount,
+        currency: plan.currency,
+        poNumber: plan.poNumber,
         expectedShipDate: plan.expectedShipDate,
         itemCount: plan.mergedItems.length,
         mergedFromOrder: source.code,
         combineSameGame,
+        resolutions: resolutions ?? null,
+        resolutionSummary: plan.resolutionSummary,
+        amountCalc: plan.amountCalc,
+        artworkActions: plan.artworkActions,
         subContractMerges: subContractPlan.pairs.map((x) => `${x.sourceCode}→${x.targetCode}`),
         allocationTopUps: subContractPlan.allocationTopUps.map(
           (x) => `${x.subCode} ${x.from}→${x.to}套`,

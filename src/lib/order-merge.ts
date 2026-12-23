@@ -88,8 +88,116 @@ mergedItems: MergeItem[]
 /** 后单部件 id → 合并后部件 id（相加时指向目标部件，改 id 时指向新 id） */
 componentIdMap: Record<string, string>
 totalAmount: number | null
+/** 合并后币种（币种冲突选定后为选定币种） */
+currency: string
+poNumber: string | null
 expectedShipDate: string | null
 notes: string | null
+/** 问题清单：有问题不直接关闭合并，逐项交给用户选择处理方式 */
+problems: MergeProblem[]
+amountCalc: MergeAmountCalc | null
+artworkActions: MergeArtworkAction[]
+/** 每项选择的说明（写操作日志） */
+resolutionSummary: string[]
+}
+
+/** 汇率（折人民币；CNY 恒为 1） */
+export type ExchangeRateInfo = {
+currency: string
+rateToCny: number
+rateDate: string
+note?: string | null
+}
+
+/** 合并时当前版文件快照（图稿冲突比对用） */
+export type MergeFileSnapshot = {
+id: string
+category: string
+productName: string | null
+componentId: string | null
+componentLabel: string | null
+componentType: string | null
+fileName: string
+version: number
+isCurrent: boolean
+versionStatus: string | null
+sha256: string
+sizeBytes: number
+createdAt: string
+versionGroupId: string
+}
+
+/** 用户在问题弹窗里的选择（结构化传服务端，服务端重新预览校验） */
+export type MergeResolutions = {
+currencyChoice?: 'target' | 'source' | 'custom'
+customCurrency?: string
+/** 指定币种无系统汇率时手填的折人民币汇率 */
+manualRateToCny?: number | null
+/** 金额为空的单补填金额（按该单原币种；明确确认 0 填 0） */
+targetAmountFill?: number | null
+sourceAmountFill?: number | null
+/** 用户修改的合并后最终金额（确认值，日志标明手改） */
+finalAmountOverride?: number | null
+specChoices?: Record<string, 'target' | 'source' | 'separate'>
+artworkChoices?: Record<string, 'target' | 'source' | 'both'>
+shipDateChoice?: 'target' | 'source' | 'earlier'
+poChoice?: 'target' | 'source' | 'both'
+}
+
+export type MergeSpecDiff = {
+componentLabel: string
+field: string
+label: string
+targetValue: string
+sourceValue: string
+}
+
+export type MergeArtworkConflict = {
+id: string
+gameKey: string
+productName: string
+category: string
+categoryLabel: string
+componentLabel: string
+targetFiles: MergeFileSnapshot[]
+sourceFiles: MergeFileSnapshot[]
+}
+
+export type MergeArtworkAction = {
+conflictId: string
+choice: 'target' | 'source' | 'both'
+productName: string
+category: string
+targetFileIds: string[]
+sourceFileIds: string[]
+note: string
+}
+
+export type MergeAmountCalc = {
+currency: string
+targetAmount: number
+sourceAmount: number
+targetConverted: number
+sourceConverted: number
+systemTotal: number
+finalTotal: number
+manualOverride: boolean
+lines: string[]
+ratesUsed: ExchangeRateInfo[]
+}
+
+export type MergeProblem = {
+id: string
+kind: 'hard' | 'currency' | 'amount' | 'spec' | 'artwork' | 'shipDate' | 'po' | 'warning'
+title: string
+detail: string
+suggestion: string
+/** 能否靠用户选择解决；false=必须先处理外部事项，确认禁用 */
+resolvable: boolean
+resolved: boolean
+gameKey?: string
+specDiffs?: MergeSpecDiff[]
+artwork?: MergeArtworkConflict
 }
 
 function groupSets(items: MergeItem[]): number | null {
@@ -137,43 +245,502 @@ return a.createdAt < b.createdAt? { target: a, source: b}: { target: b, source: 
 return a.code <= b.code? { target: a, source: b}: { target: b, source: a}
 }
 
+/** 规格字段中文标签（与配件表单配置一致；未收录字段原样展示键名） */
+export const MERGE_SPEC_FIELD_LABELS: Record<string, string> = {
+type: '部件种类',
+kindCode: '部件类型',
+alias: '配件别名',
+quantity: '每套数量',
+shape: '形状',
+sizeMm: '尺寸 (mm)',
+customShapeNote: '异形说明',
+paperType: '纸张类型',
+paperWeight: '克重 (gsm)',
+thicknessMm: '厚度 (mm)',
+colorMode: '印刷色',
+cardBackMode: '卡牌背面',
+spotColorCount: '专色数（每面）',
+finish: '表面工艺',
+roundedCorner: '圆角',
+cornerRadiusMm: '圆角半径',
+independentPack: '是否独立包装',
+packType: '包装方式',
+cardsPerPack: '每包数量',
+remark: '工艺/质量备注',
+boxType: '盒型',
+outerSizeMm: '外尺寸 (mm)',
+innerSizeMm: '内尺寸 (mm)',
+outerPaper: '外纸',
+innerCardboard: '芯纸/灰板',
+tinThicknessMm: '铁皮厚度 (mm)',
+tinPrintMethod: '印刷方式',
+kindLabel: '部件名称',
+fold: '折法',
+pages: '页数',
+hasInsert: '是否有内托',
+sku: 'SKU',
+}
+
+const SPEC_VALUE_LABELS: Record<string, string> = {
+same: '同一背面（通用牌背）',
+different: '不同背面',
+rect: '矩形',
+square: '正方形',
+round: '圆形',
+custom: '异形',
+card: '卡牌',
+box: '盒子',
+}
+
+export function formatMergeSpecValue(v: unknown): string {
+if (v == null || v === '') return '（未填）'
+if (typeof v === 'boolean') return v ? '是' : '否'
+if (typeof v === 'object') return JSON.stringify(v)
+const s = String(v)
+return SPEC_VALUE_LABELS[s] ?? s
+}
+
+function componentLabelOf(it: MergeItem): string {
+const alias = it.alias?.trim()
+if (alias) return alias
+const vAlias = typeof it.values?.alias === 'string' ? it.values.alias.trim() : ''
+if (vAlias) return vAlias
+return SPEC_VALUE_LABELS[it.type] ?? it.type
+}
+
+/** 两部件配对：种类+类型+别名优先，其次同种类 */
+function pairItems(
+targetItems: MergeItem[],
+sourceItems: MergeItem[],
+): Array<{ target: MergeItem | null; source: MergeItem | null }> {
+const pool = [...targetItems]
+const pairs: Array<{ target: MergeItem | null; source: MergeItem | null }> = []
+for (const s of sourceItems) {
+let idx = pool.findIndex(
+(t) => t.type === s.type && (t.kindCode ?? null) === (s.kindCode ?? null) && (t.alias ?? null) === (s.alias ?? null),
+)
+if (idx < 0) idx = pool.findIndex((t) => t.type === s.type && (t.kindCode ?? null) === (s.kindCode ?? null))
+if (idx < 0) idx = pool.findIndex((t) => t.type === s.type)
+if (idx >= 0) pairs.push({ target: pool.splice(idx, 1)[0], source: s })
+else pairs.push({ target: null, source: s })
+}
+for (const t of pool) pairs.push({ target: t, source: null })
+return pairs
+}
+
+/** 同一游戏规格逐字段差异（供弹窗差异表） */
+export function diffGameSpec(
+targetItems: MergeItem[],
+sourceItems: MergeItem[],
+): MergeSpecDiff[] {
+const diffs: MergeSpecDiff[] = []
+for (const { target: t, source: s } of pairItems(targetItems, sourceItems)) {
+if (!t || !s) {
+const only = (t ?? s)!
+diffs.push({
+componentLabel: componentLabelOf(only),
+field: '__component__',
+label: '部件构成',
+targetValue: t ? `有「${componentLabelOf(t)}」` : '无此部件',
+sourceValue: s ? `有「${componentLabelOf(s)}」` : '无此部件',
+})
+continue
+}
+const label = componentLabelOf(t)
+const fields: Array<[string, unknown, unknown]> = [
+['type', t.type, s.type],
+['kindCode', t.kindCode ?? null, s.kindCode ?? null],
+['alias', t.alias ?? null, s.alias ?? null],
+]
+const valueKeys = new Set([
+...Object.keys(t.values ?? {}),
+...Object.keys(s.values ?? {}),
+])
+valueKeys.delete('alias')
+for (const k of [...valueKeys].sort())
+fields.push([k, t.values?.[k] ?? null, s.values?.[k] ?? null])
+for (const [field, tv, sv] of fields) {
+if (JSON.stringify(tv) === JSON.stringify(sv)) continue
+diffs.push({
+componentLabel: label,
+field,
+label: MERGE_SPEC_FIELD_LABELS[field] ?? field,
+targetValue: formatMergeSpecValue(tv),
+sourceValue: formatMergeSpecValue(sv),
+})
+}
+}
+return diffs
+}
+
+export const MERGE_FILE_CATEGORY_LABELS: Record<string, string> = {
+artwork: '印刷稿件',
+die: '刀模',
+sample_photo: '打样稿件',
+customer_confirm: '客户确认',
+contract: '合同',
+other: '其他',
+}
+
+const ARTWORK_CONFLICT_CATEGORIES = new Set([
+'artwork',
+'die',
+'sample_photo',
+'customer_confirm',
+])
+
+/**
+ * 同一游戏同部件同类别当前版文件哈希比对：
+ * 两边都有当前版且哈希集合不同 → 冲突，交给用户选择用哪版。
+ */
+export function detectArtworkConflicts(
+targetFiles: MergeFileSnapshot[],
+sourceFiles: MergeFileSnapshot[],
+sharedGameKeys: Set<string>,
+): MergeArtworkConflict[] {
+const groupOf = (f: MergeFileSnapshot) => {
+const gameKey = f.productName?.trim() ? normalizeProductName(f.productName) : ''
+const compKey = `${f.componentType ?? ''}|${(f.componentLabel ?? '').trim().toLowerCase()}`
+return { gameKey, key: `${gameKey}|${compKey}|${f.category}` }
+}
+const groups = new Map<
+string,
+{ gameKey: string; target: MergeFileSnapshot[]; source: MergeFileSnapshot[] }
+>()
+const add = (files: MergeFileSnapshot[], side: 'target' | 'source') => {
+for (const f of files) {
+if (!f.isCurrent || !ARTWORK_CONFLICT_CATEGORIES.has(f.category)) continue
+const { gameKey, key } = groupOf(f)
+if (!gameKey || !sharedGameKeys.has(gameKey)) continue
+const g = groups.get(key) ?? { gameKey, target: [], source: [] }
+g[side].push(f)
+groups.set(key, g)
+}
+}
+add(targetFiles, 'target')
+add(sourceFiles, 'source')
+const conflicts: MergeArtworkConflict[] = []
+for (const [key, g] of groups) {
+if (g.target.length === 0 || g.source.length === 0) continue
+const tHashes = new Set(g.target.map((f) => f.sha256))
+const sHashes = new Set(g.source.map((f) => f.sha256))
+const same =
+tHashes.size === sHashes.size && [...tHashes].every((h) => sHashes.has(h))
+if (same) continue
+const sample = g.target[0]
+conflicts.push({
+id: `artwork:${key}`,
+gameKey: g.gameKey,
+productName: sample.productName ?? '（未命名游戏）',
+category: sample.category,
+categoryLabel: MERGE_FILE_CATEGORY_LABELS[sample.category] ?? sample.category,
+componentLabel: sample.componentLabel ?? sample.componentType ?? '部件',
+targetFiles: g.target,
+sourceFiles: g.source,
+})
+}
+return conflicts.sort((a, b) => a.id.localeCompare(b.id))
+}
+
+function round2(n: number): number {
+return Math.round(n * 100) / 100
+}
+
+/** 按折人民币汇率换算金额（CNY 恒为 1） */
+export function convertMergeAmount(
+amount: number,
+from: string,
+to: string,
+rates: Map<string, ExchangeRateInfo>,
+): number | null {
+if (from === to) return round2(amount)
+const rf = from === 'CNY' ? 1 : rates.get(from)?.rateToCny
+const rt = to === 'CNY' ? 1 : rates.get(to)?.rateToCny
+if (!rf || !rt || rf <= 0 || rt <= 0) return null
+return round2((amount * rf) / rt)
+}
+
 export function planOrderMerge(
 target: MergeOrderSnapshot,
 source: MergeOrderSnapshot,
-opts: { combineSameGame: boolean; downstream: MergeDownstream},
+opts: {
+combineSameGame: boolean
+downstream: MergeDownstream
+resolutions?: MergeResolutions
+exchangeRates?: ExchangeRateInfo[]
+targetFiles?: MergeFileSnapshot[]
+sourceFiles?: MergeFileSnapshot[]
+},
 ): OrderMergePlan {
 const blockers: string[] = []
 const warnings: string[] = []
+const problems: MergeProblem[] = []
+const resolutionSummary: string[] = []
 const d = opts.downstream
-
-if (target.id === source.id) blockers.push('不能把订单与它自己合并')
-if (target.customerId!== source.customerId)
-blockers.push('两个订单不是同一个客人，不能合并')
-if (target.currency!== source.currency)
-blockers.push(`两个订单币种不同（${target.currency} / ${source.currency}），金额无法相加，不能合并`)
-for (const o of [target, source]) {
-if (o.status === 'merged') blockers.push(`${o.code} 已经合并到其他订单，不能再合并`)
-else if (!MERGEABLE_STATUSES.has(o.status))
-blockers.push(`${o.code} 当前状态不允许合并（已出货/已收款/已取消/已归档的订单不能合并）`)
+const res: MergeResolutions = opts.resolutions ?? {}
+const hard = (id: string, title: string, suggestion: string) => {
+blockers.push(title)
+problems.push({ id, kind: 'hard', title, detail: title, suggestion, resolvable: false, resolved: false })
 }
-if (d.shipments > 0) blockers.push('已有发货批次，不能合并；请先处理发货后再议')
-if (d.invoices > 0) blockers.push('已开票，不能合并')
-if (d.paymentAllocations > 0) blockers.push('已有付款核销分配到订单，不能合并')
-if (d.subContracts > 0)
-warnings.push(`后单已有 ${d.subContracts} 个子订单，确认后同供应商同游戏的合并为一张、其余迁移到保留单`)
-if (d.paperOrders > 0)
-warnings.push(`后单已有 ${d.paperOrders} 张订纸工单关联，确认后一并迁移`)
-if (d.files > 0) warnings.push(`后单 ${d.files} 份文稿将迁移到保留单（按游戏/部件归属不变）`)
 
+if (target.id === source.id)
+hard('hard:self', '不能把订单与它自己合并', '请选择同一客人的另一张订单。')
+if (target.customerId !== source.customerId)
+hard(
+'hard:customer',
+'两个订单不是同一个客人，不能合并',
+'合并只适用于同一客人漏下又补下的两单；如客户录错，请先在订单里更正客户再合并。',
+)
+for (const o of [target, source]) {
+if (o.status === 'merged')
+hard(`hard:merged:${o.code}`, `${o.code} 已经合并到其他订单，不能再合并`, '请打开它合并到的保留单，在保留单上继续操作。')
+else if (!MERGEABLE_STATUSES.has(o.status))
+hard(
+`hard:status:${o.code}`,
+`${o.code} 当前状态不允许合并（已出货/已收款/已取消/已归档的订单不能合并）`,
+'已进入出货/收款阶段的订单请不要合并；如确需调整，请先处理发货/收款状态后再议。',
+)
+}
+if (d.shipments > 0)
+hard('hard:shipments', '已有发货批次，不能合并', '请先处理已有发货批次（作废或完成出货登记）后再议合并。')
+if (d.invoices > 0)
+hard('hard:invoices', '已开票，不能合并', '已开票订单金额已锁定，请先处理发票/报关确认后再议合并。')
+if (d.paymentAllocations > 0)
+hard('hard:payments', '已有付款核销分配到订单，不能合并', '请先撤销付款核销分配，再合并。')
+
+// ── 币种 / 金额：有问题交给用户选择，不直接关闭合并 ──
+const rates = new Map((opts.exchangeRates ?? []).map((r) => [r.currency, r]))
+const currencyDiff = target.currency !== source.currency
+let chosenCurrency = target.currency
+if (res.currencyChoice === 'source') chosenCurrency = source.currency
+else if (res.currencyChoice === 'custom')
+chosenCurrency = (res.customCurrency ?? '').trim().toUpperCase() || target.currency
+else if (res.currencyChoice === 'target') chosenCurrency = target.currency
+if (
+res.manualRateToCny != null &&
+res.manualRateToCny > 0 &&
+chosenCurrency !== 'CNY' &&
+!rates.has(chosenCurrency)
+) {
+rates.set(chosenCurrency, {
+currency: chosenCurrency,
+rateToCny: res.manualRateToCny,
+rateDate: '手填',
+note: '用户手填汇率',
+})
+}
+const targetAmount = target.totalAmount ?? res.targetAmountFill ?? null
+const sourceAmount = source.totalAmount ?? res.sourceAmountFill ?? null
+const amountFillsValid =
+(res.targetAmountFill == null || (Number.isFinite(res.targetAmountFill) && res.targetAmountFill >= 0)) &&
+(res.sourceAmountFill == null || (Number.isFinite(res.sourceAmountFill) && res.sourceAmountFill >= 0))
+let amountCalc: MergeAmountCalc | null = null
+let totalAmount: number | null = null
+const currencyResolved =
+!currencyDiff ||
+(res.currencyChoice != null &&
+(res.currencyChoice !== 'custom' ||
+/^[A-Z]{3}$/.test((res.customCurrency ?? '').trim().toUpperCase())))
+if (currencyDiff) {
+problems.push({
+id: 'currency',
+kind: 'currency',
+title: `币种不同（保留单 ${target.currency} / 后单 ${source.currency}）`,
+detail: `两个订单币种不同（${target.currency} / ${source.currency}），金额不能直接相加。`,
+suggestion: `请选择合并币种：以保留单币种 ${target.currency}、以后单币种 ${source.currency}、或指定其他币种合并；系统按最新汇率重新计算金额，算好的金额请核实，可修改后保存。`,
+resolvable: true,
+resolved: currencyResolved,
+})
+if (!currencyResolved)
+blockers.push(`币种不同（${target.currency} / ${source.currency}）：请在弹窗选择合并币种`)
+}
+const blankSides: string[] = []
+if (target.totalAmount == null && res.targetAmountFill == null) blankSides.push(target.code)
+if (source.totalAmount == null && res.sourceAmountFill == null) blankSides.push(source.code)
+if (blankSides.length > 0 || !amountFillsValid) {
+problems.push({
+id: 'amount-blank',
+kind: 'amount',
+title: `金额为空（${blankSides.join('、') || '补填金额不合法'}）`,
+detail: '有一单金额为空，系统无法替你计算这部分金额。',
+suggestion: '请在弹窗补填该单金额（按该单原币种填），或明确确认金额为 0。',
+resolvable: true,
+resolved: false,
+})
+blockers.push('金额为空：请在弹窗补填金额或确认 0')
+}
+if (
+res.finalAmountOverride != null &&
+(!Number.isFinite(res.finalAmountOverride) || res.finalAmountOverride < 0)
+) {
+blockers.push('合并后金额不合法：请输入不小于 0 的金额')
+problems.push({
+id: 'amount-override-invalid',
+kind: 'amount',
+title: '合并后金额不合法',
+detail: '手改的合并后金额必须是不小于 0 的数字。',
+suggestion: '请修正金额，或恢复系统计算。',
+resolvable: true,
+resolved: false,
+})
+}
+if (currencyResolved && targetAmount != null && sourceAmount != null && amountFillsValid) {
+const tConv = convertMergeAmount(targetAmount, target.currency, chosenCurrency, rates)
+const sConv = convertMergeAmount(sourceAmount, source.currency, chosenCurrency, rates)
+if (tConv == null || sConv == null) {
+const missing = [target.currency, source.currency, chosenCurrency].filter(
+(c) => c !== 'CNY' && !rates.has(c),
+)
+problems.push({
+id: 'currency-rate-missing',
+kind: 'currency',
+title: `缺少汇率（${[...new Set(missing)].join('、')}）`,
+detail: '系统汇率表里没有所需币种的汇率，无法重新计算金额。',
+suggestion: '请手填该币种折人民币汇率，或先到汇率维护里补汇率再合并。',
+resolvable: true,
+resolved: false,
+})
+blockers.push(`缺少汇率（${[...new Set(missing)].join('、')}）：请手填汇率或先维护汇率`)
+} else {
+const systemTotal = round2(tConv + sConv)
+const manualOverride =
+res.finalAmountOverride != null &&
+Number.isFinite(res.finalAmountOverride) &&
+res.finalAmountOverride >= 0 &&
+round2(res.finalAmountOverride) !== systemTotal
+const finalTotal =
+res.finalAmountOverride != null &&
+Number.isFinite(res.finalAmountOverride) &&
+res.finalAmountOverride >= 0
+? round2(res.finalAmountOverride)
+: systemTotal
+const ratesUsed = [target.currency, source.currency, chosenCurrency]
+.filter((c, i, a) => c !== 'CNY' && a.indexOf(c) === i)
+.map((c) => rates.get(c))
+.filter((r): r is ExchangeRateInfo => r != null)
+const lines = [
+`${target.code} ${target.currency} ${targetAmount} → ${chosenCurrency} ${tConv}`,
+`${source.code} ${source.currency} ${sourceAmount} → ${chosenCurrency} ${sConv}`,
+`系统计算合并后金额 ${chosenCurrency} ${systemTotal}` +
+(manualOverride ? `，用户手改为 ${chosenCurrency} ${finalTotal}` : ''),
+...ratesUsed.map(
+(r) => `汇率 1 ${r.currency} = ${r.rateToCny} CNY（${r.note ?? '汇率表'} · ${r.rateDate}）`,
+),
+]
+amountCalc = {
+currency: chosenCurrency,
+targetAmount,
+sourceAmount,
+targetConverted: tConv,
+sourceConverted: sConv,
+systemTotal,
+finalTotal,
+manualOverride,
+lines,
+ratesUsed,
+}
+totalAmount = finalTotal
+if (currencyDiff || res.currencyChoice || res.targetAmountFill != null || res.sourceAmountFill != null || manualOverride)
+resolutionSummary.push(
+`币种/金额：以 ${chosenCurrency} 合并；${lines.join('；')}` +
+(target.totalAmount == null ? `；${target.code} 金额补填 ${targetAmount} ${target.currency}` : '') +
+(source.totalAmount == null ? `；${source.code} 金额补填 ${sourceAmount} ${source.currency}` : ''),
+)
+}
+}
+
+// ── 游戏 / 规格 / 图稿冲突 ──
 const targetGames = gamesOf(target.items)
 const sourceGames = gamesOf(source.items)
+const sharedGameKeys = new Set(
+[...sourceGames.keys()].filter((k) => targetGames.has(k) && !k.startsWith('__solo__:')),
+)
+const artworkConflicts = detectArtworkConflicts(
+opts.targetFiles ?? [],
+opts.sourceFiles ?? [],
+sharedGameKeys,
+)
+const artworkActions: MergeArtworkAction[] = []
+for (const conflict of artworkConflicts) {
+const choice = res.artworkChoices?.[conflict.id]
+const targetConfirmed = conflict.targetFiles.some(
+(f) => (f.versionStatus ?? 'confirmed') === 'confirmed',
+)
+const sourceConfirmed = conflict.sourceFiles.some(
+(f) => (f.versionStatus ?? 'confirmed') === 'confirmed',
+)
+problems.push({
+id: conflict.id,
+kind: 'artwork',
+title: `同一产品${conflict.categoryLabel}不一样（${conflict.productName} · ${conflict.componentLabel}）`,
+detail: `保留单当前版 ${conflict.targetFiles.map((f) => `${f.fileName} v${f.version}`).join('、')} 与后单当前版 ${conflict.sourceFiles.map((f) => `${f.fileName} v${f.version}`).join('、')} 文件哈希不同。`,
+suggestion:
+targetConfirmed && !sourceConfirmed
+? '保留单是客户已确认生产版，一般以它为准；后单图稿未确认，先让客户确认再选它。'
+: '请选择用哪一版生产；未选中的进版本链作历史版，不删除。选后单图稿设为当前版时，如未客户确认，需客户确认后才能锁为生产版。',
+resolvable: true,
+resolved: choice != null,
+gameKey: conflict.gameKey,
+artwork: conflict,
+})
+if (!choice)
+blockers.push(
+`同一产品${conflict.categoryLabel}不一样（${conflict.productName} · ${conflict.componentLabel}）：请在弹窗选择用哪一版`,
+)
+else {
+const note =
+choice === 'target'
+? `用保留单${conflict.categoryLabel}，后单文件进版本链作历史版（不设当前版、不删除）`
+: choice === 'source'
+? `用后单${conflict.categoryLabel}设为当前版，保留单文件进版本链作历史版` +
+(sourceConfirmed
+? ''
+: '；后单图稿未客户确认，需客户确认后才能锁为生产版，子订单已锁定版本不自动更换')
+: `两版${conflict.categoryLabel}都保留，产品分两行分别生产`
+artworkActions.push({
+conflictId: conflict.id,
+choice,
+productName: conflict.productName,
+category: conflict.category,
+targetFileIds: conflict.targetFiles.map((f) => f.id),
+sourceFileIds: conflict.sourceFiles.map((f) => f.id),
+note,
+})
+resolutionSummary.push(
+`图稿冲突（${conflict.productName} · ${conflict.componentLabel} · ${conflict.categoryLabel}）：${note}`,
+)
+}
+}
+// 选择失效校验：弹窗打开后数据变化，选择指向已不存在的冲突
+for (const id of Object.keys(res.artworkChoices ?? {})) {
+if (!artworkConflicts.some((c) => c.id === id)) {
+blockers.push('图稿选择已失效：文件已变化，请刷新合并预览重新选择（两单未做任何改动）')
+problems.push({
+id: `stale:${id}`,
+kind: 'artwork',
+title: '图稿选择已失效',
+detail: '弹窗打开后文件已变化，原选择对应的冲突已不存在。',
+suggestion: '请刷新合并预览，按最新文件重新选择。',
+resolvable: true,
+resolved: false,
+})
+}
+}
+const gamesWithArtworkBoth = new Set(
+artworkActions.filter((a) => a.choice === 'both').map((a) => {
+const c = artworkConflicts.find((x) => x.id === a.conflictId)
+return c?.gameKey ?? ''
+}),
+)
+
 const games: MergeGameLine[] = []
-const mergedItems: MergeItem[] = target.items.map((i) => ({...i}))
+const mergedItems: MergeItem[] = target.items.map((i) => ({ ...i }))
 const componentIdMap: Record<string, string> = {}
 const usedIds = new Set(mergedItems.map((i) => i.id))
 const usedGroups = new Set(
 mergedItems.map((i) => i.productGroup).filter(Boolean) as string[],
 )
+const specConflictKeys = new Set<string>()
 
 for (const [key, sg] of sourceGames) {
 const tg = targetGames.get(key)
@@ -184,43 +751,100 @@ productName: sg.name,
 targetSets: null,
 sourceSets,
 mode: 'added',
-note: `后单游戏并入${sourceSets? `（${sourceSets} 套）`: ''}`,
+note: `后单游戏并入${sourceSets ? `（${sourceSets} 套）` : ''}`,
 })
-} else if (opts.combineSameGame && sameSpec(tg.items, sg.items)) {
+} else {
+const specSame = sameSpec(tg.items, sg.items)
+const specChoice = res.specChoices?.[key]
+if (!specSame) {
+specConflictKeys.add(key)
+const diffs = diffGameSpec(tg.items, sg.items)
+problems.push({
+id: `spec:${key}`,
+kind: 'spec',
+title: `同一产品规格不一致（${sg.name}）`,
+detail: `两单「${sg.name}」规格有 ${diffs.length} 处不同，不能直接套数相加。`,
+suggestion:
+'先确认以哪一版规格生产，再选以保留单为准、以以后单为准套数相加，或保留两行分别生产；被覆盖规格作废留痕，订纸工单按选定规格刷新。',
+resolvable: true,
+resolved: specChoice != null,
+gameKey: key,
+specDiffs: diffs,
+})
+if (!specChoice)
+blockers.push(`同一产品规格不一致（${sg.name}）：请在弹窗选择处理方式`)
+}
+const forceSeparateByArtwork = gamesWithArtworkBoth.has(key)
+const combine =
+!forceSeparateByArtwork &&
+(specSame
+? opts.combineSameGame
+: specChoice === 'target' || specChoice === 'source')
+if (combine) {
 const targetSets = groupSets(tg.items)
+const useSourceSpec = !specSame && specChoice === 'source'
 games.push({
 productName: sg.name,
 targetSets,
 sourceSets,
 mode: 'combined',
-note: `同游戏同规格，套数相加：${targetSets?? '?'} + ${sourceSets?? '?'} = ${(targetSets?? 0) + (sourceSets?? 0)} 套（卡牌张/套不变）`,
+note: specSame
+? `同游戏同规格，套数相加：${targetSets ?? '?'} + ${sourceSets ?? '?'} = ${(targetSets ?? 0) + (sourceSets ?? 0)} 套（卡牌张/套不变）`
+: `同游戏规格不一致，按选择以${useSourceSpec ? '后单' : '保留单'}规格为准套数相加：${targetSets ?? '?'} + ${sourceSets ?? '?'} = ${(targetSets ?? 0) + (sourceSets ?? 0)} 套，被覆盖规格作废留痕`,
 })
-// 部件一一对应（按规格签名），目标部件套数加上后单套数
-const pool = [...tg.items]
-for (const sItem of sg.items) {
-const idx = pool.findIndex((t) => signature(t) === signature(sItem))
-const tItem = pool.splice(idx, 1)[0]
+if (!specSame)
+resolutionSummary.push(
+`规格冲突（${sg.name}）：以${useSourceSpec ? '后单' : '保留单'}规格为准套数相加；差异 ${diffGameSpec(tg.items, sg.items)
+.map((x) => `${x.componentLabel} ${x.label} ${x.targetValue} vs ${x.sourceValue}`)
+.join('；')}`,
+)
+for (const { target: tItem, source: sItem } of pairItems(tg.items, sg.items)) {
+if (tItem && sItem) {
 const merged = mergedItems.find((i) => i.id === tItem.id)!
-merged.productSets = (merged.productSets?? targetSets?? 0) + (sItem.productSets?? sourceSets?? 0)
+if (useSourceSpec) {
+merged.type = sItem.type
+merged.kindCode = sItem.kindCode ?? null
+merged.alias = sItem.alias ?? null
+merged.values = sItem.values ? { ...sItem.values } : sItem.values
+merged.supplierId = sItem.supplierId ?? null
+}
+merged.productSets =
+(merged.productSets ?? targetSets ?? 0) + (sItem.productSets ?? sourceSets ?? 0)
 componentIdMap[sItem.id] = tItem.id
+} else if (sItem) {
+// 后单独有部件：并入保留单（不因规格选择丢失）
+const item: MergeItem = { ...sItem, mergedFromOrderCode: source.code }
+if (usedIds.has(item.id)) {
+const newId = `${item.id}__${source.code}`
+componentIdMap[sItem.id] = newId
+item.id = newId
+} else componentIdMap[sItem.id] = item.id
+usedIds.add(item.id)
+mergedItems.push(item)
+}
 }
 continue
-} else {
-const specDiff =!sameSpec(tg.items, sg.items)
+}
 games.push({
 productName: sg.name,
 targetSets: groupSets(tg.items),
 sourceSets,
 mode: 'separate',
-note: specDiff
-? '同游戏但规格不同，保留两行并标明来源订单'
+note: forceSeparateByArtwork
+? '图稿选择两版都保留，产品分两行分别生产并标明来源订单'
+: !specSame
+? specChoice === 'separate'
+? '同游戏规格不一致，按选择保留两行分别生产并标明来源订单'
+: '同游戏但规格不同，待选择处理方式（默认保留两行并标明来源订单）'
 : '同游戏同规格，按你的选择保留两行并标明来源订单',
 })
+if (!specSame && specChoice === 'separate')
+resolutionSummary.push(`规格冲突（${sg.name}）：保留两行分别生产，套数不相加`)
 }
 // 并入后单部件：组 id / 部件 id 与目标冲突时换新 id 并记录映射
 const groupRemap = new Map<string, string>()
 for (const sItem of sg.items) {
-const item: MergeItem = {...sItem, mergedFromOrderCode: source.code}
+const item: MergeItem = { ...sItem, mergedFromOrderCode: source.code }
 if (item.productGroup && usedGroups.has(item.productGroup)) {
 if (!groupRemap.has(item.productGroup))
 groupRemap.set(item.productGroup, `${item.productGroup}__${source.code}`)
@@ -238,6 +862,41 @@ usedIds.add(item.id)
 mergedItems.push(item)
 }
 }
+for (const key of Object.keys(res.specChoices ?? {})) {
+if (!specConflictKeys.has(key)) {
+blockers.push('规格选择已失效：产品规格已变化，请刷新合并预览重新选择（两单未做任何改动）')
+problems.push({
+id: `stale-spec:${key}`,
+kind: 'spec',
+title: '规格选择已失效',
+detail: '弹窗打开后产品规格已变化，原选择对应的冲突已不存在。',
+suggestion: '请刷新合并预览，按最新规格重新选择。',
+resolvable: true,
+resolved: false,
+gameKey: key,
+})
+}
+}
+
+// ── 下游警告（不阻止，但弹窗明示，确认即按说明处理） ──
+const warn = (id: string, title: string, suggestion: string) => {
+warnings.push(title)
+problems.push({ id, kind: 'warning', title, detail: title, suggestion, resolvable: false, resolved: true })
+}
+if (d.subContracts > 0)
+warn(
+'warn:subcontracts',
+`后单已有 ${d.subContracts} 个子订单，确认后同供应商同游戏的合并为一张、其余迁移到保留单`,
+'同供应商、同币种、同游戏且单价一致未交付的子订单合并；单价不同/币种不同/已交付的只迁移不混算，清单逐张明示。',
+)
+if (d.paperOrders > 0)
+warn('warn:paper', `后单已有 ${d.paperOrders} 张订纸工单关联，确认后一并迁移`, '订纸工单随合并迁移并按合并后套数/选定规格刷新。')
+if (d.files > 0)
+warn(
+'warn:files',
+`后单 ${d.files} 份文稿将迁移到保留单（按游戏/部件归属不变）`,
+'同游戏同部件图稿不一致的已在上方逐项选择；其余文稿按原归属迁移。',
+)
 
 // 同部件两单都有未取消订纸工单（套数相加映射到同一部件）：
 // 唯一索引只允许一张，执行时保留单工单标过期刷新、后单工单作废留痕。
@@ -246,38 +905,66 @@ const paperConflicts = (d.sourcePaperComponentIds ?? []).filter((cid) =>
 targetPaperComps.has(componentIdMap[cid] ?? cid),
 )
 if (paperConflicts.length > 0)
-warnings.push(
+warn(
+'warn:paper-conflict',
 `两单同部件都有订纸工单（${paperConflicts.length} 张冲突）：合并为保留单一张汇总工单、标过期按合并后总套数刷新数量，另一张作废留痕（不删）说明来源，请合并后核对订纸数量`,
+'确认合并即按此处理；已下单订纸不静默改量，只标过期警告与供应商核对。',
 )
 
-let totalAmount: number | null = null
-if (target.totalAmount!= null && source.totalAmount!= null) {
-totalAmount = Math.round((target.totalAmount + source.totalAmount) * 100) / 100
-} else {
-warnings.push('有一单金额为空，合并后金额留空，请合并后核对补填')
-}
-
+// ── 交期 / PO / 备注不一致 ──
 const dates = [target.expectedShipDate, source.expectedShipDate].filter(
 Boolean,
 ) as string[]
-const expectedShipDate = dates.length? dates.sort()[0]: null
+const earlierDate = dates.length ? [...dates].sort()[0] : null
+let expectedShipDate = earlierDate
 if (
 target.expectedShipDate &&
 source.expectedShipDate &&
-target.expectedShipDate!== source.expectedShipDate
-)
+target.expectedShipDate !== source.expectedShipDate
+) {
+if (res.shipDateChoice === 'target') expectedShipDate = target.expectedShipDate
+else if (res.shipDateChoice === 'source') expectedShipDate = source.expectedShipDate
+problems.push({
+id: 'ship-date',
+kind: 'shipDate',
+title: `交期不同（保留单 ${target.expectedShipDate} / 后单 ${source.expectedShipDate}）`,
+detail: `两单预计出货日期不同，默认取较早的 ${earlierDate}。`,
+suggestion: '请选择合并后交期：较早日期、保留单日期或后单日期。',
+resolvable: true,
+resolved: res.shipDateChoice != null,
+})
 warnings.push(
-`两单交期不同（${target.expectedShipDate} / ${source.expectedShipDate}），取较早的 ${expectedShipDate}，请核对`,
+`两单交期不同（${target.expectedShipDate} / ${source.expectedShipDate}），取 ${expectedShipDate}，请核对`,
 )
-
+if (res.shipDateChoice)
+resolutionSummary.push(`交期：两单 ${target.expectedShipDate} / ${source.expectedShipDate}，选择 ${expectedShipDate}`)
+}
+let poNumber = target.poNumber ?? null
+if (target.poNumber && source.poNumber && target.poNumber !== source.poNumber) {
+if (res.poChoice === 'source') poNumber = source.poNumber
+problems.push({
+id: 'po',
+kind: 'po',
+title: `PO 号不同（保留单 ${target.poNumber} / 后单 ${source.poNumber}）`,
+detail: '两单 PO 号不同，合并后只能保留一个主 PO 号。',
+suggestion: '请选择保留哪个 PO 号；另一个会写进备注留痕，不丢失。',
+resolvable: true,
+resolved: res.poChoice != null,
+})
+if (res.poChoice)
+resolutionSummary.push(`PO 号：两单 ${target.poNumber} / ${source.poNumber}，选择保留 ${poNumber}，另一个备注留痕`)
+} else if (!poNumber && source.poNumber) poNumber = source.poNumber
 const noteParts = [target.notes?.trim()].filter(Boolean) as string[]
 const sourceNote = [
-source.poNumber? `PO ${source.poNumber}`: null,
+source.poNumber && source.poNumber !== poNumber ? `PO ${source.poNumber}` : null,
+target.poNumber && target.poNumber !== poNumber ? `原保留单 PO ${target.poNumber}` : null,
 source.notes?.trim() || null,
 ]
 .filter(Boolean)
 .join('；')
 noteParts.push('【合并 ' + source.code + '】' + (sourceNote || '后单并入本单'))
+if (resolutionSummary.length > 0)
+noteParts.push('【合并问题处理】' + resolutionSummary.join('；'))
 
 return {
 ok: blockers.length === 0,
@@ -289,8 +976,14 @@ games,
 mergedItems,
 componentIdMap,
 totalAmount,
+currency: chosenCurrency,
+poNumber,
 expectedShipDate,
 notes: noteParts.join('\n'),
+problems,
+amountCalc,
+artworkActions,
+resolutionSummary,
 }
 }
 

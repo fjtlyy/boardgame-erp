@@ -139,9 +139,19 @@ describe('订单合并计划', () => {
       combineSameGame: true,
       downstream: none,
     })
+    // 规格不同不直接定案：进问题清单逐字段列差异，用户选完才能确认
+    expect(plan.ok).toBe(false)
     expect(plan.games[0].mode).toBe('separate')
-    expect(plan.games[0].note).toContain('规格不同')
     expect(plan.mergedItems).toHaveLength(2)
+    const problem = plan.problems.find((p) => p.kind === 'spec')
+    expect(problem?.specDiffs?.some((d) => d.field === 'quantity')).toBe(true)
+    const chosen = planOrderMerge(order({}), src, {
+      combineSameGame: true,
+      downstream: none,
+      resolutions: { specChoices: { [problem!.gameKey!]: 'separate' } },
+    })
+    expect(chosen.ok).toBe(true)
+    expect(chosen.games[0].mode).toBe('separate')
   })
 
   it('后单独有游戏并入；部件/组 id 冲突时换新 id 并映射', () => {
@@ -162,18 +172,27 @@ describe('订单合并计划', () => {
     expect(plan.warnings.join()).toContain('文稿')
   })
 
-  it('金额一单为空则留空并警告；币种不同拒绝', () => {
+  it('金额一单为空/币种不同不直接关闭合并，而是问题清单交给用户选择', () => {
     const plan = planOrderMerge(order({ totalAmount: null }), later(), {
       combineSameGame: true,
       downstream: none,
     })
+    expect(plan.ok).toBe(false)
     expect(plan.totalAmount).toBeNull()
-    expect(plan.warnings.join()).toContain('金额为空')
+    expect(plan.problems.some((p) => p.kind === 'amount' && p.resolvable && !p.resolved)).toBe(true)
+    const filled = planOrderMerge(order({ totalAmount: null }), later(), {
+      combineSameGame: true,
+      downstream: none,
+      resolutions: { targetAmountFill: 0 },
+    })
+    expect(filled.ok).toBe(true)
+    expect(filled.totalAmount).toBe(500)
     const fx = planOrderMerge(order({}), later({ currency: 'EUR' }), {
       combineSameGame: true,
       downstream: none,
     })
     expect(fx.ok).toBe(false)
+    expect(fx.problems.some((p) => p.kind === 'currency' && p.resolvable)).toBe(true)
   })
 })
 
@@ -221,22 +240,29 @@ describe('订单合并服务端/迁移/入口接线', () => {
 })
 
 describe('合并确认无反应回归（金额空+订纸警告+同部件订纸冲突）', () => {
-  it('金额为空、订纸警告、同部件订纸冲突都只是警告，计划仍可执行', () => {
+  it('金额为空进问题清单补填后可执行；订纸警告、同部件订纸冲突只是警告', () => {
+    const downstream = {
+      ...none,
+      paperOrders: 1,
+      targetSubContracts: 2,
+      targetPaperOrders: 1,
+      sourcePaperComponentIds: ['c2'],
+      targetPaperComponentIds: ['c1'],
+    }
+    const unresolved = planOrderMerge(order({ totalAmount: null }), later(), {
+      combineSameGame: true,
+      downstream,
+    })
+    expect(unresolved.ok).toBe(false)
+    expect(unresolved.problems.some((p) => p.kind === 'amount')).toBe(true)
     const plan = planOrderMerge(order({ totalAmount: null }), later(), {
       combineSameGame: true,
-      downstream: {
-        ...none,
-        paperOrders: 1,
-        targetSubContracts: 2,
-        targetPaperOrders: 1,
-        sourcePaperComponentIds: ['c2'],
-        targetPaperComponentIds: ['c1'],
-      },
+      downstream,
+      resolutions: { targetAmountFill: 0 },
     })
     expect(plan.ok).toBe(true)
     expect(plan.blockers).toEqual([])
-    expect(plan.totalAmount).toBeNull()
-    expect(plan.warnings.join()).toContain('金额为空')
+    expect(plan.totalAmount).toBe(500)
     expect(plan.warnings.join()).toContain('同部件都有订纸工单')
     expect(plan.warnings.join()).toContain('作废留痕')
   })
