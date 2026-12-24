@@ -61,6 +61,9 @@ import type { AssistantReply } from '@/server/dashboard-assistant'
 
 type Turn = { question: string; reply: AssistantReply }
 
+/** 快捷问题 chips：点击直接发送（走现有 ask 逻辑），与下方示例 chips 并存 */
+const QUICK_QUESTIONS = ['本月未发货订单', '哪些订单缺印刷稿', '逾期订单汇总'] as const
+
 /** Web Speech API 最小类型（TS DOM 库未含 SpeechRecognition） */
 type SpeechRecognitionLike = {
   lang: string
@@ -498,10 +501,10 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
         void previewFiles([...e.dataTransfer.files])
       }}
       style={{ paddingBottom: 'max(1rem, env(safe-area-inset-bottom))' }}
-      className={`rounded-2xl border bg-card p-4 shadow-sm sm:p-5 space-y-4 ${dragOver ? 'border-primary ring-2 ring-primary/30' : ''}`}
+      className={`rounded-xl border border-border bg-card p-4 shadow-none sm:p-5 space-y-4 ${dragOver ? 'border-primary ring-2 ring-primary/30' : ''}`}
     >
       <div className="flex flex-wrap items-center gap-2">
-        <span className="flex size-9 items-center justify-center rounded-xl bg-primary/10 text-primary">
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
           <Sparkles className="size-5" />
         </span>
         <div className="min-w-0 flex-1">
@@ -617,7 +620,7 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
           rows={2}
           placeholder="例如：给某客户做 5000 套卡牌，下月交货；或查一下上个月未发货的订单"
           aria-label="自然语言输入"
-          className="min-h-11 flex-1 resize-none text-base sm:text-sm"
+          className="min-h-11 flex-1 resize-none rounded-lg bg-background shadow-none focus-visible:border-primary focus-visible:ring-primary/30 text-base sm:text-sm"
         />
         <input
           ref={fileInputRef}
@@ -666,13 +669,13 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
           variant="outline"
           disabled={Boolean(importBusy)}
           onClick={() => fileInputRef.current?.click()}
-          className="shrink-0"
+          className="h-11 shrink-0 rounded-lg"
           title="上传发票 PDF/图片 / 合同 / Excel / CSV / Word 导入数据（先预览，确认后才写入）"
         >
           <Paperclip className="size-4" />
           <span className="hidden sm:inline">上传文件</span>
         </Button>
-        <Button type="submit" disabled={loading || !text.trim()} className="shrink-0">
+        <Button type="submit" disabled={loading || !text.trim()} className="h-11 shrink-0 rounded-lg px-4">
           {loading ? <Loader2 className="size-4 animate-spin" /> : <SendHorizonal className="size-4" />}
           <span className="hidden sm:inline">发送</span>
         </Button>
@@ -704,6 +707,22 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
         </p>
       ) : null}
 
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="text-xs text-muted-foreground">快捷问题</span>
+        {QUICK_QUESTIONS.map((q) => (
+          <button
+            key={q}
+            type="button"
+            disabled={loading}
+            onClick={() => void ask(q)}
+            className="rounded-full border border-primary/40 bg-primary/[0.06] px-3 py-1 text-xs font-medium text-primary transition hover:border-primary hover:bg-primary/10 disabled:opacity-50"
+          >
+            {q}
+          </button>
+        ))}
+        <span className="text-xs text-muted-foreground">写操作会先出确认，确认后才执行</span>
+      </div>
+
       <div className="flex flex-wrap gap-1.5">
         {ASSISTANT_EXAMPLES.slice(0, isAdmin ? 7 : 5).map((ex) => (
           <button
@@ -711,7 +730,7 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
             type="button"
             disabled={loading}
             onClick={() => void ask(ex)}
-            className="rounded-full border px-2.5 py-1 text-xs text-muted-foreground transition hover:border-primary/40 hover:text-foreground disabled:opacity-50"
+            className="rounded-full border border-border px-2.5 py-1 text-xs text-muted-foreground transition hover:border-primary/60 hover:text-primary disabled:opacity-50"
           >
             {ex}
           </button>

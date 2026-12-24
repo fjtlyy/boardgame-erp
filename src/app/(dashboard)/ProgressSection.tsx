@@ -1,124 +1,264 @@
+import type { ReactNode } from 'react'
 import Link from 'next/link'
+import {
+  AlarmClock,
+  CalendarClock,
+  CheckCircle2,
+  FileWarning,
+  Hourglass,
+  Wallet,
+  type LucideIcon,
+} from 'lucide-react'
+
+import { SectionCard } from '@/components/console/section-card'
+import { StageBar } from '@/components/console/stage-bar'
+import { EmptyState } from '@/components/console/states'
+import { StatCard, type StatTone } from '@/components/console/stat-card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import type { ProgressDashboard } from '@/server/progress-dashboard'
 import { updateProgressMeta } from '@/server/progress-dashboard'
 
 const HEALTH = {
-  red: { label: '逾期', bar: 'bg-red-500', text: 'text-red-600 dark:text-red-400' },
-  amber: { label: '需关注', bar: 'bg-amber-500', text: 'text-amber-700 dark:text-amber-400' },
-  green: { label: '正常', bar: 'bg-emerald-500', text: 'text-emerald-700 dark:text-emerald-400' },
+  red: { label: '逾期', bar: 'bg-destructive', border: 'border-l-destructive' },
+  amber: { label: '需关注', bar: 'bg-warning', border: 'border-l-warning' },
+  green: { label: '正常', bar: 'bg-success', border: 'border-l-success' },
 } as const
 
-export function ProgressSection({ data }: { data: ProgressDashboard }) {
-  const cards = [
-    { label: '已逾期', value: data.alerts.overdue, href: '/orders?progressAlert=overdue', tone: 'text-red-600 dark:text-red-400' },
-    { label: '3天内交期', value: data.alerts.due3, href: '/orders?progressAlert=due3', tone: 'text-amber-700 dark:text-amber-400' },
-    { label: '卡住超7天', value: data.alerts.stuck7, href: '/orders?progressAlert=stuck7', tone: 'text-amber-700 dark:text-amber-400' },
-    { label: '缺印刷稿', value: data.alerts.missing_artwork, href: '/orders?progressAlert=missing_artwork', tone: 'text-red-600 dark:text-red-400' },
+/**
+ * 进度总览（纯呈现层重构，数据与链接与改版前逐字一致）：
+ * 经营异常监控（进度口径异常卡 + 页面传入的出货/资金口径 KPI 插槽，两组口径分开标注、不合并数字）
+ * → 订单生产生命周期阶段条 → 打样进度 → 异常任务中心（需要处理，维护表单不变）。
+ * kpiSlot 由首页传入：进度查询失败降级时首页单独渲染 KPI，不受本组件影响。
+ */
+export function ProgressSection({
+  data,
+  kpiSlot,
+}: {
+  data: ProgressDashboard
+  kpiSlot?: ReactNode
+}) {
+  const cards: Array<{
+    label: string
+    value: number
+    href: string
+    tone: StatTone
+    hint: string
+    icon: LucideIcon
+  }> = [
+    {
+      label: '已逾期',
+      value: data.alerts.overdue,
+      href: '/orders?progressAlert=overdue',
+      tone: 'destructive',
+      hint: '进度口径：已过交期未完成',
+      icon: AlarmClock,
+    },
+    {
+      label: '3天内交期',
+      value: data.alerts.due3,
+      href: '/orders?progressAlert=due3',
+      tone: 'warning',
+      hint: '进度口径：3 天内到期',
+      icon: CalendarClock,
+    },
+    {
+      label: '卡住超7天',
+      value: data.alerts.stuck7,
+      href: '/orders?progressAlert=stuck7',
+      tone: 'warning',
+      hint: '进度口径：同一阶段停留 7 天以上',
+      icon: Hourglass,
+    },
+    {
+      label: '缺印刷稿',
+      value: data.alerts.missing_artwork,
+      href: '/orders?progressAlert=missing_artwork',
+      tone: 'destructive',
+      hint: '进度口径：缺必备印刷稿件',
+      icon: FileWarning,
+    },
     ...(data.isAdmin
-      ? [{ label: '未收款', value: data.alerts.unpaid, href: '/finance', tone: '' }]
+      ? [
+          {
+            label: '未收款',
+            value: data.alerts.unpaid,
+            href: '/finance',
+            tone: 'neutral' as StatTone,
+            hint: '仅管理员可见计数，不显示金额',
+            icon: Wallet,
+          },
+        ]
       : []),
   ]
   return (
-    <section aria-label="进度总览" className="space-y-4">
-      <div>
-        <h2 className="text-lg font-semibold">进度总览</h2>
-        <p className="text-sm text-muted-foreground">
-          先看异常，再看阶段；点卡片或阶段筛选对应订单 / 打样单。
-          {!data.migrated ? ' 进度字段迁移 0065 未跑，当前以最后更新时间近似阶段停留。' : ''}
-        </p>
-      </div>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-        {cards.map((c) => (
-          <Link key={c.label} href={c.href} className="block">
-            <Card className="h-full transition hover:shadow-sm">
-              <CardContent className="space-y-1 px-4 py-4">
-                <div className={`text-3xl font-semibold tabular-nums ${c.value > 0 ? c.tone : ''}`}>{c.value}</div>
-                <div className="text-xs text-muted-foreground">{c.label}</div>
-              </CardContent>
-            </Card>
-          </Link>
-        ))}
-      </div>
-
-      <Card>
-        <CardHeader className="pb-2"><CardTitle className="text-base">订单流水线</CardTitle></CardHeader>
-        <CardContent>
-          <div className="grid grid-cols-4 gap-2 lg:grid-cols-8">
-            {data.orderStages.map((s) => (
-              <Link key={s.key} href={s.href} className="rounded-lg border bg-muted/30 px-2 py-3 text-center transition hover:border-primary/40 hover:bg-primary/5">
-                <span className="block text-xl font-semibold tabular-nums">{s.count}</span>
-                <span className="text-xs text-muted-foreground">{s.label}</span>
-              </Link>
-            ))}
-          </div>
-          <div className="mt-4 border-t pt-3">
-            <div className="mb-2 text-sm font-medium">打样流水线</div>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              {data.sampleStages.map((s) => (
-                <Link key={s.key} href={s.href} className="rounded-lg border px-2 py-2.5 text-center transition hover:border-primary/40 hover:bg-primary/5">
-                  <span className="block text-lg font-semibold tabular-nums">{s.count}</span>
-                  <span className="text-xs text-muted-foreground">{s.label}</span>
-                </Link>
-              ))}
-            </div>
-          </div>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-base">需要处理</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          {data.actions.length === 0 ? (
-            <p className="py-4 text-center text-sm text-muted-foreground">
-              暂无异常。订单和打样单进入逾期、临期、卡住或缺稿状态后会出现在这里。
-            </p>
-          ) : data.actions.map((a) => (
-            <div key={`${a.kind}-${a.id}`} className="rounded-xl border p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Link href={a.href} className="min-w-0 font-medium hover:underline">
-                  <span className="block truncate">{a.title}</span>
-                  <span className="text-xs font-normal text-muted-foreground">{a.subtitle}</span>
-                </Link>
-                <Badge variant={a.health === 'red' ? 'destructive' : 'warn'}>{a.stageLabel}</Badge>
-              </div>
-              <div className="my-2.5 flex gap-1" aria-label={`进度 ${a.stageIndex + 1}/${a.stageTotal}`}>
-                {Array.from({ length: a.stageTotal }, (_, i) => (
-                  <span key={i} className={`h-1.5 flex-1 rounded-full ${
-                    i < a.stageIndex ? 'bg-emerald-500' : i === a.stageIndex ? HEALTH[a.health].bar : 'bg-muted'
-                  }`} />
+    <>
+      <section aria-label="经营异常监控">
+        <SectionCard
+          title="经营异常监控"
+          subtitle={
+            '先看异常：上组是进度口径（按交期与阶段停留），下组是出货/资金口径（按预计出货日等），两组数字口径不同、不要相加；点卡片跳对应筛选列表。' +
+            (!data.migrated
+              ? ' 进度字段迁移 0065 未跑，当前以最后更新时间近似阶段停留。'
+              : '')
+          }
+        >
+          <div className="space-y-4">
+            <div className="space-y-2">
+              <h3 className="text-sm font-medium">
+                进度异常
+                <span className="ml-2 text-xs font-normal text-muted-foreground">
+                  进度口径 · 订单与打样单
+                </span>
+              </h3>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
+                {cards.map((c) => (
+                  <StatCard
+                    key={c.label}
+                    label={c.label}
+                    value={c.value}
+                    hint={c.hint}
+                    icon={c.icon}
+                    tone={c.tone}
+                    href={c.href}
+                  />
                 ))}
               </div>
-              <div className="flex flex-wrap justify-between gap-2 text-xs text-muted-foreground">
-                <span>卡点：{a.reason}</span>
-                <span>
-                  负责人 {a.ownerName ?? '未指派'} · 预计完成 {a.expectedAt ?? '未填'}
-                  {a.stageDays !== null ? ` · 本阶段 ${a.stageDays} 天` : ''}
-                </span>
-              </div>
-              <details className="mt-2">
-                <summary className="cursor-pointer text-xs text-primary">维护卡点 / 负责人 / 预计完成</summary>
-                <form action={updateProgressMeta} className="mt-2 flex flex-wrap items-end gap-2">
-                  <input type="hidden" name="kind" value={a.kind} />
-                  <input type="hidden" name="id" value={a.id} />
-                  <Input name="blocker" defaultValue={a.blocker ?? ''} placeholder="卡点原因" className="min-w-48 flex-1" maxLength={500} />
-                  <select name="ownerId" defaultValue={a.ownerId ?? ''} className="h-9 rounded-md border bg-background px-2 text-sm" aria-label="负责人">
-                    <option value="">未指派</option>
-                    {data.users.map((u) => <option key={u.id} value={u.id}>{u.username}</option>)}
-                  </select>
-                  <Input name="expectedAt" type="date" defaultValue={a.expectedAt ?? ''} className="w-40" aria-label="预计完成" />
-                  <Button type="submit" size="sm" variant="outline">保存</Button>
-                </form>
-              </details>
             </div>
-          ))}
-        </CardContent>
-      </Card>
-    </section>
+            {kpiSlot}
+          </div>
+        </SectionCard>
+      </section>
+
+      <section aria-label="订单生产生命周期">
+        <SectionCard
+          title="订单生产生命周期"
+          subtitle="点阶段跳订单列表同口径筛选，数字与列表一致；占比为该阶段订单数占流水线总数的比例。"
+        >
+          <StageBar stages={data.orderStages} ariaLabel="订单流水线阶段" />
+        </SectionCard>
+      </section>
+
+      <section aria-label="打样进度">
+        <SectionCard
+          title="打样进度"
+          subtitle="点阶段跳打样列表同口径筛选；占比为该阶段打样单数占打样总数的比例。"
+        >
+          <StageBar
+            stages={data.sampleStages}
+            ariaLabel="打样流水线阶段"
+            gridClassName="grid-cols-2 sm:grid-cols-4"
+          />
+        </SectionCard>
+      </section>
+
+      <section aria-label="异常任务中心">
+        <SectionCard
+          title="异常任务中心"
+          subtitle="需要处理：逾期、临期、卡住或缺稿的订单与打样单，可维护卡点、负责人与预计完成。"
+        >
+          {data.actions.length === 0 ? (
+            <EmptyState
+              icon={CheckCircle2}
+              title="暂无需要处理的异常"
+              description="订单和打样单进入逾期、临期、卡住或缺稿状态后会出现在这里。"
+            />
+          ) : (
+            <div className="space-y-3">
+              {data.actions.map((a) => (
+                <div
+                  key={`${a.kind}-${a.id}`}
+                  className={`rounded-xl border border-border border-l-4 bg-card p-3 sm:p-4 ${HEALTH[a.health].border}`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Link href={a.href} className="min-w-0 font-medium hover:underline">
+                      <span className="block truncate">{a.title}</span>
+                      <span className="text-xs font-normal text-muted-foreground">
+                        {a.subtitle}
+                      </span>
+                    </Link>
+                    <Badge
+                      variant={
+                        a.health === 'red'
+                          ? 'destructive'
+                          : a.health === 'amber'
+                            ? 'warn'
+                            : 'success'
+                      }
+                    >
+                      {a.stageLabel}
+                    </Badge>
+                  </div>
+                  <div
+                    className="my-2.5 flex gap-1"
+                    aria-label={`进度 ${a.stageIndex + 1}/${a.stageTotal}`}
+                  >
+                    {Array.from({ length: a.stageTotal }, (_, i) => (
+                      <span
+                        key={i}
+                        className={`h-1.5 flex-1 rounded-full ${
+                          i < a.stageIndex
+                            ? 'bg-success'
+                            : i === a.stageIndex
+                              ? HEALTH[a.health].bar
+                              : 'bg-muted'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                    <span>卡点：{a.reason}</span>
+                    <span>
+                      负责人 {a.ownerName ?? '未指派'} · 预计完成 {a.expectedAt ?? '未填'}
+                      {a.stageDays !== null ? ` · 本阶段 ${a.stageDays} 天` : ''}
+                    </span>
+                  </div>
+                  <details className="mt-2">
+                    <summary className="cursor-pointer text-xs text-primary">
+                      维护卡点 / 负责人 / 预计完成
+                    </summary>
+                    <form action={updateProgressMeta} className="mt-2 flex flex-wrap items-end gap-2">
+                      <input type="hidden" name="kind" value={a.kind} />
+                      <input type="hidden" name="id" value={a.id} />
+                      <Input
+                        name="blocker"
+                        defaultValue={a.blocker ?? ''}
+                        placeholder="卡点原因"
+                        className="min-w-0 flex-1 basis-48"
+                        maxLength={500}
+                      />
+                      <select
+                        name="ownerId"
+                        defaultValue={a.ownerId ?? ''}
+                        className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm sm:w-auto"
+                        aria-label="负责人"
+                      >
+                        <option value="">未指派</option>
+                        {data.users.map((u) => (
+                          <option key={u.id} value={u.id}>
+                            {u.username}
+                          </option>
+                        ))}
+                      </select>
+                      <Input
+                        name="expectedAt"
+                        type="date"
+                        defaultValue={a.expectedAt ?? ''}
+                        className="w-full sm:w-40"
+                        aria-label="预计完成"
+                      />
+                      <Button type="submit" size="sm">
+                        保存
+                      </Button>
+                    </form>
+                  </details>
+                </div>
+              ))}
+            </div>
+          )}
+        </SectionCard>
+      </section>
+    </>
   )
 }

@@ -2,6 +2,7 @@ import Link from 'next/link'
 import {
   AlertTriangle,
   CalendarClock,
+  CheckCircle2,
   Clock,
   Factory,
   FileWarning,
@@ -12,8 +13,12 @@ import {
   Scale,
   Settings2,
   Truck,
+  type LucideIcon,
 } from 'lucide-react'
 
+import { SectionCard } from '@/components/console/section-card'
+import { EmptyState } from '@/components/console/states'
+import { StatCard, type StatTone } from '@/components/console/stat-card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -89,22 +94,25 @@ export default async function HomePage(props: {
     label: string
     value: number
     href: string
-    tone: 'destructive' | 'warn' | 'neutral'
+    tone: StatTone
     hint: string
+    icon: LucideIcon
   }> = [
     {
       label: '出货逾期',
       value: counts.overdueOrders,
       href: '/orders?deliveryOverdue=1',
       tone: counts.overdueOrders > 0 ? 'destructive' : 'neutral',
-      hint: '未发完且已过预计出货日',
+      hint: '出货口径：未发完且已过预计出货日',
+      icon: Truck,
     },
     {
       label: '临近出货',
       value: counts.dueSoonOrders,
       href: '/orders?deliveryDueSoon=1',
-      tone: counts.dueSoonOrders > 0 ? 'warn' : 'neutral',
-      hint: `${settings.orderLeadDays} 天内到期`,
+      tone: counts.dueSoonOrders > 0 ? 'warning' : 'neutral',
+      hint: `出货口径：预计出货日 ${settings.orderLeadDays} 天内到期`,
+      icon: Clock,
     },
     {
       label: '子合同逾期',
@@ -112,13 +120,15 @@ export default async function HomePage(props: {
       href: '/orders?subcontractOverdue=1',
       tone: counts.overdueSubcontracts > 0 ? 'destructive' : 'neutral',
       hint: `另有 ${counts.dueSoonSubcontracts} 个临近到期`,
+      icon: Factory,
     },
     {
       label: '批次未发完',
       value: counts.partialUnfinished,
       href: '/orders?partialUnfinished=1',
-      tone: counts.partialStale > 0 ? 'destructive' : counts.partialUnfinished > 0 ? 'warn' : 'neutral',
+      tone: counts.partialStale > 0 ? 'destructive' : counts.partialUnfinished > 0 ? 'warning' : 'neutral',
       hint: counts.partialStale > 0 ? `${counts.partialStale} 单停滞标红` : '部分发货待续发',
+      icon: PackageCheck,
     },
     ...(data.isAdmin && financeAlerts
       ? [
@@ -130,6 +140,7 @@ export default async function HomePage(props: {
               | 'destructive'
               | 'neutral',
             hint: '仅管理员可见',
+            icon: Scale,
           },
         ]
       : []),
@@ -142,9 +153,10 @@ export default async function HomePage(props: {
             tone: (taxRebateAlerts.overdueCount > 0
               ? 'destructive'
               : taxRebateAlerts.warnCount > 0
-                ? 'warn'
-                : 'neutral') as 'destructive' | 'warn' | 'neutral',
+                ? 'warning'
+                : 'neutral') as 'destructive' | 'warning' | 'neutral',
             hint: `异常 ${taxRebateAlerts.exceptionCount} 条`,
+            icon: Landmark,
           },
         ]
       : []),
@@ -162,8 +174,34 @@ export default async function HomePage(props: {
       : []),
   ]
 
+  // 出货/资金口径 KPI：与进度口径异常卡同属「经营异常监控」但分开标注、不合并数字。
+  // 进度查询失败降级时本块独立渲染，KPI 不受影响（与改版前降级行为一致）。
+  const kpiBlock = (
+    <div className="space-y-2">
+      <h3 className="text-sm font-medium">
+        出货与资金异常
+        <span className="ml-2 text-xs font-normal text-muted-foreground">
+          出货口径 · 按预计出货日 / 子合同交付日 / 资金到期
+        </span>
+      </h3>
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+        {kpis.map((k) => (
+          <StatCard
+            key={k.label}
+            label={k.label}
+            value={k.value}
+            hint={k.hint}
+            icon={k.icon}
+            tone={k.tone}
+            href={k.href}
+          />
+        ))}
+      </div>
+    </div>
+  )
+
   return (
-    <main className="mx-auto w-full max-w-6xl space-y-6 px-4 py-6 md:px-8 md:py-8">
+    <main className="mx-auto w-full max-w-7xl space-y-5 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div className="space-y-1">
           <p className="text-xs uppercase tracking-widest text-muted-foreground">Console · {board.today}</p>
@@ -171,7 +209,7 @@ export default async function HomePage(props: {
             <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">控制台</h1>
             <Badge
               variant="outline"
-              className="font-mono text-[11px] font-normal text-muted-foreground"
+              className="bg-card font-mono text-[11px] font-normal text-muted-foreground"
               title={formatVersionDetail(getAppVersion())}
             >
               {formatVersionLabel(getAppVersion())}
@@ -182,8 +220,8 @@ export default async function HomePage(props: {
           </p>
         </div>
         <nav aria-label="快捷入口" className="flex flex-wrap gap-2">
-          {quickLinks.map((l) => (
-            <Button key={l.href} asChild variant="outline" size="sm">
+          {quickLinks.map((l, i) => (
+            <Button key={l.href} asChild variant={i === 0 ? 'default' : 'outline'} size="sm">
               <Link href={l.href}>
                 <l.icon className="size-4" />
                 {l.label}
@@ -194,46 +232,35 @@ export default async function HomePage(props: {
       </header>
 
       {settingsSaved ? (
-        <p className="text-sm text-emerald-700 dark:text-emerald-400">提醒规则已保存，看板已按新规则刷新。</p>
+        <p className="rounded-xl border border-success/40 bg-success/10 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-400">
+          提醒规则已保存，看板已按新规则刷新。
+        </p>
       ) : null}
-      {settingsError ? <p className="text-sm text-destructive">{settingsError}</p> : null}
+      {settingsError ? (
+        <p className="rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+          {settingsError}
+        </p>
+      ) : null}
       {!board.settingsPersisted ? (
-        <p className="text-sm text-amber-700 dark:text-amber-400">
+        <p className="rounded-xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm text-amber-700 dark:text-amber-400">
           提醒规则表还没迁移（0029），当前使用默认值，部署时请先跑迁移再改规则。
         </p>
       ) : null}
 
       <AssistantPanel isAdmin={data.isAdmin} />
 
-      {progress ? <ProgressSection data={progress} /> : null}
-
-      <section aria-label="关键指标" className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
-        {kpis.map((k) => (
-          <Link key={k.label} href={k.href} className="block">
-            <Card
-              className={[
-                'h-full transition hover:shadow-sm',
-                k.tone === 'destructive' && k.value > 0 ? 'border-destructive/50' : '',
-                k.tone === 'warn' && k.value > 0 ? 'border-amber-500/50' : '',
-              ].join(' ')}
-            >
-              <CardContent className="space-y-1 px-4 py-4">
-                <div className="text-xs text-muted-foreground">{k.label}</div>
-                <div
-                  className={[
-                    'text-3xl font-semibold tabular-nums',
-                    k.tone === 'destructive' && k.value > 0 ? 'text-destructive' : '',
-                    k.tone === 'warn' && k.value > 0 ? 'text-amber-700 dark:text-amber-400' : '',
-                  ].join(' ')}
-                >
-                  {k.value}
-                </div>
-                <div className="truncate text-xs text-muted-foreground">{k.hint}</div>
-              </CardContent>
-            </Card>
-          </Link>
-        ))}
-      </section>
+      {progress ? (
+        <ProgressSection data={progress} kpiSlot={kpiBlock} />
+      ) : (
+        <section aria-label="经营异常监控">
+          <SectionCard
+            title="经营异常监控"
+            subtitle="进度数据暂时加载不出来，已隐藏进度异常与阶段条；出货与资金异常不受影响，点卡片跳对应筛选列表。"
+          >
+            {kpiBlock}
+          </SectionCard>
+        </section>
+      )}
 
       {(counts.delayedShipments > 0 ||
         counts.exceptionShipments > 0 ||
@@ -242,7 +269,7 @@ export default async function HomePage(props: {
         missingFileOrders.length > 0) && (
         <section aria-label="提醒" className="grid gap-3 md:grid-cols-2">
           {(counts.missingShipDateOrders > 0 || counts.missingDeliverySubcontracts > 0) && (
-            <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
+            <div className="rounded-xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm">
               <span className="font-medium">有单据没填日期，提醒不了：</span>
               {counts.missingShipDateOrders > 0 ? (
                 <>
@@ -258,7 +285,7 @@ export default async function HomePage(props: {
             </div>
           )}
           {(counts.delayedShipments > 0 || counts.exceptionShipments > 0) && (
-            <div className="flex flex-wrap items-center gap-2 rounded-xl border px-4 py-3 text-sm">
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card px-4 py-3 text-sm">
               <span className="font-medium">物流：</span>
               <Link href="/orders?shipmentDelayed=1" className="hover:underline">
                 <Badge variant={counts.delayedShipments > 0 ? 'warn' : 'secondary'}>
@@ -273,7 +300,7 @@ export default async function HomePage(props: {
             </div>
           )}
           {missingFileOrders.length > 0 && (
-            <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm md:col-span-2">
+            <div className="rounded-xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm md:col-span-2">
               <span className="font-medium">缺必备印刷稿件：</span>{' '}
               {missingFileOrders.map((o, i) => (
                 <span key={o.orderId}>
@@ -293,7 +320,7 @@ export default async function HomePage(props: {
       )}
 
       {data.isAdmin && financeAlerts && (financeAlerts.overdueReceivableCount > 0 || financeAlerts.dueSoonPayableCount > 0) && (
-        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
+        <div className="rounded-xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm">
           <span className="font-medium">资金提醒（仅管理员）：</span>
           {financeAlerts.overdueReceivableCount > 0 && (
             <span className="text-destructive">
@@ -331,7 +358,7 @@ export default async function HomePage(props: {
             className={`rounded-xl border px-4 py-3 text-sm ${
               taxRebateAlerts.overdueCount > 0 || taxRebateAlerts.exceptionCount > 0
                 ? 'border-destructive/40 bg-destructive/10'
-                : 'border-amber-500/40 bg-amber-500/10'
+                : 'border-warning/50 bg-warning/10'
             }`}
           >
             <span className="font-medium">退税提醒（仅管理员）：</span>
@@ -362,14 +389,12 @@ export default async function HomePage(props: {
           </div>
         )}
 
-      <section aria-label="生产看板" className="space-y-3">
-        <div>
-          <h2 className="text-lg font-semibold">生产看板</h2>
-          <p className="text-sm text-muted-foreground">
-            按预计出货日提醒：订单提前 {settings.orderLeadDays} 天、子合同提前{' '}
-            {settings.subcontractLeadDays} 天、部分发货停滞 {settings.partialStaleDays} 天标红。每组列最紧急的 8 条。
-          </p>
-        </div>
+      <section aria-label="生产看板">
+        <SectionCard
+          title="生产看板"
+          subtitle={`按预计出货日提醒：订单提前 ${settings.orderLeadDays} 天、子合同提前 ${settings.subcontractLeadDays} 天、部分发货停滞 ${settings.partialStaleDays} 天标红。每组列最紧急的 8 条，点右上角数字跳对应筛选列表。`}
+          contentClassName="space-y-4"
+        >
         <div className="grid gap-4 lg:grid-cols-2">
           <BoardCard
             icon={AlertTriangle}
@@ -435,7 +460,7 @@ export default async function HomePage(props: {
           </BoardCard>
         </div>
 
-        <details className="rounded-xl border bg-card px-4 py-3">
+        <details className="rounded-xl border border-border bg-muted/30 px-4 py-3">
           <summary className="flex cursor-pointer items-center gap-2 text-sm font-medium">
             <Settings2 className="size-4" /> 提醒规则
             <span className="font-normal text-muted-foreground">
@@ -466,16 +491,23 @@ export default async function HomePage(props: {
             )}
           </div>
         </details>
+        </SectionCard>
       </section>
 
       <section aria-label="待办与状态" className="grid gap-4 lg:grid-cols-2">
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-base">我的待办</CardTitle>
-          </CardHeader>
-          <CardContent className="grid gap-2 sm:grid-cols-2">
+        <SectionCard title="我的待办" contentClassName="grid gap-2 sm:grid-cols-2">
+            {data.todos.length === 0 ? (
+              <div className="sm:col-span-2">
+                <EmptyState
+                  icon={CheckCircle2}
+                  size="sm"
+                  title="暂无待办"
+                  description="有需要你处理的单据时会出现在这里。"
+                />
+              </div>
+            ) : null}
             {data.todos.map((c) => (
-              <div key={c.key} className="space-y-2 rounded-lg border p-3">
+              <div key={c.key} className="space-y-2 rounded-lg border border-border p-3">
                 <div className="text-sm font-medium">{c.title}</div>
                 <TodoLink href={c.primary.href} label={c.primary.label} count={c.primary.count} />
                 {c.secondary ? (
@@ -483,23 +515,24 @@ export default async function HomePage(props: {
                 ) : null}
               </div>
             ))}
-          </CardContent>
-        </Card>
+        </SectionCard>
 
-        <Card>
-          <CardHeader className="pb-2">
-            <div className="flex items-center justify-between gap-3">
-              <CardTitle className="text-base">订单状态分布</CardTitle>
-              <Link href="/orders" className="text-sm text-primary hover:underline">
-                全部订单
-              </Link>
-            </div>
-          </CardHeader>
-          <CardContent className="space-y-2.5">
+        <SectionCard
+          title="订单状态分布"
+          subtitle="点状态跳订单列表同口径筛选。"
+          action={
+            <Link href="/orders" className="text-sm text-primary hover:underline">
+              全部订单
+            </Link>
+          }
+          contentClassName="space-y-2.5"
+        >
             {data.statusBuckets.length === 0 ? (
-              <p className="py-6 text-center text-sm text-muted-foreground">
-                还没有订单。用上方 AI 助手一句话生成草稿，或点「新建订单」开始。
-              </p>
+              <EmptyState
+                size="sm"
+                title="还没有订单"
+                description="用上方 AI 助手一句话生成草稿，或点「新建订单」开始。"
+              />
             ) : (
               data.statusBuckets.map((b) => (
                 <Link key={b.status} href={b.href} className="block space-y-1">
@@ -507,9 +540,9 @@ export default async function HomePage(props: {
                     <span className="truncate">{b.label}</span>
                     <span className="font-semibold tabular-nums">{b.count}</span>
                   </span>
-                  <span className="block h-1.5 overflow-hidden rounded-full bg-muted">
+                  <span className="block h-2 overflow-hidden rounded-full bg-muted">
                     <span
-                      className="block h-full rounded-full bg-primary/70"
+                      className="block h-full rounded-full bg-primary"
                       style={{ width: `${Math.max(4, Math.round((b.count / maxBucket) * 100))}%` }}
                     />
                   </span>
@@ -526,26 +559,30 @@ export default async function HomePage(props: {
                 ))}
               </div>
             ) : null}
-          </CardContent>
-        </Card>
+        </SectionCard>
       </section>
 
-      <section aria-label="重点订单" className="space-y-3">
-        <div className="flex items-end justify-between gap-4">
-          <div>
-            <h2 className="text-lg font-semibold">重点订单</h2>
-            <p className="text-sm text-muted-foreground">风险优先：出货逾期 → 临近出货 → 预计出货日近。</p>
-          </div>
-          <Link href="/orders" className="shrink-0 text-sm text-primary hover:underline">
-            去订单列表
-          </Link>
-        </div>
-        <Card>
-          <CardContent className="px-0 py-0 sm:px-6 sm:py-2">
+      <section aria-label="重点订单">
+        <SectionCard
+          title="重点订单"
+          subtitle="风险优先：出货逾期 → 临近出货 → 预计出货日近（不是按创建时间排序）。"
+          action={
+            <Link href="/orders" className="text-sm text-primary hover:underline">
+              去订单列表
+            </Link>
+          }
+          contentClassName="px-0 sm:px-2"
+        >
             {data.focusOrders.length === 0 ? (
-              <div className="px-4 py-12 text-center text-sm text-muted-foreground">
-                暂无订单。用上方 AI 助手输入一句话生成草稿，或手动新建订单。
-              </div>
+              <EmptyState
+                title="暂无重点订单"
+                description="还没有订单。用上方 AI 助手输入一句话生成草稿，或手动新建订单；有订单后这里按风险优先列出。"
+                action={
+                  <Button asChild size="sm">
+                    <Link href="/orders/new">新建订单</Link>
+                  </Button>
+                }
+              />
             ) : (
               <>
                 <ul className="divide-y sm:hidden">
@@ -569,7 +606,7 @@ export default async function HomePage(props: {
                 <div className="hidden overflow-x-auto sm:block">
                   <Table>
                     <TableHeader>
-                      <TableRow>
+                      <TableRow className="bg-muted/50 hover:bg-muted/50">
                         <TableHead>订单号</TableHead>
                         <TableHead>标题</TableHead>
                         <TableHead>客户</TableHead>
@@ -612,8 +649,7 @@ export default async function HomePage(props: {
                 </div>
               </>
             )}
-          </CardContent>
-        </Card>
+        </SectionCard>
       </section>
     </main>
   )
@@ -639,8 +675,14 @@ function BoardCard({
 }) {
   const alert = count > 0
   return (
-    <Card className={alert && tone === 'destructive' ? 'border-destructive/50' : undefined}>
-      <CardHeader className="pb-2">
+    <Card
+      className={[
+        'gap-3 bg-muted/30 py-4',
+        alert && tone === 'destructive' ? 'border-destructive/50' : '',
+        alert && tone === 'warn' ? 'border-warning/60' : '',
+      ].join(' ')}
+    >
+      <CardHeader className="px-4 pb-0">
         <div className="flex items-start justify-between gap-4">
           <CardTitle className="text-base flex items-center gap-2">
             <span
@@ -649,7 +691,7 @@ function BoardCard({
                 alert && tone === 'destructive'
                   ? 'bg-destructive/10 text-destructive'
                   : alert
-                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
+                    ? 'bg-warning/15 text-amber-700 dark:text-amber-400'
                     : 'bg-secondary text-secondary-foreground',
               ].join(' ')}
             >
@@ -661,7 +703,11 @@ function BoardCard({
             <span
               className={[
                 'text-3xl font-semibold tabular-nums',
-                alert && tone === 'destructive' ? 'text-destructive' : undefined,
+                alert && tone === 'destructive'
+                  ? 'text-destructive'
+                  : alert
+                    ? 'text-amber-700 dark:text-amber-400'
+                    : 'text-muted-foreground',
               ]
                 .filter(Boolean)
                 .join(' ')}
@@ -671,9 +717,9 @@ function BoardCard({
           </Link>
         </div>
       </CardHeader>
-      <CardContent className="space-y-2">
+      <CardContent className="space-y-2 px-4">
         {count === 0 ? (
-          <p className="text-sm text-muted-foreground py-2">{emptyText}</p>
+          <EmptyState icon={CheckCircle2} size="sm" title={emptyText} />
         ) : (
           <ul className="divide-y">{children}</ul>
         )}
@@ -790,8 +836,8 @@ function TodoLink({
     <Link
       href={href}
       className={[
-        'flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm transition',
-        subtle ? 'bg-muted/20 hover:bg-muted/40 border-muted' : 'hover:border-primary/30 hover:bg-primary/5',
+        'flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2 text-sm transition',
+        subtle ? 'bg-muted/30 hover:bg-muted/60' : 'hover:border-primary/50 hover:bg-primary/[0.05]',
       ].join(' ')}
     >
       <span className="min-w-0 truncate">{label}</span>

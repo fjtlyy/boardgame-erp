@@ -1,6 +1,7 @@
 'use client'
 
-import { Menu, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
+import { Menu, PackagePlus, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
+import Link from 'next/link'
 import * as React from 'react'
 
 import { Button } from '@/components/ui/button'
@@ -48,7 +49,7 @@ export function DashboardShell({
   const closeMobile = React.useCallback(() => setMobileOpen(false), [])
 
   return (
-    <div className="flex h-dvh w-full overflow-hidden bg-muted/30 print:h-auto print:overflow-visible">
+    <div className="flex h-dvh w-full overflow-hidden bg-background print:h-auto print:overflow-visible">
       {mobileOpen ? (
         <button
           type="button"
@@ -76,7 +77,7 @@ export function DashboardShell({
 
       <div className="flex h-dvh min-w-0 flex-1 flex-col print:h-auto">
         <header
-          className="sticky top-0 z-30 flex h-14 shrink-0 items-center gap-2 border-b bg-background/80 px-3 backdrop-blur-md supports-[backdrop-filter]:bg-background/70"
+          className="sticky top-0 z-30 flex h-14 shrink-0 items-center gap-2 border-b border-border bg-card/85 px-3 backdrop-blur-md supports-[backdrop-filter]:bg-card/75"
         >
           <Button
             type="button"
@@ -100,7 +101,13 @@ export function DashboardShell({
           >
             {collapsed ? <PanelLeftOpen className="size-5" /> : <PanelLeftClose className="size-5" />}
           </Button>
-          <div className="min-w-0 flex-1 text-sm text-muted-foreground truncate pl-1">桌游 OEM/ODM 协作</div>
+          <div className="min-w-0 flex-1 truncate pl-1 text-sm font-medium">桌游 OEM/ODM 协作</div>
+          <Button asChild size="sm" className="hidden shrink-0 md:inline-flex">
+            <Link href="/orders/new">
+              <PackagePlus className="size-4" />
+              新建订单
+            </Link>
+          </Button>
           <ModeToggle />
         </header>
 
