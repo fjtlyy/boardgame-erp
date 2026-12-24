@@ -24,6 +24,7 @@ import { getOrder } from '@/server/orders'
 import {
   getOrderFileSettings,
   listOrderFiles,
+  listPrintExemptions,
   missingComponentLabelsForOrder,
   type OrderFileRow,
 } from '@/server/order-files'
@@ -71,6 +72,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     (it) => resolveComponentKind({ type: it.type, kindCode: it.kindCode, alias: it.alias, values: it.values }).kindCode === 'card',
   ).length
   const missingFiles = filesMigrated ? await missingComponentLabelsForOrder(id, order.status) : []
+  const printExemptions = filesMigrated ? await listPrintExemptions(id) : []
 
   // 订单行投影：部件 → 商品库 product_id（整商品外发按 ID 认领身份）
   const productIdByComponent = new Map<string, string | null>()
@@ -551,6 +553,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       <OrderFilesPanel
         orderId={order.id}
         initialFiles={orderFiles}
+        initialExemptions={printExemptions}
         isAdmin={user?.role === 'admin'}
         missing={missingFiles}
         requiredCategories={fileSettings.requiredCategories}

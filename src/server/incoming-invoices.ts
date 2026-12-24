@@ -1039,6 +1039,7 @@ export async function listIncomingInvoiceOptions() {
     ),
     query<{ id: string; code: string; title: string }>(
       `SELECT id, code::text AS code, title FROM erp.orders
+       WHERE status::text NOT IN ('cancelled', 'merged')
        ORDER BY created_at DESC LIMIT 200`,
     ),
     query<{ id: string; code: string; order_code: string }>(

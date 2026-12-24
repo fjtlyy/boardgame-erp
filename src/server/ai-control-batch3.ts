@@ -36,6 +36,7 @@ import { listDielineProjects } from './dieline-projects'
 import {
   getOrderFileSettings,
   listOrderFiles,
+  listPrintExemptions,
   missingComponentLabelsForOrder,
   type OrderFileRow,
 } from './order-files'
@@ -346,7 +347,7 @@ async function archiveWarnings(kind: PartyKind, party: PartyRow): Promise<string
     const r = await query<{ n: string }>(
       `SELECT count(*)::text AS n FROM erp.orders
        WHERE customer_id = $1
-         AND status NOT IN ('order_archived', 'closed', 'cancelled')`,
+         AND status NOT IN ('order_archived', 'closed', 'cancelled', 'merged')`,
       [party.id],
     )
     const open = Number(r.rows[0]?.n ?? 0)
@@ -815,6 +816,86 @@ async function buildFileReply(ctx: Ctx): Promise<AssistantReply> {
   const order = await resolveOrder(ctx)
   if (!order) return needOrder(ctx, 'order_file', '文件')
   const orderLink = { href: `/orders/${order.id}`, label: `打开订单 ${order.code}（文件区）` }
+
+  // 部件「无需印刷稿件」确认/撤销：定位部件生成确认卡，点允许才执行，不直接写库
+  if (cmd.mode === 'print_exemption') {
+    const options = scopeOptionsFromBom(order.components.items)
+    const pool = cmd.gameHint
+      ? options.filter((o) => (o.productName ?? '').includes(cmd.gameHint!))
+      : options
+    const hits = pool.filter(
+      (o) =>
+        ctx.text.includes(o.label.replace(/（.*）$/, '')) ||
+        (cmd.componentLabel != null && o.label.includes(cmd.componentLabel)) ||
+        (cmd.componentType != null && o.componentType === cmd.componentType),
+    )
+    const unique = [...new Map(hits.map((o) => [o.componentId, o])).values()]
+    if (unique.length !== 1) {
+      return reply(
+        {
+          intent: 'order_file',
+          message:
+            unique.length === 0
+              ? `没定位到要确认的部件，请带上部件名再说一次，例如「${order.code} 的棋子无需印刷稿件」。该订单部件：${options.map((o) => `${o.productName ?? '未命名游戏'}·${o.label}`).join('、')}`
+              : `有 ${unique.length} 个部件都符合，请指明游戏名再说一次：${unique.map((o) => `${o.productName ?? '未命名游戏'}·${o.label}`).join('、')}`,
+          links: [orderLink],
+        },
+        ctx,
+      )
+    }
+    const option = unique[0]
+    const exempt = cmd.printExempt !== false
+    const exemptions = await listPrintExemptions(order.id)
+    const already = exemptions.some((e) => e.componentId === option.componentId)
+    if (exempt === already) {
+      return reply(
+        {
+          intent: 'order_file',
+          message: exempt
+            ? `「${option.productName ?? '未命名游戏'}·${option.label}」已确认无需印刷稿件，无需重复确认。`
+            : `「${option.productName ?? '未命名游戏'}·${option.label}」没有无需印刷稿标记，无需恢复。`,
+          links: [orderLink],
+        },
+        ctx,
+      )
+    }
+    const label = `${option.productName ?? '未命名游戏'}·${option.label}`
+    const proposal: AiActionProposal = {
+      type: 'set_print_exemption',
+      title: exempt ? `确认无需印刷稿件 · ${order.code}` : `恢复需要印刷稿 · ${order.code}`,
+      summary: exempt
+        ? `确认订单 ${order.code} 的「${label}」无需印刷稿件，之后不再出现在缺必备印刷稿提醒`
+        : `撤销订单 ${order.code} 的「${label}」无需印刷稿标记，恢复需要印刷稿`,
+      diff: [
+        {
+          label: '部件文稿要求',
+          before: already ? '已确认无需印刷稿件' : '需要印刷稿（缺稿会提醒）',
+          after: exempt ? '无需印刷稿件（不再报缺稿）' : '需要印刷稿（缺稿恢复提醒）',
+        },
+        { label: '范围', before: label, after: '只改这一个部件，其他部件与订单不受影响' },
+      ],
+      adminOnly: false,
+      missing: [],
+      payload: {
+        orderId: order.id,
+        orderCode: order.code,
+        componentId: option.componentId,
+        componentLabel: label,
+        exempt,
+        originalText: ctx.text.slice(0, 2000),
+        expectedBefore: { printExempt: already },
+      },
+    }
+    return reply(
+      {
+        intent: 'order_file',
+        message: '已准备确认卡，请核对部件，点「允许」才执行。',
+        actionProposal: proposal,
+        links: [orderLink],
+      },
+      ctx,
+    )
+  }
 
   if (cmd.mode === 'query' || cmd.mode === 'missing' || cmd.mode === 'upload_guide') {
     const [files, missingLabels] = await Promise.all([

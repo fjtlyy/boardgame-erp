@@ -155,7 +155,7 @@ export async function loadArAp(basis: ReceivableBasis = 'order'): Promise<ArApDa
                 o.currency, o.total_amount::text, o.expected_ship_date::text,
                 o.created_at::date::text AS created_at
          FROM erp.orders o JOIN erp.customers c ON c.id = o.customer_id
-         WHERE o.status <> 'cancelled'
+         WHERE o.status NOT IN ('cancelled', 'merged')
          ORDER BY o.created_at DESC, o.id DESC`,
       ),
       query<{ order_id: string; currency: string; cents: string }>(
@@ -357,7 +357,7 @@ export async function loadArAp(basis: ReceivableBasis = 'order'): Promise<ArApDa
   {
     const agg = await query<{ kind: string; cents: string; cnt: string }>(
       `SELECT 'order' AS kind, COALESCE(SUM(ROUND(total_amount*100)),0)::text AS cents, COUNT(*)::text AS cnt
-         FROM erp.orders WHERE status NOT IN ('cancelled','draft') AND total_amount IS NOT NULL
+         FROM erp.orders WHERE status NOT IN ('cancelled','merged','draft') AND total_amount IS NOT NULL
        UNION ALL
        SELECT 'sub', COALESCE(SUM(ROUND(amount*100)),0)::text, COUNT(*)::text
          FROM erp.sub_contracts WHERE status <> 'cancelled' AND amount IS NOT NULL`,
@@ -1017,7 +1017,7 @@ export async function loadStatement(input: {
     }>(
       `SELECT code, title, total_amount::text, created_at::date::text AS created_at
        FROM erp.orders
-       WHERE customer_id = $1 AND currency = $2 AND status NOT IN ('cancelled', 'draft')
+       WHERE customer_id = $1 AND currency = $2 AND status NOT IN ('cancelled', 'merged', 'draft')
          AND total_amount IS NOT NULL ORDER BY created_at`,
       [input.partyId, currency],
     )

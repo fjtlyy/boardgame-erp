@@ -102,8 +102,24 @@ const TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   shipped: ['fully_shipped_awaiting_payment'],
 }
 
-export function isTerminalOrderStatus(status: OrderStatus): boolean {
-  return status === 'order_archived' || status === 'closed' || status === 'cancelled' || status === 'merged'
+/**
+ * 订单终态统一集合（唯一出处）：归档/关闭/取消/已合并。
+ * 所有提醒、统计、看板、筛选的排除谓词都从这里派生——2026-12-24 事故：
+ * 首页缺稿提醒自带排除名单漏了后加的 merged，已合并订单被误报缺稿。
+ * 新增终态只改这里，禁止各处再手写名单。
+ */
+export const ORDER_TERMINAL_ORDER_STATUSES: readonly OrderStatus[] = [
+  'order_archived',
+  'closed',
+  'cancelled',
+  'merged',
+]
+
+/** 默认列表/统计口径隐藏的状态：已取消 + 已合并（合并后只剩保留单）。 */
+export const ORDER_HIDDEN_STATUSES: readonly OrderStatus[] = ['cancelled', 'merged']
+
+export function isTerminalOrderStatus(status: OrderStatus | string): boolean {
+  return (ORDER_TERMINAL_ORDER_STATUSES as readonly string[]).includes(status)
 }
 
 export function allowedOrderTransitions(from: OrderStatus): readonly OrderStatus[] {

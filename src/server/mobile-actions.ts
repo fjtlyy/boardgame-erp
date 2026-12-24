@@ -45,6 +45,8 @@ import {
   listCarryCandidates,
   listOrderFiles,
   renameOrRecategorizeOrderFile,
+  listPrintExemptions,
+  setPrintExemption,
   restoreOrderFile,
   rollbackOrderFile,
   softDeleteOrderFile,
@@ -95,7 +97,7 @@ type ClaimOutcome =
  */
 export async function claimAiActionLog(input: {
   idempotencyKey: string
-  actionType: 'create_order' | 'advance_order_status' | 'create_shipment' | 'record_payment' | 'update_order' | 'save_dieline_to_order' | 'create_subcontract' | 'update_subcontract' | 'update_shipment' | 'delete_shipment' | 'confirm_invoice' | 'update_invoice' | 'copy_order' | 'update_tax_rebate' | 'convert_quote' | 'create_party' | 'update_party' | 'archive_party' | 'update_dictionary' | 'update_order_file' | 'delete_order_file' | 'generate_customs' | 'create_paper_order' | 'update_paper_order' | 'generate_paper_orders' | 'confirm_paper_order' | 'bulk_update_component_quantity'
+  actionType: 'create_order' | 'advance_order_status' | 'create_shipment' | 'record_payment' | 'update_order' | 'save_dieline_to_order' | 'create_subcontract' | 'update_subcontract' | 'update_shipment' | 'delete_shipment' | 'confirm_invoice' | 'update_invoice' | 'copy_order' | 'update_tax_rebate' | 'convert_quote' | 'create_party' | 'update_party' | 'archive_party' | 'update_dictionary' | 'update_order_file' | 'delete_order_file' | 'generate_customs' | 'create_paper_order' | 'update_paper_order' | 'generate_paper_orders' | 'confirm_paper_order' | 'bulk_update_component_quantity' | 'set_print_exemption'
   targetType: string | null
   targetId: string | null
   targetLabel: string | null
@@ -323,7 +325,7 @@ export async function finalizeAiActionLog(
 
 export type AiActionLogRow = {
   id: string
-  actionType: 'create_order' | 'advance_order_status' | 'create_shipment' | 'record_payment' | 'update_order' | 'save_dieline_to_order' | 'create_subcontract' | 'update_subcontract' | 'update_shipment' | 'delete_shipment' | 'confirm_invoice' | 'update_invoice' | 'copy_order' | 'update_tax_rebate' | 'convert_quote' | 'create_party' | 'update_party' | 'archive_party' | 'update_dictionary' | 'update_order_file' | 'delete_order_file' | 'generate_customs' | 'create_paper_order' | 'update_paper_order' | 'generate_paper_orders' | 'confirm_paper_order' | 'bulk_update_component_quantity'
+  actionType: 'create_order' | 'advance_order_status' | 'create_shipment' | 'record_payment' | 'update_order' | 'save_dieline_to_order' | 'create_subcontract' | 'update_subcontract' | 'update_shipment' | 'delete_shipment' | 'confirm_invoice' | 'update_invoice' | 'copy_order' | 'update_tax_rebate' | 'convert_quote' | 'create_party' | 'update_party' | 'archive_party' | 'update_dictionary' | 'update_order_file' | 'delete_order_file' | 'generate_customs' | 'create_paper_order' | 'update_paper_order' | 'generate_paper_orders' | 'confirm_paper_order' | 'bulk_update_component_quantity' | 'set_print_exemption'
   targetType: string | null
   targetId: string | null
   targetLabel: string | null
@@ -469,6 +471,8 @@ export async function executeMobileAction(
           }
         case 'update_dictionary':
           return { type: 'dictionary', id: null, label: `${action.payload.groupLabel}·${action.payload.value}` }
+        case 'set_print_exemption':
+          return { type: 'order', id: action.payload.orderId, label: action.payload.componentLabel }
         case 'update_order_file':
         case 'delete_order_file':
           return { type: 'order_file', id: action.payload.fileId, label: action.payload.fileName }
@@ -1224,6 +1228,33 @@ export async function executeMobileAction(
             code: null,
           },
           null,
+        )
+      }
+
+      if (action.type === 'set_print_exemption') {
+        const p = action.payload
+        const exemptions = await listPrintExemptions(p.orderId)
+        const current = exemptions.some((e) => e.componentId === p.componentId)
+        if (current !== p.expectedBefore.printExempt) {
+          return fail(['该部件标记状态在确认卡生成后已被修改，请重新下指令核对最新值'])
+        }
+        await setPrintExemption({
+          orderId: p.orderId,
+          componentId: p.componentId,
+          exempt: p.exempt,
+          actorId: user.id,
+          actorRole: user.role,
+          source: 'ai',
+        })
+        return succeed(
+          {
+            summary: p.exempt
+              ? `已确认「${p.componentLabel}」无需印刷稿件，不再出现在缺稿提醒`
+              : `已恢复「${p.componentLabel}」需要印刷稿`,
+            href: `/orders/${p.orderId}`,
+            code: p.orderCode,
+          },
+          p.orderId,
         )
       }
 

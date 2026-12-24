@@ -22,6 +22,7 @@ import {
   type SubContractMergePlan,
 } from '@/lib/order-merge'
 import { ORDER_STATUS_LABELS, type OrderStatus } from '@/lib/order-status-workflow'
+import { planExemptionMerge } from '@/lib/print-exemption'
 
 import { getAdminUser } from './auth'
 import { recordEntityAudit } from './entity-audit'
@@ -772,6 +773,94 @@ export async function executeOrderMerge(
         },
         after: { artworkChoice: action.choice, note: action.note },
       })
+    }
+
+    // 「无需印刷稿件」标记随部件迁移：同部件保留；目标同部件已标记保留目标；
+    // 合并后部件已有当前印刷稿的标记丢弃（与上传自动解除同一规则）。
+    {
+      const reg = await client.query(
+        `SELECT to_regclass('erp.order_component_print_exemptions') AS regclass`,
+      )
+      if ((reg.rows[0] as { regclass: string | null })?.regclass) {
+        const [srcEx, tgtEx, artComps] = await Promise.all([
+          client.query(
+            `SELECT component_id, product_name, component_label, marked_by
+             FROM erp.order_component_print_exemptions WHERE order_id = $1`,
+            [source.id],
+          ),
+          client.query(
+            `SELECT component_id FROM erp.order_component_print_exemptions WHERE order_id = $1`,
+            [target.id],
+          ),
+          client.query(
+            `SELECT DISTINCT component_id FROM erp.order_files
+             WHERE order_id = $1 AND category = 'artwork' AND is_current
+               AND deleted_at IS NULL AND component_id IS NOT NULL`,
+            [target.id],
+          ),
+        ])
+        const srcRows = srcEx.rows as Array<{
+          component_id: string; product_name: string | null
+          component_label: string | null; marked_by: string | null
+        }>
+        const planEx = planExemptionMerge({
+          sourceExemptComponentIds: srcRows.map((r) => r.component_id),
+          componentIdMap: map,
+          targetExemptComponentIds: new Set(
+            (tgtEx.rows as Array<{ component_id: string }>).map((r) => r.component_id),
+          ),
+          mergedComponentIdsWithArtwork: new Set(
+            (artComps.rows as Array<{ component_id: string }>).map((r) => r.component_id),
+          ),
+        })
+        for (const item of planEx.migrate) {
+          const srcRow = srcRows.find((r) => r.component_id === item.sourceComponentId)
+          await client.query(
+            `INSERT INTO erp.order_component_print_exemptions
+               (order_id, component_id, product_name, component_label, marked_by, source, source_order_id)
+             VALUES ($1, $2, $3, $4, $5, 'merge', $6)
+             ON CONFLICT (order_id, component_id) DO NOTHING`,
+            [target.id, item.targetComponentId, srcRow?.product_name ?? null,
+             srcRow?.component_label ?? null, srcRow?.marked_by ?? admin.id, source.id],
+          )
+          await recordEntityAudit(client, {
+            entityType: 'order_component',
+            entityLabel: `${srcRow?.product_name ?? '未命名游戏'}·${srcRow?.component_label ?? '部件'}`,
+            action: 'confirm',
+            actorId: admin.id,
+            orderId: target.id,
+            customerId: target.customerId,
+            before: { printExempt: false },
+            after: {
+              printExempt: true,
+              componentId: item.targetComponentId,
+              mergedFromOrder: source.code,
+              note: '订单合并带入无需印刷稿标记',
+            },
+          })
+        }
+        // 来源标记随源单终结一并清掉（源单已 merged，不再出现在任何提醒）
+        await client.query(
+          `DELETE FROM erp.order_component_print_exemptions WHERE order_id = $1`,
+          [source.id],
+        )
+        if (planEx.dropped.length > 0) {
+          await recordEntityAudit(client, {
+            entityType: 'order',
+            entityId: target.id,
+            entityLabel: target.code,
+            action: 'update',
+            actorId: admin.id,
+            orderId: target.id,
+            customerId: target.customerId,
+            before: { printExemptionsFromMerged: srcRows.map((r) => r.component_id) },
+            after: {
+              droppedPrintExemptions: planEx.dropped,
+              note: '合并时未迁移的无需印刷稿标记及原因',
+            },
+          })
+        }
+      }
     }
 
     // 订纸迁移：主关联 + 关联表；套数已变的标过期待刷新，不静默沿用旧数量

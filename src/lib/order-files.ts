@@ -3,6 +3,8 @@
  * 服务端与界面共用；服务端保存时必须复核，不信任客户端校验结果。
  */
 
+import { isTerminalOrderStatus } from './order-status-workflow'
+
 export const ORDER_FILE_CATEGORIES = [
   'die',
   'artwork',
@@ -316,9 +318,9 @@ export function missingRequiredCategories(
   return normalizeRequiredCategories(required).filter((c) => !present.has(c))
 }
 
-/** 订单状态是否需要必备文件提醒：已确认起、未终止。 */
+/** 订单状态是否需要必备文件提醒：已确认起、未终止（终态含已合并，统一集合）。 */
 export function orderNeedsFiles(status: string): boolean {
-  return !['draft', 'cancelled', 'closed', 'order_archived'].includes(status)
+  return status !== 'draft' && !isTerminalOrderStatus(status)
 }
 
 export function parseRequiredCategories(value: unknown): OrderFileCategory[] {

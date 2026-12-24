@@ -52,6 +52,8 @@ export const ORDER_TERMINAL_STATUSES: readonly OrderStatus[] = [
   'order_archived',
   'closed',
   'cancelled',
+  // 已合并：只剩保留单，源单不进部分发货/重点订单等任何看板口径
+  'merged',
 ]
 
 export type SubcontractStatus =

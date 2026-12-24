@@ -147,6 +147,7 @@ const ACTION_TYPE_LABELS: Record<AiActionLogRow['actionType'], string> = {
   archive_party: '归档/恢复客户/供应商',
   update_dictionary: '字典维护',
   update_order_file: '文件重命名/改类别/指派',
+  set_print_exemption: '确认无需印刷稿件',
   delete_order_file: '文件删除/恢复/回滚',
   generate_customs: '生成出口六单证',
   create_paper_order: '新建订纸工单',

@@ -686,7 +686,7 @@ async function buildPlanReply(input: PlanReplyInput): Promise<AssistantReply> {
             : sets.value
           : undefined,
     })
-    const active = orders.filter((o) => o.status !== 'cancelled')
+    const active = orders.filter((o) => o.status !== 'cancelled' && o.status !== 'merged')
     return emptyReply({
       intent: 'query_orders',
       engine: input.engine,
@@ -1189,7 +1189,7 @@ async function runDashboardAssistantInner(input: {
         : orders
       const inRange =
         filter.countOnly && !includeCancelled
-        ? scopedOrders.filter((o) => o.status !== 'cancelled')
+        ? scopedOrders.filter((o) => o.status !== 'cancelled' && o.status !== 'merged')
           : scopedOrders
 
       const totalSetsAll = inRange.reduce((s, o) => s + o.totalSets, 0)

@@ -125,7 +125,7 @@ export async function createShipment(input: NewShipmentInput): Promise<CreateShi
            END
          )
          WHERE id = $1
-           AND status NOT IN ('closed', 'cancelled', 'order_archived')`,
+           AND status NOT IN ('closed', 'cancelled', 'order_archived', 'merged')`,
         [data.orderId],
       )
 

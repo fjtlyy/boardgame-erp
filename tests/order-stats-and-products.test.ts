@@ -142,7 +142,7 @@ describe('listOrderLineStats 权限、取消单排除与日期区间过滤', () 
     })
 
     const staffRes = await listOrderLineStats({ dateFrom: '2026-01-01', dateTo: '2026-06-30' })
-    expect(statsSql).toContain("o.status::text <> 'cancelled'")
+    expect(statsSql).toContain("o.status::text NOT IN ('cancelled', 'merged')")
     expect(statsParams).toContain('2026-01-01')
     expect(statsParams).toContain('2026-06-30')
     expect(staffRes.rows[0].totalSets).toBe(1200)

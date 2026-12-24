@@ -331,6 +331,16 @@ const DictionaryPayloadSchema = z.object({
   }),
 })
 
+const PrintExemptionPayloadSchema = z.object({
+  orderId: z.string().uuid(),
+  orderCode: z.string().min(1).max(64),
+  componentId: z.string().min(1).max(200),
+  componentLabel: z.string().min(1).max(300),
+  exempt: z.boolean(),
+  originalText: z.string().min(1).max(2000),
+  expectedBefore: z.object({ printExempt: z.boolean() }),
+})
+
 const OrderFileUpdatePayloadSchema = z.object({
   mode: z.enum(['rename', 'recategorize', 'assign']),
   orderId: z.string().uuid(),
@@ -625,6 +635,15 @@ export const AiActionProposalSchema = z.discriminatedUnion('type', [
     adminOnly: z.literal(false),
     missing: z.array(z.string().max(200)).max(10),
     payload: OrderFileUpdatePayloadSchema.nullable(),
+  }),
+  z.object({
+    type: z.literal('set_print_exemption'),
+    title: z.string().min(1).max(100),
+    summary: z.string().min(1).max(500),
+    diff: z.array(DiffItemSchema).max(12),
+    adminOnly: z.literal(false),
+    missing: z.array(z.string().max(200)).max(10),
+    payload: PrintExemptionPayloadSchema.nullable(),
   }),
   z.object({
     type: z.literal('delete_order_file'),

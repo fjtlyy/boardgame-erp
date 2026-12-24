@@ -274,7 +274,7 @@ export async function getDashboardData(): Promise<DashboardData> {
          FROM erp.orders o
          LEFT JOIN erp.sub_contracts sc ON sc.order_id = o.id
          LEFT JOIN erp.shipments    sh ON sh.order_id = o.id
-         WHERE
+         WHERE o.status::text NOT IN ('cancelled', 'merged', 'closed', 'order_archived') AND (
            (sc.expected_delivery IS NOT NULL
              AND sc.expected_delivery < current_date
              AND sc.status::text NOT IN ('delivered','cancelled'))
@@ -301,6 +301,7 @@ export async function getDashboardData(): Promise<DashboardData> {
     query<{ status: OrderStatus; count: number }>(
       `SELECT status::text AS status, COUNT(*)::int AS count
        FROM erp.orders
+       WHERE status::text NOT IN ('cancelled', 'merged')
        GROUP BY status
        ORDER BY count DESC`,
     ),

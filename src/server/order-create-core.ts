@@ -25,7 +25,7 @@ import {
 
 import { touchAccessoryLastValuesInTx } from './accessory-last-values'
 import { recordEntityAudit } from './entity-audit'
-import { attachCarryReferencesInTx, carryHistoricalArtworkInTx } from './order-files'
+import { attachCarryReferencesInTx, carryHistoricalArtworkInTx, carryPrintExemptionsInTx } from './order-files'
 import { syncOrderProjectionInTx } from './order-projection'
 import { generatePaperOrdersForOrderInTx } from './paper-order-generation'
 import {
@@ -402,6 +402,17 @@ export async function insertOrderInTx(
   // 每卡牌部件自动生成一张订纸草稿工单（历史优先/成本候选，确认才生效）
   await generatePaperOrdersForOrderInTx(client, { orderId: ins.rows[0].id, actorId, source: 'system' })
 
+  // 复制订单：「无需印刷稿件」标记随部件映射带入（与是否勾选带文件无关；
+  // 已带入印刷稿的部件不带标记，carry 内校验）。历史自动带入走下方历史路径。
+  // 注意顺序：先带标记、后带文件——带入印刷稿时会由 attach 自动解除对应标记。
+  if (data.carryFromOrderId) {
+    await carryPrintExemptionsInTx(client, {
+      sourceOrderId: data.carryFromOrderId,
+      newOrderId: ins.rows[0].id,
+      actorId,
+      source: 'copy',
+    }).catch(() => 0)
+  }
   if (data.carryFileIds && data.carryFileIds.length > 0) {
     await attachCarryReferencesInTx(client, {
       newOrderId: ins.rows[0].id,

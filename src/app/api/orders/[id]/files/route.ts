@@ -3,7 +3,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { isOrderFileCategory } from '@/lib/order-files'
 import { logServerError } from '@/lib/server-errors'
 import { getCurrentUser } from '@/server/auth'
-import { OrderFileError, listOrderFiles, uploadOrderFiles } from '@/server/order-files'
+import { OrderFileError, listOrderFiles, listPrintExemptions, uploadOrderFiles } from '@/server/order-files'
 
 export const dynamic = 'force-dynamic'
 
@@ -14,11 +14,14 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   try {
     const { id } = await params
     const sp = req.nextUrl.searchParams
-    const files = await listOrderFiles(id, {
-      currentOnly: sp.get('current') === '1',
-      includeDeleted: sp.get('deleted') === '1' && user.role === 'admin',
-    })
-    return NextResponse.json({ ok: true, files })
+    const [files, exemptions] = await Promise.all([
+      listOrderFiles(id, {
+        currentOnly: sp.get('current') === '1',
+        includeDeleted: sp.get('deleted') === '1' && user.role === 'admin',
+      }),
+      listPrintExemptions(id),
+    ])
+    return NextResponse.json({ ok: true, files, exemptions })
   } catch (e) {
     const requestId = logServerError('GET /api/orders/[id]/files', e)
     return NextResponse.json({ ok: false, error: '读取失败', requestId }, { status: 500 })

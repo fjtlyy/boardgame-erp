@@ -174,6 +174,7 @@ export const AI_ACTION_REGISTRY: readonly AiActionDef[] = [
   { id: 'dictionary.update', module: '字典', label: '字典新增/改名/停用/恢复（管理员，被引用只停用不硬删）', kind: 'update', permission: 'admin', confirmTier: 'admin_confirm', connected: true, examples: ['新增卡牌纸型 350g黑芯纸', '停用字典里的哑膜'] },
   { id: 'file.query', module: '文件单证', label: '查订单文件（按游戏/部件/类别）与缺失提醒', kind: 'query', permission: 'staff', confirmTier: 'direct', connected: true, examples: ['这个订单还缺什么文件', '查游戏 A 盒子的图稿'] },
   { id: 'file.update', module: '文件单证', label: '文件重命名/改类别/指派部件（整条版本链）', kind: 'update', permission: 'staff', confirmTier: 'diff_confirm', connected: true, examples: ['把文件 box.pdf 改名为 box-v2.pdf'] },
+  { id: 'file.print_exemption', module: '文件单证', label: '部件确认无需印刷稿件/恢复需要印刷稿（确认卡执行，不再报缺稿）', kind: 'update', permission: 'staff', confirmTier: 'diff_confirm', connected: true, examples: ['这个订单的棋子无需印刷稿件', '牛卡盒恢复需要印刷稿'] },
   { id: 'file.delete', module: '文件单证', label: '文件删除/恢复/版本回滚（管理员）', kind: 'delete', permission: 'admin', confirmTier: 'admin_confirm', connected: true, examples: ['删除文件 old.pdf'] },
   { id: 'customs.generate', module: '文件单证', label: '生成出口六单证（管理员，按发货批次）', kind: 'generate', permission: 'admin', confirmTier: 'admin_confirm', connected: true, examples: ['生成这个订单第一批的出口单证'] },
   { id: 'document.link', module: '文件单证', label: '拆单合同/供应商发票打印与导出入口', kind: 'export', permission: 'staff', confirmTier: 'direct', connected: true, examples: ['打开这个订单的拆单合同'] },
@@ -973,7 +974,9 @@ export function parseFileCategoryHint(text: string): { value: string; label: str
 }
 
 export type FileCommand = {
-  mode: 'query' | 'missing' | 'upload_guide' | 'rename' | 'recategorize' | 'assign' | 'delete' | 'restore' | 'rollback'
+  mode: 'query' | 'missing' | 'upload_guide' | 'rename' | 'recategorize' | 'assign' | 'delete' | 'restore' | 'rollback' | 'print_exemption'
+  /** print_exemption 时：true=确认无需印刷稿，false=恢复需要印刷稿 */
+  printExempt: boolean | null
   /** 文件名提示（服务端在订单文件里匹配消歧） */
   fileHint: string | null
   newFileName: string | null
@@ -988,6 +991,7 @@ export type FileCommand = {
 export function isFileIntent(text: string): boolean {
   if (/出口单证|六单证|报关单/.test(text)) return false // 单证单独处理
   if (/刀线|刀模/.test(text) && /生成/.test(text)) return false // 刀线生成走第一批
+  if (/无需印刷|不需要印刷|不用印刷|恢复需要印刷/.test(text)) return true
   return /文件|图稿|打样照片|客户确认/.test(text) &&
     /查|有哪些|缺|上传|改名|重命名|类别|指派|归到|移到|删除|恢复|回滚|版本/.test(text)
 }
@@ -996,7 +1000,9 @@ export function parseFileCommand(text: string): FileCommand {
   const category = parseFileCategoryHint(text)
   const comp = parseComponentTypeHint(text)
   const versionMatch = text.match(/v\s*(\d{1,3})/i)
-  const mode: FileCommand['mode'] = /上传/.test(text)
+  const mode: FileCommand['mode'] = /无需印刷|不需要印刷|不用印刷|恢复需要印刷/.test(text)
+    ? 'print_exemption'
+    : /上传/.test(text)
     ? 'upload_guide'
     : /还缺|缺什么|缺失|没上传|未上传/.test(text)
       ? 'missing'
@@ -1027,6 +1033,7 @@ export function parseFileCommand(text: string): FileCommand {
   }
   return {
     mode,
+    printExempt: mode === 'print_exemption' ? !/恢复需要印刷/.test(text) : null,
     fileHint,
     newFileName,
     category: category?.value ?? null,

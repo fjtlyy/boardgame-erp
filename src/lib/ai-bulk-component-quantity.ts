@@ -152,7 +152,7 @@ export type BulkQuantityHit = {
 }
 
 /** 终态不改：取消/归档/关闭是历史记录，批量改只动未取消未归档订单 */
-export const BULK_EXCLUDED_STATUSES = new Set(['cancelled', 'order_archived', 'closed'])
+export const BULK_EXCLUDED_STATUSES = new Set(['cancelled', 'order_archived', 'closed', 'merged'])
 
 function perSetQuantityOf(it: BulkOrderItem): number | null {
   const raw =

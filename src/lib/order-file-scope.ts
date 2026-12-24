@@ -97,6 +97,8 @@ export function buildOrderFileTree<T extends ScopedFileLike>(
   options: readonly OrderFileScopeOption[],
   files: readonly T[],
   requiredCategories: readonly OrderFileCategory[],
+  /** 已人工确认「无需印刷稿件」的部件 id：缺稿判定统一排除（见 lib/print-exemption） */
+  exemptComponentIds?: ReadonlySet<string>,
 ): { products: ProductNode<T>[]; unassigned: T[]; orphan: T[] } {
   const byComponent = new Map<string, T[]>()
   const unassigned: T[] = []
@@ -123,7 +125,7 @@ export function buildOrderFileTree<T extends ScopedFileLike>(
     product.components.push({
       option,
       files: compFiles,
-      missing: missingForComponent(compFiles, requiredCategories),
+      missing: missingForComponent(compFiles, requiredCategories, exemptComponentIds?.has(option.componentId) ?? false),
     })
   }
   return { products: [...productMap.values()], unassigned, orphan }
@@ -136,11 +138,15 @@ export function buildOrderFileTree<T extends ScopedFileLike>(
 export function missingForComponent(
   files: readonly ScopedFileLike[],
   requiredCategories: readonly OrderFileCategory[],
+  /** 已确认无需印刷稿件：印刷稿类别不再报缺（其他必备类别不受影响，现只有印刷稿是必备） */
+  printExempt = false,
 ): OrderFileCategory[] {
   const present = new Set(
     files.filter((f) => f.isCurrent && !f.deletedAt).map((f) => f.category),
   )
-  return normalizeRequiredCategories(requiredCategories).filter((c) => !present.has(c))
+  return normalizeRequiredCategories(requiredCategories).filter(
+    (c) => !present.has(c) && !(printExempt && c === 'artwork'),
+  )
 }
 
 export function missingComponentLabels<T extends ScopedFileLike>(
@@ -148,8 +154,9 @@ export function missingComponentLabels<T extends ScopedFileLike>(
   files: readonly T[],
   requiredCategories: readonly OrderFileCategory[],
   categoryLabels: Record<OrderFileCategory, string>,
+  exemptComponentIds?: ReadonlySet<string>,
 ): string[] {
-  const { products } = buildOrderFileTree(options, files, requiredCategories)
+  const { products } = buildOrderFileTree(options, files, requiredCategories, exemptComponentIds)
   const out: string[] = []
   for (const p of products)
     for (const c of p.components)

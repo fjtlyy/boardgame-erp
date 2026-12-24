@@ -23,7 +23,8 @@ import {
   type OrderFileCategory,
 } from '@/lib/order-files'
 import { buildOrderFileTree, type OrderFileScopeOption } from '@/lib/order-file-scope'
-import type { OrderFileRow } from '@/server/order-files'
+import type { OrderFileRow, PrintExemption } from '@/server/order-files'
+import { PRINT_EXEMPTION_SOURCE_LABELS } from '@/lib/print-exemption'
 import { VersionAnnotationDialog } from './VersionAnnotationDialog'
 
 export type { OrderFileScopeOption }
@@ -46,6 +47,7 @@ const REQUIRED_ARTWORK_ONLY: OrderFileCategory[] = ['artwork']
 export function OrderFilesPanel({
   orderId,
   initialFiles,
+  initialExemptions,
   isAdmin,
   missing,
   requiredCategories,
@@ -54,14 +56,24 @@ export function OrderFilesPanel({
 }: {
   orderId: string
   initialFiles: OrderFileRow[]
+  /** 已确认「无需印刷稿件」的部件标记（谁/何时/来源） */
+  initialExemptions: PrintExemption[]
   isAdmin: boolean
-  /** 细化到部件的缺失提醒，如「游戏A·卡牌缺图稿」 */
+  /** 细化到部件的缺失提醒，如「游戏A·卡牌缺图稿」（服务端首屏值，本地随标记/上传重算） */
   missing: string[]
   requiredCategories: OrderFileCategory[]
   settingsPersisted: boolean
   scopeOptions: OrderFileScopeOption[]
 }) {
   const [files, setFiles] = useState(initialFiles)
+  const [exemptions, setExemptions] = useState(initialExemptions)
+  const [exemptDialog, setExemptDialog] = useState<{
+    option: OrderFileScopeOption
+    productName: string
+    exempt: boolean
+  } | null>(null)
+  const [exemptSaving, setExemptSaving] = useState(false)
+  void missing
   const [filter, setFilter] = useState<'all' | OrderFileCategory>('all')
   const [category, setCategory] = useState<OrderFileCategory>('artwork')
   const [note, setNote] = useState('')
@@ -83,8 +95,42 @@ export function OrderFilesPanel({
 
   async function refresh(includeDeleted = showDeleted) {
     const res = await fetch(`/api/orders/${orderId}/files${includeDeleted ? '?deleted=1' : ''}`)
-    const data = (await res.json().catch(() => null)) as { ok?: boolean; files?: OrderFileRow[] } | null
+    const data = (await res.json().catch(() => null)) as {
+      ok?: boolean; files?: OrderFileRow[]; exemptions?: PrintExemption[]
+    } | null
     if (res.ok && data?.files) setFiles(data.files)
+    if (res.ok && data?.exemptions) setExemptions(data.exemptions)
+  }
+
+  /** 标记/撤销「无需印刷稿件」：确认弹窗点确认后调用，成功后本地立即更新缺稿提醒。 */
+  async function confirmExemptDialog() {
+    if (!exemptDialog) return
+    setExemptSaving(true)
+    try {
+      const res = await fetch(`/api/orders/${orderId}/files/print-exemption`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          componentId: exemptDialog.option.componentId,
+          exempt: exemptDialog.exempt,
+        }),
+      })
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean; exemptions?: PrintExemption[]; error?: string
+      } | null
+      if (!res.ok || !data?.ok) throw new Error(data?.error ?? '保存失败')
+      if (data.exemptions) setExemptions(data.exemptions)
+      toast.success(
+        exemptDialog.exempt
+          ? `已确认「${exemptDialog.productName}·${exemptDialog.option.label}」无需印刷稿件，不再出现在缺稿提醒`
+          : `已恢复「${exemptDialog.productName}·${exemptDialog.option.label}」需要印刷稿，缺稿提醒恢复`,
+      )
+      setExemptDialog(null)
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : '保存失败')
+    } finally {
+      setExemptSaving(false)
+    }
   }
 
   /** 已建空草稿补救：从同客户同产品历史订单带入文稿引用 */
@@ -300,13 +346,23 @@ export function OrderFilesPanel({
 
 
   const visible = files.filter((f) => filter === 'all' || f.category === filter)
+  const exemptIds = useMemo(
+    () => new Set(exemptions.map((e) => e.componentId)),
+    [exemptions],
+  )
+  const exemptionByComponent = new Map(exemptions.map((e) => [e.componentId, e] as const))
   const tree = useMemo(
-    () => buildOrderFileTree(scopeOptions, visible, required),
-    [scopeOptions, visible, required],
+    () => buildOrderFileTree(scopeOptions, visible, required, exemptIds),
+    [scopeOptions, visible, required, exemptIds],
   )
   const missingTree = useMemo(
-    () => buildOrderFileTree(scopeOptions, files, required),
-    [scopeOptions, files, required],
+    () => buildOrderFileTree(scopeOptions, files, required, exemptIds),
+    [scopeOptions, files, required, exemptIds],
+  )
+  const missingLabels = missingTree.products.flatMap((prod) =>
+    prod.components.flatMap((c) =>
+      c.missing.map((cat) => `${prod.productName}·${c.option.label}缺${ORDER_FILE_CATEGORY_LABELS[cat]}`),
+    ),
   )
   const missingByComponent = new Map(
     missingTree.products.flatMap((p) => p.components.map((c) => [c.option.componentId, c.missing] as const)),
@@ -470,9 +526,9 @@ export function OrderFilesPanel({
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        {missing.length > 0 && (
+        {missingLabels.length > 0 && (
           <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
-            缺必备印刷稿件：{missing.join('；')}（上传到对应部件后自动消除）
+            缺必备印刷稿件：{missingLabels.join('；')}（上传到对应部件后自动消除；本来不印刷的部件在下方部件行点「无需印刷稿件」确认）
           </div>
         )}
         <div className="flex flex-wrap items-center gap-2">
@@ -553,10 +609,57 @@ export function OrderFilesPanel({
                       </Badge>
                     </button>
                   ))}
-                  <span className="ml-auto flex gap-2">
+                  <span className="ml-auto flex flex-wrap gap-2">
                     {visibleUploadCategories(filter).map((c)=>(<span key={c}>{uploadButton({ kind: 'component', option, category: c }, `上传${ORDER_FILE_CATEGORY_LABELS[c]}`)}</span>))}
                   </span>
                 </div>
+                {(() => {
+                  const ex = exemptionByComponent.get(option.componentId)
+                  const hasArtwork = compFiles.some(
+                    (f) => f.category === 'artwork' && f.isCurrent && !f.deletedAt,
+                  )
+                  if (ex) {
+                    return (
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <Badge variant="outline" className="border-emerald-500/50 text-emerald-700 dark:text-emerald-400">
+                          已确认无需印刷稿件
+                        </Badge>
+                        <span className="text-muted-foreground">
+                          {ex.markedByName ?? '—'} · {ex.markedAt.slice(0, 16).replace('T', ' ')} ·{' '}
+                          {PRINT_EXEMPTION_SOURCE_LABELS[ex.source]}
+                          {ex.sourceOrderCode ? `（来源 ${ex.sourceOrderCode}）` : ''}
+                          ；之后上传印刷稿会自动解除此标记
+                        </span>
+                        <Button
+                          size="sm" variant="outline"
+                          onClick={() => setExemptDialog({ option, productName: product.productName, exempt: false })}
+                        >
+                          {option.label}恢复需要印刷稿
+                        </Button>
+                      </div>
+                    )
+                  }
+                  if (hasArtwork) {
+                    return (
+                      <p className="text-xs text-muted-foreground">
+                        {option.label}已有印刷稿件，不适用「无需印刷稿件」确认。
+                      </p>
+                    )
+                  }
+                  return (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        size="sm" variant="outline"
+                        onClick={() => setExemptDialog({ option, productName: product.productName, exempt: true })}
+                      >
+                        {option.label}无需印刷稿件，确认
+                      </Button>
+                      <span className="text-xs text-muted-foreground">
+                        如棋子、素面盒本来不印刷，确认后不再报缺稿。
+                      </span>
+                    </div>
+                  )
+                })()}
                 {renderGroups(compFiles)}
               </div>
             )})}
@@ -604,6 +707,29 @@ export function OrderFilesPanel({
         <div className="rounded-md border px-3 py-2 text-xs text-muted-foreground">
           必备文稿只有印刷稿件（按每个游戏部件判定）；刀模、合同、打样稿件、客户确认等不是必备，缺了不提示。
         </div>
+
+        <Dialog open={exemptDialog != null} onOpenChange={(o) => { if (!o) setExemptDialog(null) }}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>
+                {exemptDialog?.exempt
+                  ? `确认「${exemptDialog.productName}·${exemptDialog.option.label}」无需印刷稿件？`
+                  : `恢复「${exemptDialog?.productName}·${exemptDialog?.option.label}」需要印刷稿？`}
+              </DialogTitle>
+              <DialogDescription>
+                {exemptDialog?.exempt
+                  ? '确认后该部件不再出现在首页、进度控制台、订单地铁图等所有「缺必备印刷稿件」提醒里。之后若上传印刷稿到该部件，标记会自动解除并留操作日志；也可随时在部件行点「恢复需要印刷稿」撤销。'
+                  : '撤销后该部件恢复需要印刷稿：若仍无印刷稿，会重新出现在所有缺必备印刷稿提醒里。'}
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setExemptDialog(null)}>取消</Button>
+              <Button disabled={exemptSaving} onClick={() => void confirmExemptDialog()}>
+                {exemptSaving ? '保存中…' : exemptDialog?.exempt ? '确认无需印刷稿件' : '确认恢复需要印刷稿'}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
 
         <Dialog open={choice != null} onOpenChange={(o) => { if (!o) setChoice(null) }}>
           <DialogContent>

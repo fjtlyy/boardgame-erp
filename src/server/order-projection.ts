@@ -226,7 +226,7 @@ export async function listOrderLineStats(opts: {
   const buildWhere = (params: unknown[]) => {
     const conds: string[] = []
     if (!opts.includeCancelled) {
-      conds.push(`o.status::text <> 'cancelled'`)
+      conds.push(`o.status::text NOT IN ('cancelled', 'merged')`)
     }
     if (opts.customerId) {
       params.push(opts.customerId)
@@ -349,7 +349,7 @@ export async function listCustomerOrderStats(opts: {
   const params: unknown[] = []
   const conds: string[] = []
   if (!opts.includeCancelled) {
-    conds.push(`o.status::text <> 'cancelled'`)
+    conds.push(`o.status::text NOT IN ('cancelled', 'merged')`)
   }
   if (opts.customerId) {
     params.push(opts.customerId)

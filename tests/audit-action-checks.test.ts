@@ -59,7 +59,7 @@ describe('审计 action 与数据库 CHECK 一致', () => {
     const entities = [...lib.matchAll(/export type AuditEntityType =([\s\S]*?)\n\n/g)][0][1]
     const actionAllowed = checkValues(read('db/migrations/0049_entity_audit.sql'), 'action')
     const entityAllowed = checkValues(
-      read('db/migrations/0072_agent_mcp.sql'),
+      read('db/migrations/0075_order_component_print_exemption.sql'),
       'entity_type',
     )
     expectSubset(
@@ -76,7 +76,7 @@ describe('审计 action 与数据库 CHECK 一致', () => {
 
   it('ai_action_logs：actionType 联合在 0056 清单内', () => {
     const allowed = checkValues(
-      read('db/migrations/0056_ai_bulk_component_quantity.sql'),
+      read('db/migrations/0075_order_component_print_exemption.sql'),
       'action_type',
     )
     const src = read('src/server/mobile-actions.ts')

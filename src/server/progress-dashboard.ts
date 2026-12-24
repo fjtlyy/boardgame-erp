@@ -6,6 +6,7 @@ import {
   ORDER_PROGRESS_STAGES, SAMPLE_PROGRESS_STAGES, assessProgress, isUnpaidOrderStatus,
   orderProgressStage, type OrderProgressStage, type ProgressAlert, type ProgressHealth,
 } from '@/lib/progress-dashboard'
+import { MISSING_ARTWORK_ORDER_STATUSES, ORDER_MISSING_ARTWORK_SQL } from '@/lib/print-exemption'
 import { requireUser } from './auth'
 import { recordEntityAudit } from './entity-audit'
 import { withTransaction } from '@/lib/db'
@@ -64,7 +65,7 @@ const ORDER_SQL = (migrated: boolean) => `
     ${migrated ? 'o.progress_expected_at::text' : 'NULL::text'} AS progress_expected_at
   FROM erp.orders o JOIN erp.customers c ON c.id=o.customer_id
   ${migrated ? 'LEFT JOIN erp.users u ON u.id=o.progress_owner_id' : ''}
-  WHERE o.status::text NOT IN ('closed','cancelled')`
+  WHERE o.status::text NOT IN ('closed','cancelled','merged','order_archived')`
 const SAMPLE_SQL = (migrated: boolean) => `
   SELECT s.id,s.code,s.customer_name,s.game_name,s.status,s.due_date::text AS due_date,
     ${migrated ? 's.progress_stage_since::text' : 's.updated_at::text'} AS progress_stage_since,
@@ -96,15 +97,13 @@ export async function getProgressDashboard(): Promise<ProgressDashboard> {
     orders = (await query<OrderRow>(ORDER_SQL(false))).rows
     samples = await query<SampleRow>(SAMPLE_SQL(false)).then((r) => r.rows).catch(() => [])
   }
-  // 缺印刷稿：已确认到待出货、且无当前已确认印刷稿件（草稿/已出货不算）
+  // 缺印刷稿：部件级统一口径（无当前印刷稿且未确认无需印刷稿；已合并/取消不在状态白名单）
   const missingArtwork = new Set<string>()
   try {
     const r = await query<{ id: string }>(`
       SELECT o.id FROM erp.orders o
-      WHERE o.status::text IN ('confirmed','in_production','in_rework','production_complete_awaiting_qc',
-        'qc_passed_awaiting_stock_in','partially_stocked_awaiting_shipment','stocked_awaiting_shipment')
-      AND NOT EXISTS (SELECT 1 FROM erp.order_files f WHERE f.order_id=o.id AND f.category='artwork'
-        AND f.is_current AND f.version_status='confirmed' AND f.deleted_at IS NULL)`)
+      WHERE o.status::text = ANY($1::text[])
+      AND ${ORDER_MISSING_ARTWORK_SQL}`, [[...MISSING_ARTWORK_ORDER_STATUSES]])
     for (const row of r.rows) missingArtwork.add(row.id)
   } catch (e) { if (!isMissing(e)) throw e }
 

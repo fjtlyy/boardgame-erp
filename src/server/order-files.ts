@@ -16,7 +16,6 @@ import {
   isAiFileName,
   isOrderFileCategory,
   isPdfCompatibleHead,
-  missingRequiredCategories,
   normalizeFileNameKey,
   normalizeRequiredCategories,
   orderNeedsFiles,
@@ -36,6 +35,16 @@ import {
   type BomComponentLike,
   type OrderFileScopeOption,
 } from '@/lib/order-file-scope'
+import {
+  canManagePrintExemption,
+  checkMarkPrintExemption,
+  planExemptionCarry,
+  type PrintExemption,
+  type PrintExemptionSource,
+} from '@/lib/print-exemption'
+import { isTerminalOrderStatus } from '@/lib/order-status-workflow'
+
+export type { PrintExemption }
 
 export class OrderFileError extends Error {
   status: number
@@ -188,6 +197,342 @@ async function audit(
      VALUES ($1, $2, $3, $4, $5)`,
     [fileId, orderId, action, actorId, summary],
   )
+}
+
+
+// ─── 部件「无需印刷稿件」确认标记（0075）────────────────────────────────────
+// 棋子、素面牛卡盒等本来就不印刷的部件，人工确认后所有缺稿口径统一排除；
+// 已有印刷稿的部件不适用；标记后上传印刷稿自动解除（见 clearPrintExemptionInTx）。
+
+type ExemptionRow = {
+  component_id: string
+  product_name: string | null
+  component_label: string | null
+  marked_by_name: string | null
+  marked_at: string
+  source: string
+  source_order_code: string | null
+}
+
+const EXEMPTION_SELECT = `
+  SELECT e.component_id, e.product_name, e.component_label,
+         u.username AS marked_by_name, e.marked_at::text AS marked_at,
+         e.source, so.code AS source_order_code
+  FROM erp.order_component_print_exemptions e
+  LEFT JOIN erp.users u ON u.id = e.marked_by
+  LEFT JOIN erp.orders so ON so.id = e.source_order_id`
+
+function toExemption(r: ExemptionRow): PrintExemption {
+  return {
+    componentId: r.component_id,
+    productName: r.product_name,
+    componentLabel: r.component_label,
+    markedByName: r.marked_by_name,
+    markedAt: r.marked_at,
+    source: (['manual', 'ai', 'copy', 'history', 'merge'].includes(r.source)
+      ? r.source
+      : 'manual') as PrintExemptionSource,
+    sourceOrderCode: r.source_order_code,
+  }
+}
+
+/** 订单全部「无需印刷稿件」标记（0075 未迁移时降级为空，不拖垮订单页）。 */
+export async function listPrintExemptions(orderId: string): Promise<PrintExemption[]> {
+  try {
+    const r = await query<ExemptionRow>(
+      `${EXEMPTION_SELECT} WHERE e.order_id = $1 ORDER BY e.marked_at`,
+      [orderId],
+    )
+    return r.rows.map(toExemption)
+  } catch {
+    return []
+  }
+}
+
+async function exemptIdsByOrder(orderIds: string[]): Promise<Map<string, Set<string>>> {
+  const map = new Map<string, Set<string>>()
+  if (orderIds.length === 0) return map
+  try {
+    const r = await query<{ order_id: string; component_id: string }>(
+      `SELECT order_id, component_id FROM erp.order_component_print_exemptions
+       WHERE order_id = ANY($1::uuid[])`,
+      [orderIds],
+    )
+    for (const row of r.rows) {
+      const set = map.get(row.order_id) ?? new Set<string>()
+      set.add(row.component_id)
+      map.set(row.order_id, set)
+    }
+  } catch {
+    // 0075 未迁移：无标记，缺稿口径退回原行为
+  }
+  return map
+}
+
+async function auditPrintExemption(
+  client: PoolClient,
+  input: {
+    orderId: string
+    customerId?: string | null
+    componentId: string
+    label: string
+    action: 'confirm' | 'restore' | 'update'
+    actorId: string
+    before: Record<string, unknown> | null
+    after: Record<string, unknown> | null
+  },
+) {
+  await recordEntityAudit(client, {
+    entityType: 'order_component',
+    entityLabel: input.label,
+    action: input.action,
+    actorId: input.actorId,
+    orderId: input.orderId,
+    customerId: input.customerId ?? null,
+    before: input.before,
+    after: input.after,
+  })
+}
+
+/**
+ * 标记 / 撤销部件「无需印刷稿件」。
+ * 权限沿用文稿上传：登录可用（admin/staff），服务端按角色强制校验；
+ * 已合并/已取消等终态订单不接受标记（合并后只看保留单）。
+ */
+export async function setPrintExemption(input: {
+  orderId: string
+  componentId: string
+  exempt: boolean
+  actorId: string
+  actorRole: string | null | undefined
+  source?: PrintExemptionSource
+}): Promise<PrintExemption[]> {
+  if (!canManagePrintExemption(input.actorRole)) {
+    throw new OrderFileError('无权限确认「无需印刷稿件」，请登录后重试', 403)
+  }
+  return withTransaction(async (client) => {
+    const order = await client.query<{
+      status: string
+      customer_id: string
+      components: { items?: BomComponentLike[] }
+    }>(
+      'SELECT status::text AS status, customer_id, components FROM erp.orders WHERE id = $1 FOR UPDATE',
+      [input.orderId],
+    )
+    const row = order.rows[0]
+    if (!row) throw new OrderFileError('订单不存在', 404)
+    if (isTerminalOrderStatus(row.status)) {
+      throw new OrderFileError(
+        row.status === 'merged'
+          ? '该订单已合并到其他订单，请在保留订单上确认部件'
+          : '该订单已终止，不能再确认部件文稿',
+        409,
+      )
+    }
+    const option = scopeOptionsFromBom(row.components?.items ?? []).find(
+      (o) => o.componentId === input.componentId,
+    )
+    if (!option) throw new OrderFileError('所选部件不属于该订单，请刷新后重新选择', 422)
+    const label = `${option.productName ?? '未命名游戏'}·${option.label}`
+    const existing = await client.query<{ marked_at: string }>(
+      `SELECT marked_at::text AS marked_at FROM erp.order_component_print_exemptions
+       WHERE order_id = $1 AND component_id = $2`,
+      [input.orderId, input.componentId],
+    )
+    if (input.exempt) {
+      const art = await client.query(
+        `SELECT 1 FROM erp.order_files
+         WHERE order_id = $1 AND component_id = $2 AND category = 'artwork'
+           AND is_current AND deleted_at IS NULL LIMIT 1`,
+        [input.orderId, input.componentId],
+      )
+      const check = checkMarkPrintExemption({
+        hasCurrentArtwork: art.rows.length > 0,
+        alreadyExempt: existing.rows.length > 0,
+      })
+      if (!check.ok) throw new OrderFileError(check.message, 409)
+      await client.query(
+        `INSERT INTO erp.order_component_print_exemptions
+           (order_id, component_id, product_name, component_label, marked_by, source)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [
+          input.orderId,
+          input.componentId,
+          option.productName,
+          option.label,
+          input.actorId,
+          input.source ?? 'manual',
+        ],
+      )
+      await auditPrintExemption(client, {
+        orderId: input.orderId,
+        customerId: row.customer_id,
+        componentId: input.componentId,
+        label,
+        action: 'confirm',
+        actorId: input.actorId,
+        before: { printExempt: false },
+        after: {
+          printExempt: true,
+          componentId: input.componentId,
+          note: '确认该部件无需印刷稿件，不再出现在缺必备印刷稿提醒',
+        },
+      })
+    } else {
+      if (existing.rows.length === 0) {
+        throw new OrderFileError('该部件没有「无需印刷稿件」标记，无需撤销', 409)
+      }
+      await client.query(
+        `DELETE FROM erp.order_component_print_exemptions
+         WHERE order_id = $1 AND component_id = $2`,
+        [input.orderId, input.componentId],
+      )
+      await auditPrintExemption(client, {
+        orderId: input.orderId,
+        customerId: row.customer_id,
+        componentId: input.componentId,
+        label,
+        action: 'restore',
+        actorId: input.actorId,
+        before: { printExempt: true, markedAt: existing.rows[0].marked_at },
+        after: {
+          printExempt: false,
+          componentId: input.componentId,
+          note: '撤销无需印刷稿确认，恢复需要印刷稿（缺稿提醒恢复）',
+        },
+      })
+    }
+    const r = await client.query<ExemptionRow>(
+      `${EXEMPTION_SELECT} WHERE e.order_id = $1 ORDER BY e.marked_at`,
+      [input.orderId],
+    )
+    return r.rows.map(toExemption)
+  })
+}
+
+/**
+ * 印刷稿落到已标记部件时自动解除标记（上传/指派/关联/改类别/带入共用）。
+ * 理由：上传即证明该部件要印刷；保留标记会在日后删稿时继续掩盖缺稿。
+ * 0075 未迁移时干净跳过，不拖垮上传事务。
+ */
+export async function clearPrintExemptionInTx(
+  client: PoolClient,
+  input: { orderId: string; componentId: string | null; actorId: string; reason: string },
+): Promise<boolean> {
+  if (!input.componentId) return false
+  const reg = await client.query<{ regclass: string | null }>(
+    `SELECT to_regclass('erp.order_component_print_exemptions') AS regclass`,
+  )
+  if (!reg.rows[0]?.regclass) return false
+  const del = await client.query<{ product_name: string | null; component_label: string | null }>(
+    `DELETE FROM erp.order_component_print_exemptions
+     WHERE order_id = $1 AND component_id = $2
+     RETURNING product_name, component_label`,
+    [input.orderId, input.componentId],
+  )
+  if (del.rows.length === 0) return false
+  await auditPrintExemption(client, {
+    orderId: input.orderId,
+    componentId: input.componentId,
+    label: `${del.rows[0].product_name ?? '未命名游戏'}·${del.rows[0].component_label ?? '部件'}`,
+    action: 'update',
+    actorId: input.actorId,
+    before: { printExempt: true },
+    after: {
+      printExempt: false,
+      componentId: input.componentId,
+      note: `${input.reason}，自动解除「无需印刷稿件」标记`,
+    },
+  })
+  return true
+}
+
+async function bomOptionsInTx(client: PoolClient, orderId: string) {
+  const r = await client.query<{ components: { items?: BomComponentLike[] } }>(
+    'SELECT components FROM erp.orders WHERE id = $1',
+    [orderId],
+  )
+  return scopeOptionsFromBom(r.rows[0]?.components?.items ?? [])
+}
+
+/**
+ * 复制订单 / 历史带入时把来源标记映射到新订单部件（事务内）。
+ * 映射与文稿带入同一规则；目标已有印刷稿/已标记的不带。返回带入条数。
+ */
+export async function carryPrintExemptionsInTx(
+  client: PoolClient,
+  input: {
+    sourceOrderId: string
+    newOrderId: string
+    actorId: string
+    source: 'copy' | 'history'
+  },
+): Promise<number> {
+  const reg = await client.query<{ regclass: string | null }>(
+    `SELECT to_regclass('erp.order_component_print_exemptions') AS regclass`,
+  )
+  if (!reg.rows[0]?.regclass) return 0
+  const src = await client.query<{ component_id: string }>(
+    `SELECT component_id FROM erp.order_component_print_exemptions WHERE order_id = $1`,
+    [input.sourceOrderId],
+  )
+  if (src.rows.length === 0) return 0
+  const [sourceOptions, targetOptions, targetArt, targetExempt] = await Promise.all([
+    bomOptionsInTx(client, input.sourceOrderId),
+    bomOptionsInTx(client, input.newOrderId),
+    client.query<{ component_id: string }>(
+      `SELECT DISTINCT component_id FROM erp.order_files
+       WHERE order_id = $1 AND category = 'artwork' AND is_current
+         AND deleted_at IS NULL AND component_id IS NOT NULL`,
+      [input.newOrderId],
+    ),
+    client.query<{ component_id: string }>(
+      `SELECT component_id FROM erp.order_component_print_exemptions WHERE order_id = $1`,
+      [input.newOrderId],
+    ),
+  ])
+  const plan = planExemptionCarry({
+    sourceExemptions: src.rows.map((r) => ({ componentId: r.component_id })),
+    sourceOptions,
+    targetOptions,
+    targetComponentIdsWithArtwork: new Set(targetArt.rows.map((r) => r.component_id)),
+    targetExemptComponentIds: new Set(targetExempt.rows.map((r) => r.component_id)),
+  })
+  let carried = 0
+  for (const item of plan.carry) {
+    const option = targetOptions.find((o) => o.componentId === item.targetComponentId)
+    await client.query(
+      `INSERT INTO erp.order_component_print_exemptions
+         (order_id, component_id, product_name, component_label, marked_by, source, source_order_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT (order_id, component_id) DO NOTHING`,
+      [
+        input.newOrderId,
+        item.targetComponentId,
+        option?.productName ?? null,
+        option?.label ?? null,
+        input.actorId,
+        input.source,
+        input.sourceOrderId,
+      ],
+    )
+    await auditPrintExemption(client, {
+      orderId: input.newOrderId,
+      componentId: item.targetComponentId,
+      label: `${option?.productName ?? '未命名游戏'}·${option?.label ?? '部件'}`,
+      action: 'confirm',
+      actorId: input.actorId,
+      before: { printExempt: false },
+      after: {
+        printExempt: true,
+        componentId: item.targetComponentId,
+        sourceOrderId: input.sourceOrderId,
+        note: input.source === 'copy' ? '复制订单带入无需印刷稿标记' : '历史订单带入无需印刷稿标记',
+      },
+    })
+    carried++
+  }
+  return carried
 }
 
 // ─── 设置 ───────────────────────────────────────────────────────────────────
@@ -518,6 +863,12 @@ export async function uploadOrderFiles(input: {
           ? `上传新版本「${f.fileName}」v${plan.version}（并入「${targetFileName}」版本链）`
           : `上传${ORDER_FILE_CATEGORY_LABELS[input.category]}「${f.fileName}」v${plan.version}${input.asNewFile ? '（独立新文件）' : ''}`,
       )
+      if (isArtwork && componentId) {
+        await clearPrintExemptionInTx(client, {
+          orderId: input.orderId, componentId, actorId: input.actorId,
+          reason: '已上传印刷稿件',
+        })
+      }
       results.push({ fileName: f.fileName, id: ins.rows[0].id, version: plan.version, duplicate: false, versionGroupId: groupId })
     }
     return results
@@ -593,6 +944,7 @@ export async function registerStoredOrderFile(input:{orderId:string;category:Ord
       [input.orderId,groupId,plan.version,!isArtwork,input.category,productGroup,productName,componentId,componentType,componentLabel,fileName,meta.mimeType,input.size,input.sha256,input.note??null,input.actorId,isArtwork?'draft':'confirmed',input.note??null,finalPath,diff?JSON.stringify(diff):null,storageKind,aiSummary])
     await audit(client,ins.rows[0].id,input.orderId,'upload',input.actorId,
       targetGroupId?`分片上传新版本「${fileName}」v${plan.version}（并入「${targetFileName}」版本链）`:`分片上传${ORDER_FILE_CATEGORY_LABELS[input.category]}「${fileName}」v${plan.version}${input.asNewFile?'（独立新文件）':''}`)
+    if(isArtwork&&componentId)await clearPrintExemptionInTx(client,{orderId:input.orderId,componentId,actorId:input.actorId,reason:'已上传印刷稿件'})
     return{fileName,id:ins.rows[0].id,version:plan.version,duplicate:false,versionGroupId:groupId}
   })}catch(e){await deleteStored(finalPath,storageKind);if(finalPath!==input.storagePath)await deleteStored(input.storagePath,storageKind);throw e}
 }
@@ -886,6 +1238,12 @@ export async function renameOrRecategorizeOrderFile(input: {
       before: { fileName: file.file_name, category: file.category, componentId: file.component_id },
       after: { fileName: nextName, category: nextCategory, componentId: file.component_id },
     })
+    if (nextCategory === 'artwork' && file.component_id) {
+      await clearPrintExemptionInTx(client, {
+        orderId: file.order_id, componentId: file.component_id, actorId: input.actorId,
+        reason: '文件已改为印刷稿件类别',
+      })
+    }
     return { fileName: nextName, category: nextCategory, versions: upd.rowCount ?? 0 }
   })
 }
@@ -1003,6 +1361,12 @@ export async function assignOrderFiles(input: {
             componentId: scope?.componentId ?? null,
             componentLabel: scope?.label ?? null,
           },
+        })
+      }
+      if (head.category === 'artwork' && scope) {
+        await clearPrintExemptionInTx(client, {
+          orderId: input.orderId, componentId: scope.componentId, actorId: input.actorId,
+          reason: '印刷稿件已指派到该部件',
         })
       }
     }
@@ -1138,6 +1502,12 @@ export async function attachCarryReferencesInTx(
         r.version_status === 'confirmed' ? r.confirmed_at : null,
       ],
     )
+    if (r.category === 'artwork' && mapped) {
+      await clearPrintExemptionInTx(client, {
+        orderId: input.newOrderId, componentId: mapped.componentId, actorId: input.actorId,
+        reason: '已带入印刷稿件',
+      })
+    }
     await audit(
       client,
       ins.rows[0].id,
@@ -1233,12 +1603,39 @@ export async function carryHistoricalArtworkInTx(
       fileName: r.file_name, sourceFileId: r.source_file_id,
     })),
   })
-  if (planned.length === 0) return { attached: 0, productNames }
-  const attached = await attachCarryReferencesInTx(client, {
-    newOrderId: input.orderId,
-    fileIds: planned.map((p) => p.id),
-    actorId: input.actorId,
-  })
+  const attached = planned.length === 0
+    ? 0
+    : await attachCarryReferencesInTx(client, {
+        newOrderId: input.orderId,
+        fileIds: planned.map((p) => p.id),
+        actorId: input.actorId,
+      })
+  // 「无需印刷稿件」标记随历史带入：同客户同游戏的旧单标记过（如棋子/素面盒），
+  // 新单同部件不再重复报缺稿；已带入印刷稿的部件不带标记（carry 内校验）。
+  // 来源单按创建时间倒序，逐单映射，已带到的部件不再被更旧订单覆盖。
+  try {
+    const srcOrders = await client.query<{ order_id: string }>(
+      `SELECT DISTINCT e.order_id, o.created_at
+       FROM erp.order_component_print_exemptions e
+       JOIN erp.orders o ON o.id = e.order_id
+       WHERE o.customer_id = $1 AND o.id <> $2
+         AND o.status::text NOT IN ('cancelled', 'merged')
+         AND e.product_name = ANY($3::text[])
+       ORDER BY o.created_at DESC
+       LIMIT 20`,
+      [customerId, input.orderId, productNames],
+    )
+    for (const srcOrder of srcOrders.rows) {
+      await carryPrintExemptionsInTx(client, {
+        sourceOrderId: srcOrder.order_id,
+        newOrderId: input.orderId,
+        actorId: input.actorId,
+        source: 'history',
+      })
+    }
+  } catch {
+    // 0075 未迁移时跳过标记带入，不拖垮文稿带入
+  }
   return { attached, productNames }
 }
 
@@ -1262,14 +1659,16 @@ export async function missingComponentLabelsForOrder(
   const settings = await getOrderFileSettings()
   if (settings.requiredCategories.length === 0) return []
   try {
-    const [files, order] = await Promise.all([
+    const [files, order, exemptions] = await Promise.all([
       listOrderFiles(orderId, { currentOnly: true }),
       query<{ components: { items?: BomComponentLike[] } }>(
         'SELECT components FROM erp.orders WHERE id = $1', [orderId]),
+      listPrintExemptions(orderId),
     ])
     return missingComponentLabels(
       scopeOptionsFromBom(order.rows[0]?.components?.items ?? []),
-      files, settings.requiredCategories, ORDER_FILE_CATEGORY_LABELS)
+      files, settings.requiredCategories, ORDER_FILE_CATEGORY_LABELS,
+      new Set(exemptions.map((e) => e.componentId)))
   } catch {
     return []
   }
@@ -1299,7 +1698,7 @@ export async function listMissingFileOrders(limit = 50): Promise<MissingFileOrde
     `SELECT o.id, o.code, o.title, c.name AS customer_name, o.status::text AS status, o.components
      FROM erp.orders o
      JOIN erp.customers c ON c.id = o.customer_id
-     WHERE o.status NOT IN ('draft', 'cancelled', 'closed', 'order_archived')
+     WHERE o.status NOT IN ('draft', 'cancelled', 'closed', 'order_archived', 'merged')
      ORDER BY o.created_at DESC, o.id DESC
      LIMIT 500`,
   )
@@ -1350,6 +1749,7 @@ export async function listMissingFileOrders(limit = 50): Promise<MissingFileOrde
     })
     filesByOrder.set(f.order_id, arr)
   }
+  const exemptByOrder = await exemptIdsByOrder(candidates.map((c) => c.id))
   const out: MissingFileOrder[] = []
   for (const row of candidates) {
     const labels = missingComponentLabels(
@@ -1357,6 +1757,7 @@ export async function listMissingFileOrders(limit = 50): Promise<MissingFileOrde
       filesByOrder.get(row.id) ?? [],
       settings.requiredCategories,
       ORDER_FILE_CATEGORY_LABELS,
+      exemptByOrder.get(row.id),
     )
     if (labels.length > 0) {
       out.push({
@@ -1382,11 +1783,8 @@ export async function missingForOrder(
   const settings = await getOrderFileSettings()
   if (settings.requiredCategories.length === 0) return []
   try {
-    const files = await listOrderFiles(orderId, { currentOnly: true })
-    return missingRequiredCategories(
-      files.map((f) => f.category),
-      settings.requiredCategories,
-    )
+    const labels = await missingComponentLabelsForOrder(orderId, status)
+    return labels.length > 0 ? settings.requiredCategories : []
   } catch {
     return []
   }
@@ -1599,6 +1997,7 @@ export async function linkSharedOrderFile(fileId:string,componentIds:string[],ac
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NULL,$15,$16,'多游戏共用引用（未复制文件字节）',$17,$18) RETURNING id`,
         [f.order_id,randomUUID(),f.version,f.is_current,f.category,opt.productGroup,opt.productName,opt.componentId,opt.componentType,opt.label,f.file_name,f.mime_type,Number(f.size_bytes),f.sha256,f.order_id,rootId,actorId,f.version_status??'confirmed'])
       await audit(client,ins.rows[0].id,f.order_id,'link_shared',actorId,`共用关联「${f.file_name}」v${f.version} 到 ${opt.productName??''}·${opt.label}`)
+      if(f.category==='artwork')await clearPrintExemptionInTx(client,{orderId:f.order_id,componentId:cid,actorId,reason:'印刷稿件已共用关联到该部件'})
       linked++}
     return{linked}})}
 export async function unlinkSharedOrderFile(fileId:string,actorId:string){
