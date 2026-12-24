@@ -13,6 +13,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { parseCreatedMonth } from '@/lib/console-charts'
 import type { MindmapOrder } from '@/lib/order-mindmap'
 import { ORDER_STATUS_LABELS, orderStatusBadgeVariant, type OrderStatus } from '@/lib/order-status-workflow'
 import { mindmapPageNotice, paginationMeta } from '@/lib/pagination'
@@ -38,6 +39,8 @@ export default async function OrdersListPage(props: {
   const keyword = (get('q') ?? '').trim()
   const createdFrom = (get('from') ?? '').trim()
   const createdTo = (get('to') ?? '').trim()
+  // 控制台图表柱子跳转：month=YYYY-MM，严格校验，不合法忽略
+  const createdMonth = parseCreatedMonth(get('month'))?.month
   const customerId = (get('customerId') ?? '').trim()
   const initialView = get('view') === 'mindmap' ? 'mindmap' : 'table'
   const filter: OrderListFilter = {
@@ -45,6 +48,7 @@ export default async function OrdersListPage(props: {
     customerId: customerId || undefined,
     createdFrom: /^\d{4}-\d{2}-\d{2}$/.test(createdFrom) ? createdFrom : undefined,
     createdTo: /^\d{4}-\d{2}-\d{2}$/.test(createdTo) ? createdTo : undefined,
+    createdMonth,
     statuses: statuses.length ? statuses : undefined,
     showAll: isOn('showAll'),
     exceptions: isOn('exceptions'),
@@ -71,6 +75,7 @@ export default async function OrdersListPage(props: {
     !!filter.customerId ||
     !!filter.createdFrom ||
     !!filter.createdTo ||
+    !!filter.createdMonth ||
     !!filter.statuses ||
     !!filter.exceptions ||
     !!filter.overdue ||
@@ -109,6 +114,11 @@ export default async function OrdersListPage(props: {
   if (keyword) activeFilters.push(`关键词=${keyword}`)
   if (filter.createdFrom || filter.createdTo) {
     activeFilters.push(`下单日期=${filter.createdFrom ?? '不限'}~${filter.createdTo ?? '不限'}`)
+  }
+  if (filter.createdMonth) {
+    activeFilters.push(
+      `创建月份=${filter.createdMonth}（控制台图表对账口径，不含已取消/已合并）`,
+    )
   }
   if (statuses.length) {
     activeFilters.push(
@@ -170,6 +180,9 @@ export default async function OrdersListPage(props: {
 
       <form method="get" action="/orders" className="flex flex-wrap items-center gap-2">
         {initialView === 'mindmap' && <input type="hidden" name="view" value="mindmap" />}
+        {filter.createdMonth && (
+          <input type="hidden" name="month" value={filter.createdMonth} />
+        )}
         <div className="relative w-full min-w-0 flex-1 sm:min-w-60 sm:max-w-md">
           <Search className="size-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
           <Input
@@ -201,13 +214,13 @@ export default async function OrdersListPage(props: {
         <Button type="submit" variant="outline">
           搜索
         </Button>
-        {(keyword || filter.createdFrom || filter.createdTo) && (
+        {(keyword || filter.createdFrom || filter.createdTo || filter.createdMonth) && (
           <Button asChild variant="ghost">
             <Link href="/orders">清除</Link>
           </Button>
         )}
       </form>
-      {(filter.createdFrom || filter.createdTo || keyword) && orders.length > 0 && (
+      {(filter.createdFrom || filter.createdTo || filter.createdMonth || keyword) && orders.length > 0 && (
         <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
           <span>
             当前页统计：共 <strong className="text-foreground">{orders.length}</strong> 单

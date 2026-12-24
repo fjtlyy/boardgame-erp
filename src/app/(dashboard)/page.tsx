@@ -16,6 +16,11 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 
+import { BusinessChart } from '@/components/console/business-chart'
+import {
+  RecentActivityCard,
+  RecentOrdersCard,
+} from '@/components/console/recent-activity'
 import { SectionCard } from '@/components/console/section-card'
 import { EmptyState } from '@/components/console/states'
 import { StatCard, type StatTone } from '@/components/console/stat-card'
@@ -37,6 +42,12 @@ import {
   type DeliveryBoardPartialOrder,
   type DeliveryBoardSubcontract,
 } from '@/server/dashboard'
+
+import {
+  getConsoleCharts,
+  getRecentActivity,
+  getRecentOrders,
+} from '@/server/console-charts'
 
 import { AssistantPanel } from './AssistantPanel'
 import { ProgressSection } from './ProgressSection'
@@ -85,6 +96,12 @@ export default async function HomePage(props: {
     missingFileOrders = []
   }
   const progress = await getProgressDashboard().catch(() => null)
+  // 第 2 批：经营图表 / 最近订单 / 业务动态，单模块失败只降级该模块
+  const [consoleCharts, recentOrders, recentActivity] = await Promise.all([
+    getConsoleCharts().catch(() => null),
+    getRecentOrders(8).catch(() => null),
+    getRecentActivity(10).catch(() => null),
+  ])
   const { board } = data
   const { settings, counts } = board
   const totalOrders = data.statusBuckets.reduce((n, b) => n + b.count, 0)
@@ -261,6 +278,31 @@ export default async function HomePage(props: {
           </SectionCard>
         </section>
       )}
+
+      <section aria-label="经营图表">
+        <SectionCard
+          title="订单经营数据"
+          subtitle="按订单创建月统计（上海时区月界），不含已取消/已合并，与订单列表默认口径一致；发货套数是该月订单至今累计已发。点柱子跳订单列表同月份对账。"
+          state={consoleCharts === null ? 'error' : 'ready'}
+          stateTitle="经营图表暂时加载不出来"
+          stateDescription="数据查询失败，其他模块不受影响。可以刷新页面重试。"
+        >
+          {consoleCharts ? (
+            <BusinessChart
+              months={consoleCharts.months}
+              isAdmin={consoleCharts.isAdmin}
+            />
+          ) : null}
+        </SectionCard>
+      </section>
+
+      <section
+        aria-label="最近订单及业务动态"
+        className="grid items-start gap-4 lg:grid-cols-2"
+      >
+        <RecentOrdersCard orders={recentOrders} />
+        <RecentActivityCard activity={recentActivity} />
+      </section>
 
       {(counts.delayedShipments > 0 ||
         counts.exceptionShipments > 0 ||

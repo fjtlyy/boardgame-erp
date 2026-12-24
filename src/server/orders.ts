@@ -15,6 +15,7 @@ import {
   currencyCodeSchema,
   orderAmountBelowAllocatedError,
 } from '@/lib/db-audit-batch1'
+import { parseCreatedMonth } from '@/lib/console-charts'
 import { normalizePagination, paginationMeta } from '@/lib/pagination'
 import type { OrderProgressStage, ProgressAlert } from '@/lib/progress-dashboard'
 import { redactActionError } from '@/lib/server-errors'
@@ -624,6 +625,12 @@ export type OrderListFilter = {
   /** 下单/创建日期区间（含，YYYY-MM-DD，按上海时区） */
   createdFrom?: string
   createdTo?: string
+  /**
+   * 创建月份（YYYY-MM，按上海时区月界）。
+   * 控制台经营图表柱子跳转对账用，与图表聚合共用同一月份谓词；
+   * 不合法值在 buildOrderListWhere 内忽略，绝不拼进 SQL。
+   */
+  createdMonth?: string
 }
 
 async function buildOrderListWhere(filter?: OrderListFilter): Promise<{ where: string[]; params: unknown[] }> {
@@ -652,6 +659,13 @@ async function buildOrderListWhere(filter?: OrderListFilter): Promise<{ where: s
   }
   if (filter?.createdTo) {
     where.push(`(o.created_at AT TIME ZONE 'Asia/Shanghai')::date <= ${P(filter.createdTo)}::date`)
+  }
+  const createdMonth = parseCreatedMonth(filter?.createdMonth)
+  if (createdMonth) {
+    where.push(
+      `(o.created_at AT TIME ZONE 'Asia/Shanghai')::date >= ${P(createdMonth.from)}::date`,
+      `(o.created_at AT TIME ZONE 'Asia/Shanghai')::date <= ${P(createdMonth.to)}::date`,
+    )
   }
   const keywordTokens = (filter?.keyword ?? '').split(/[\s,，、;；]+/).map((t) => t.trim()).filter(Boolean)
   for (const token of keywordTokens) {
