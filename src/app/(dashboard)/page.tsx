@@ -18,6 +18,10 @@ import {
 
 import { BusinessChart } from '@/components/console/business-chart'
 import {
+  ConsoleRefreshProvider,
+  ConsoleRetryButton,
+} from '@/components/console/console-refresh'
+import {
   RecentActivityCard,
   RecentOrdersCard,
 } from '@/components/console/recent-activity'
@@ -264,7 +268,9 @@ export default async function HomePage(props: {
         </p>
       ) : null}
 
-      <AssistantPanel isAdmin={data.isAdmin} />
+      <ConsoleRefreshProvider>
+        <AssistantPanel isAdmin={data.isAdmin} />
+      </ConsoleRefreshProvider>
 
       {progress ? (
         <ProgressSection data={progress} kpiSlot={kpiBlock} />
@@ -273,6 +279,7 @@ export default async function HomePage(props: {
           <SectionCard
             title="经营异常监控"
             subtitle="进度数据暂时加载不出来，已隐藏进度异常与阶段条；出货与资金异常不受影响，点卡片跳对应筛选列表。"
+            action={<ConsoleRetryButton />}
           >
             {kpiBlock}
           </SectionCard>
@@ -285,7 +292,8 @@ export default async function HomePage(props: {
           subtitle="按订单创建月统计（上海时区月界），不含已取消/已合并，与订单列表默认口径一致；发货套数是该月订单至今累计已发。点柱子跳订单列表同月份对账。"
           state={consoleCharts === null ? 'error' : 'ready'}
           stateTitle="经营图表暂时加载不出来"
-          stateDescription="数据查询失败，其他模块不受影响。可以刷新页面重试。"
+          stateDescription="数据查询失败，其他模块不受影响。可以刷新整页数据重试（保留 AI 对话）。"
+          stateAction={consoleCharts === null ? <ConsoleRetryButton /> : undefined}
         >
           {consoleCharts ? (
             <BusinessChart

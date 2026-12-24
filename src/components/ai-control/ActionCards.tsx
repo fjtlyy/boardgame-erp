@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { Check, Download, ExternalLink, Loader2, X } from 'lucide-react'
 
@@ -21,14 +21,24 @@ const newKey = generateClientId
 export function ActionProposalCard({
   proposal,
   onDone,
+  onPendingChange,
 }: {
   proposal: AiActionProposal
   onDone?: (summary: string) => void
+  /** 待确认状态上报（控制台自动刷新据此暂停）；done/rejected 后为 false */
+  onPendingChange?: (pending: boolean) => void
 }) {
   const [state, setState] = useState<'idle' | 'running' | 'done' | 'rejected' | 'error'>('idle')
   const [message, setMessage] = useState('')
   const [key] = useState(newKey)
   const canRun = proposal.missing.length === 0 && proposal.payload !== null
+
+  useEffect(() => {
+    onPendingChange?.(state !== 'done' && state !== 'rejected')
+    return () => onPendingChange?.(false)
+    // onPendingChange 为父级稳定回调，只随确认状态变化上报
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state])
 
   async function run() {
     if (!canRun || state === 'running' || state === 'done') return
@@ -105,9 +115,11 @@ export function ActionProposalCard({
 export function DielinePreviewCard({
   dieline,
   onDone,
+  onPendingChange,
 }: {
   dieline: DielinePreview
   onDone?: (summary: string) => void
+  onPendingChange?: (pending: boolean) => void
 }) {
   const svg = useMemo(() => {
     try {
@@ -167,7 +179,7 @@ export function DielinePreviewCard({
         </Button>
       </div>
       {dieline.saveProposal ? (
-        <ActionProposalCard proposal={dieline.saveProposal} onDone={onDone} />
+        <ActionProposalCard proposal={dieline.saveProposal} onDone={onDone} onPendingChange={onPendingChange} />
       ) : (
         <p className="text-xs text-muted-foreground">
           在订单详情页生成时，可一键保存到对应游戏/部件的刀模类别。

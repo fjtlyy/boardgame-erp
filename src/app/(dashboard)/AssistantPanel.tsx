@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import {
   ArrowRight,
+  Check,
   List,
   Loader2,
   Mic,
@@ -20,6 +21,7 @@ import {
 } from 'lucide-react'
 
 import { ActionProposalCard, DielinePreviewCard } from '@/components/ai-control/ActionCards'
+import { useConsoleRefreshActivity } from '@/components/console/console-refresh'
 import { OrderMindmap } from '@/components/order-mindmap/OrderMindmap'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -35,6 +37,11 @@ import {
   INVOICE_IMAGE_PRIVACY_NOTICE,
   isInvoiceImageFileName,
 } from '@/lib/incoming-invoice-image'
+import {
+  confirmCardBlocksAutoRefresh,
+  confirmCardTransition,
+  type ConfirmCardState,
+} from '@/lib/console-refresh'
 import { assistantCardToMindmapOrder } from '@/lib/order-mindmap'
 import { componentSummary } from '@/lib/smart-order-entry'
 import {
@@ -94,6 +101,7 @@ function speechRecognitionCtor(): (new () => SpeechRecognitionLike) | null {
  */
 export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
   const router = useRouter()
+  const { reportAssistantActivity } = useConsoleRefreshActivity()
   const [text, setText] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -115,6 +123,14 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
   const [interim, setInterim] = useState('')
   const [voiceHint, setVoiceHint] = useState<string | null>(null)
   const [dismissedDraftAt, setDismissedDraftAt] = useState<number | null>(null)
+  const [inputFocused, setInputFocused] = useState(false)
+  // 导入写入确认卡（替代 window.confirm）：pending 待确认，running 防重复提交
+  const [pendingImport, setPendingImport] = useState<{
+    items: Array<Record<string, unknown>>
+    summary: string
+  } | null>(null)
+  const [importConfirmState, setImportConfirmState] = useState<ConfirmCardState>('idle')
+  const [actionCardPending, setActionCardPending] = useState(false)
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null)
   const recorderRef = useRef<MediaRecorder | null>(null)
   const recordChunksRef = useRef<Blob[]>([])
@@ -133,6 +149,35 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
       // 本机设置读不到就用默认（方案A、播报关、语音确认关）
     }
   }, [])
+
+  // 上报活动状态给控制台刷新条：输入/语音/上传/待确认时暂停自动刷新
+  const lastTurn = turns[turns.length - 1]
+  const draftPending = Boolean(lastTurn?.reply.draft) && dismissedDraftAt !== turns.length - 1
+  useEffect(() => {
+    reportAssistantActivity({
+      typing: inputFocused || text.trim().length > 0,
+      voiceBusy: listening || recording || transcribing,
+      uploading: loading || Boolean(importBusy),
+      pendingConfirm:
+        previews.length > 0 ||
+        confirmCardBlocksAutoRefresh(importConfirmState) ||
+        draftPending ||
+        actionCardPending,
+    })
+  }, [
+    reportAssistantActivity,
+    inputFocused,
+    text,
+    listening,
+    recording,
+    transcribing,
+    loading,
+    importBusy,
+    previews.length,
+    importConfirmState,
+    draftPending,
+    actionCardPending,
+  ])
 
   function updateVoice(patch: Partial<VoiceSettings>) {
     setVoice((v) => {
@@ -388,10 +433,25 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
     setImportFiles([])
     setPreviews([])
     setImportResults([])
+    setPendingImport(null)
+    setImportConfirmState((st) => confirmCardTransition(st, 'reset'))
   }
 
-  async function confirmImport(items: Array<Record<string, unknown>>, summary: string) {
-    if (!window.confirm(`确认导入？${summary}\n确认后将写入系统，预览阶段尚未写入任何数据。`)) return
+  /** 点导入按钮先出内联确认卡，不直接写库（替代 window.confirm） */
+  function requestImportConfirm(items: Array<Record<string, unknown>>, summary: string) {
+    if (importConfirmState === 'running') return
+    setPendingImport({ items, summary })
+    setImportConfirmState((st) => confirmCardTransition(st, 'request'))
+  }
+
+  function cancelImportConfirm() {
+    setImportConfirmState((st) => confirmCardTransition(st, 'cancel'))
+  }
+
+  async function confirmImport() {
+    if (!pendingImport || importConfirmState !== 'pending') return
+    const { items } = pendingImport
+    setImportConfirmState((st) => confirmCardTransition(st, 'confirm'))
     setImportBusy('正在导入…')
     setError(null)
     try {
@@ -401,9 +461,12 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
       form.set('items', JSON.stringify(items))
       const j = await postImport(form)
       if (!j.ok) {
+        setImportConfirmState((st) => confirmCardTransition(st, 'fail'))
         setError(typeof j.error === 'string' ? j.error : '导入失败。')
         return
       }
+      setImportConfirmState((st) => confirmCardTransition(st, 'succeed'))
+      setPendingImport(null)
       const results = j.results as ImportConfirmResultItem[]
       setImportResults(results)
       setPreviews([])
@@ -423,6 +486,7 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
         },
       ])
     } catch {
+      setImportConfirmState((st) => confirmCardTransition(st, 'fail'))
       setError('导入请求失败，请检查连接后重试。')
     } finally {
       setImportBusy(null)
@@ -611,6 +675,8 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
         <Textarea
           value={text}
           onChange={(e) => setText(e.target.value)}
+          onFocus={() => setInputFocused(true)}
+          onBlur={() => setInputFocused(false)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
@@ -759,6 +825,62 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
         支持拖拽上传：电子发票 PDF、发票图片 JPG/PNG/WebP（AI 提取，仅管理员，图片将发送给视觉模型）、合同/订单 PDF/Word/文本、Excel(.xlsx/.xls)/CSV 表格；单文件 ≤10MB、一次 ≤10 个。
       </p>
 
+      {pendingImport && importConfirmState !== 'idle' && importConfirmState !== 'done' ? (
+        <div
+          role="alertdialog"
+          aria-label="确认导入写入"
+          className="space-y-2 rounded-xl border border-warning/50 bg-warning/10 p-3 text-sm sm:p-4"
+        >
+          <p className="font-medium">确认写入系统？</p>
+          <ul className="list-inside list-disc space-y-0.5 text-muted-foreground">
+            <li>{pendingImport.summary}</li>
+            <li>预览阶段尚未写入任何数据，点「确认写入」后才写入，服务端会按现有权限与校验复核。</li>
+          </ul>
+          {importConfirmState === 'cancelled' ? (
+            <p className="text-muted-foreground">已取消确认，未写入任何数据。预览还在，可改完再确认。</p>
+          ) : importConfirmState === 'error' ? (
+            <p className="text-destructive">导入失败，未确认写入成功。可检查上方错误后重新确认。</p>
+          ) : null}
+          <div className="flex flex-wrap items-center gap-2">
+            {importConfirmState === 'pending' || importConfirmState === 'running' ? (
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={importConfirmState === 'running' || Boolean(importBusy)}
+                  onClick={() => void confirmImport()}
+                >
+                  {importConfirmState === 'running' ? (
+                    <Loader2 className="size-4 animate-spin" />
+                  ) : (
+                    <Check className="size-4" />
+                  )}
+                  {importConfirmState === 'running' ? '正在写入…' : '确认写入'}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={importConfirmState === 'running'}
+                  onClick={cancelImportConfirm}
+                >
+                  <X className="size-4" /> 取消，不写入
+                </Button>
+              </>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => requestImportConfirm(pendingImport.items, pendingImport.summary)}
+              >
+                重新确认
+              </Button>
+            )}
+          </div>
+        </div>
+      ) : null}
+
       {previews.length > 0 ? (
         <div className="space-y-3">
           {previews.map((preview, i) => (
@@ -778,7 +900,7 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
                 const overrides = previews.map((_, j) => (j === i ? { entity } : undefined))
                 void previewFiles(importFiles, overrides)
               }}
-              onConfirm={(item, summary) => void confirmImport([item], summary)}
+              onConfirm={(item, summary) => requestImportConfirm([item], summary)}
             />
           ))}
         </div>
@@ -829,6 +951,8 @@ export function AssistantPanel({ isAdmin }: { isAdmin: boolean }) {
                 reply={turn.reply}
                 draftDismissed={dismissedDraftAt === i}
                 onConfirmDraft={() => confirmDraft(turn.reply)}
+                onDismissDraft={() => setDismissedDraftAt(i)}
+                onActionPendingChange={i === turns.length - 1 ? setActionCardPending : undefined}
                 onAsk={(q) => void ask(q)}
               />
             </div>
@@ -843,11 +967,15 @@ function ReplyCard({
   reply,
   draftDismissed,
   onConfirmDraft,
+  onDismissDraft,
+  onActionPendingChange,
   onAsk,
 }: {
   reply: AssistantReply
   draftDismissed?: boolean
   onConfirmDraft: () => void
+  onDismissDraft?: () => void
+  onActionPendingChange?: (pending: boolean) => void
   onAsk?: (question: string) => void
 }) {
   const [ordersView, setOrdersView] = useState<'list' | 'mindmap'>('list')
@@ -973,6 +1101,11 @@ function ReplyCard({
             去确认草稿
             <ArrowRight className="size-4" />
           </Button>
+          {onDismissDraft ? (
+            <Button type="button" size="sm" variant="outline" onClick={onDismissDraft}>
+              <X className="size-4" /> 取消草稿
+            </Button>
+          ) : null}
           <span className="text-xs text-muted-foreground">草稿未保存，确认页可改可弃</span>
         </div>
       ) : null}
@@ -996,8 +1129,8 @@ function ReplyCard({
               )}
             </div>
           ) : null}
-          {reply.actionProposal ? <ActionProposalCard proposal={reply.actionProposal} /> : null}
-      {reply.dieline ? <DielinePreviewCard dieline={reply.dieline} /> : null}
+          {reply.actionProposal ? <ActionProposalCard proposal={reply.actionProposal} onPendingChange={onActionPendingChange} /> : null}
+      {reply.dieline ? <DielinePreviewCard dieline={reply.dieline} onPendingChange={onActionPendingChange} /> : null}
 
       {reply.examples.length > 0 ? (
         <ul className="list-inside list-disc text-sm text-muted-foreground">

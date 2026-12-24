@@ -9,6 +9,7 @@ import type {
   RecentOrder,
 } from '@/server/console-charts'
 
+import { ConsoleRetryButton } from './console-refresh'
 import { SectionCard } from './section-card'
 
 /**
@@ -34,11 +35,13 @@ export function RecentOrdersCard({
       stateTitle={orders === null ? '最近订单暂时加载不出来' : '还没有订单'}
       stateDescription={
         orders === null
-          ? '数据查询失败，其他模块不受影响。可以刷新页面重试。'
+          ? '数据查询失败，其他模块不受影响。可以刷新整页数据重试（保留 AI 对话）。'
           : '用上方 AI 助手一句话生成草稿，或手动新建订单；有订单后这里按创建时间列出。'
       }
       stateAction={
-        orders !== null && orders.length === 0 ? (
+        orders === null ? (
+          <ConsoleRetryButton />
+        ) : orders.length === 0 ? (
           <Button asChild size="sm">
             <Link href="/orders/new">
               <PackagePlus className="size-4" /> 新建订单
@@ -112,13 +115,14 @@ export function RecentActivityCard({
       }
       stateDescription={
         activity === null
-          ? '数据查询失败，其他模块不受影响。可以刷新页面重试。'
+          ? '数据查询失败，其他模块不受影响。可以刷新整页数据重试（保留 AI 对话）。'
           : activity.status === 'no-permission'
             ? '动态来自操作日志，按现有审计权限只对管理员开放。'
             : activity.status === 'migration-missing'
               ? '迁移 0049 未跑，动态暂时无法显示；业务操作不受影响。'
               : '有人新建或修改订单等单据后，动态会出现在这里。'
       }
+      stateAction={activity === null ? <ConsoleRetryButton /> : undefined}
       contentClassName="px-0 sm:px-2"
     >
       <ul className="divide-y">
