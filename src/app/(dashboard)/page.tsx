@@ -262,6 +262,12 @@ export default async function HomePage(props: {
           {settingsError}
         </p>
       ) : null}
+      {data.degraded ? (
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+          <span>部分统计数据加载失败，下面的数字可能不完整（已记录服务端日志）。</span>
+          <ConsoleRetryButton />
+        </div>
+      ) : null}
       {!board.settingsPersisted ? (
         <p className="rounded-xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm text-amber-700 dark:text-amber-400">
           提醒规则表还没迁移（0029），当前使用默认值，部署时请先跑迁移再改规则。

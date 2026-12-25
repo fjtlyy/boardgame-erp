@@ -116,7 +116,8 @@ describe('已合并/已取消订单不进缺稿提醒（根因修复）', () => 
     expect(orderFiles).toContain(
       "WHERE o.status NOT IN ('draft', 'cancelled', 'closed', 'order_archived', 'merged')",
     )
-    const dashboard = read('src/server/dashboard.ts')
+    // 首页 SQL 已抽到 lib/dashboard-queries（唯一出处，可真实执行回归）
+    const dashboard = read('src/lib/dashboard-queries.ts')
     expect(dashboard).toContain("WHERE status::text NOT IN ('cancelled', 'merged')")
     const arAp = read('src/server/ar-ap.ts')
     expect(arAp).toContain("WHERE o.status NOT IN ('cancelled', 'merged')")
