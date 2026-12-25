@@ -86,21 +86,29 @@ export const MISSING_ARTWORK_ORDER_STATUSES = [
 ] as const
 
 /**
- * SQL 版统一谓词（订单别名固定为 o）：存在一个未标记且无当前版印刷稿的部件。
+ * SQL 版统一谓词：存在一个未标记且无当前版印刷稿的部件。
  * 与 componentMissingPrintFile 同义；进度控制台与订单列表筛选共用，
  * 不再用旧的「整单无任一已确认稿」口径（那会漏报多部件订单的部分缺稿，
  * 也无法排除已标记部件）。要求迁移 0075 已跑（部署顺序：迁移先于代码）。
+ *
+ * 别名契约：对外层订单别名 o 只依赖 o.id。首页计数 FROM erp.orders o，
+ * 订单列表筛选 FROM erp.v_order_summary o（视图无 components 列），
+ * 部件展开必须走 erp.orders oo 子查询自包含取数，不许直接用 o.components
+ * （2026-12-25 事故：点首页缺印刷稿卡筛选报 column o.components does
+ * not exist）。回归见 tests/missing-artwork-filter-sql.test.ts。
  */
 export const ORDER_MISSING_ARTWORK_SQL = `EXISTS (
   SELECT 1
-  FROM jsonb_array_elements(COALESCE(o.components->'items', '[]'::jsonb)) AS it
-  WHERE NOT EXISTS (
+  FROM erp.orders oo,
+       jsonb_array_elements(COALESCE(oo.components->'items', '[]'::jsonb)) AS it
+  WHERE oo.id = o.id
+    AND NOT EXISTS (
       SELECT 1 FROM erp.order_component_print_exemptions e
-      WHERE e.order_id = o.id AND e.component_id = it->>'id'
+      WHERE e.order_id = oo.id AND e.component_id = it->>'id'
     )
     AND NOT EXISTS (
       SELECT 1 FROM erp.order_files f
-      WHERE f.order_id = o.id AND f.category = 'artwork'
+      WHERE f.order_id = oo.id AND f.category = 'artwork'
         AND f.is_current AND f.deleted_at IS NULL
         AND f.component_id = it->>'id'
     )
