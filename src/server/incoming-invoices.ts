@@ -499,7 +499,7 @@ export async function saveIncomingInvoice(
            expense_category, supplier_id, order_id, shipment_id,
            remark, source_file_name, source_pdf, source_pdf_size, source_pdf_sha256,
            source_mime_type, source_kind, created_by, updated_by
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$26)
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$27)
          RETURNING id`,
         [
           input.invoiceNumber, input.invoiceType, input.invoiceKind, status,
