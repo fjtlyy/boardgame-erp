@@ -86,6 +86,6 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       return NextResponse.json({ ok: false, error: e.message }, { status: e.status })
     }
     const requestId = logServerError('POST /api/orders/[id]/files', e)
-    return NextResponse.json({ ok: false, error: '上传失败', requestId }, { status: 500 })
+    return NextResponse.json({ ok: false, error: `上传失败：服务器错误，文件未保存，请稍后重试或联系管理员（requestId=${requestId}）`, requestId }, { status: 500 })
   }
 }

@@ -41,4 +41,4 @@ export async function POST(req:NextRequest,{params}:{params:Promise<{id:string}>
     const received=(e as {received?:number})?.received
     if(e instanceof OrderFileError)return NextResponse.json({ok:false,error:e.message,received},{status:e.status})
     const requestId=logServerError(`POST /api/orders/[id]/files/chunk action=${action}`,e)
-    return NextResponse.json({ok:false,error:e instanceof Error?e.message:'分片上传失败',received,requestId},{status:500})}}
+    return NextResponse.json({ok:false,error:`上传失败：服务器错误，文件未保存，请稍后重试或联系管理员（requestId=${requestId}）`,received,requestId},{status:500})}}

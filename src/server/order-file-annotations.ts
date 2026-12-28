@@ -2,6 +2,7 @@ import 'server-only'
 import { query, withTransaction } from '@/lib/db'
 import { validateAnnotationInput, type FileAnnotation } from '@/lib/file-annotations'
 import { OrderFileError } from './order-files'
+import { sanitizeDbText } from '@/lib/text-sanitize'
 
 type Row = { id:string;order_file_id:string;version:number;page:number;rect_x:number|null;rect_y:number|null;rect_w:number|null;rect_h:number|null;source:string;diff_kind:string|null;body:string;status:string;archived_at:string|null;created_by_name:string|null;created_at:string;resolved_at:string|null }
 const toAnn = (r: Row): FileAnnotation => ({
@@ -43,8 +44,8 @@ export async function createFileAnnotation(fileId:string,input:{page?:unknown;re
     const ins=await client.query<{id:string}>(
       `INSERT INTO erp.order_file_annotations (order_file_id,order_id,version_group_id,version,page,rect_x,rect_y,rect_w,rect_h,source,body,created_by)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'manual',$10,$11) RETURNING id`,
-      [fileId,f.order_id,f.version_group_id,f.version,v.value.page,v.value.rect.x,v.value.rect.y,v.value.rect.w,v.value.rect.h,v.value.body,actorId])
-    await auditAnn(client,fileId,f.order_id,'annotate',actorId,`手动批注「${f.file_name}」v${f.version} 第${v.value.page}页：${v.value.body.slice(0,80)}`)
+      [fileId,f.order_id,f.version_group_id,f.version,v.value.page,v.value.rect.x,v.value.rect.y,v.value.rect.w,v.value.rect.h,sanitizeDbText(v.value.body),actorId])
+    await auditAnn(client,fileId,f.order_id,'annotate',actorId,`手动批注「${f.file_name}」v${f.version} 第${v.value.page}页：${sanitizeDbText(v.value.body).slice(0,80)}`)
     return {id:ins.rows[0].id}
   })
 }

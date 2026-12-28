@@ -255,11 +255,11 @@ export function OrderFilesPanel({
       const secs=Math.max(0.1,(performance.now()-t0)/1000) // eslint-disable-line react-hooks/purity -- 上传计时非渲染
       setProgress({name:f.name,done:received,total:f.size,speed:(received-startAt)/secs})}
     const r=await fetch(`/api/orders/${orderId}/files/chunk?action=complete`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({uploadId})})
-    const d=await r.json().catch(()=>null);if(!r.ok||!d?.ok)throw new Error(d?.error??'完成上传失败')
-    localStorage.removeItem(key);return d.results as Array<{fileName:string;version:number;duplicate:boolean}>}
+    const d=await r.json().catch(()=>null);if(!r.ok||!d?.ok)throw new Error(d?.error??`完成上传失败（HTTP ${r.status}）`)
+    localStorage.removeItem(key);return d.results as Array<{fileName:string;version:number;duplicate:boolean;diffFailed?:boolean}>}
   async function upload(fileList: FileList | File[], target: UploadTarget) {
     const list=[...fileList];if(list.length===0)return;const uploadCategory=target.category??category;setCategory(uploadCategory);setUploading(true)
-    try{const results:Array<{id?:string;fileName:string;version:number;duplicate:boolean}>=[]
+    try{const results:Array<{id?:string;fileName:string;version:number;duplicate:boolean;diffFailed?:boolean}>=[]
       for(const f of list){
         if(f.size>10*1024*1024){setProgress({name:f.name,done:0,total:f.size,speed:0});results.push(...await uploadChunked(f,target))}
         else{const form=new FormData();form.set('category',uploadCategory);if(note.trim())form.set('note',note.trim())
@@ -268,10 +268,12 @@ export function OrderFilesPanel({
           if(target.targetFileId)form.set('targetFileId',target.targetFileId)
           if(target.asNewFile)form.set('asNewFile','1')
           form.append('files',f);const res=await fetch(`/api/orders/${orderId}/files`,{method:'POST',body:form})
-          const data=await res.json().catch(()=>null);if(!res.ok||!data?.ok)throw new Error(data?.error??'上传失败');results.push(...data.results)}}
+          const data=await res.json().catch(()=>null);if(!res.ok||!data?.ok)throw new Error(data?.error??`上传失败（HTTP ${res.status}）`);results.push(...data.results)}}
       if(sharedTargets.size>0){for(const r of results as Array<{id?:string}>){if(r.id)await fetch(`/api/order-files/${r.id}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'link_shared',componentIds:[...sharedTargets]})})}}
       const dup=results.filter(r=>r.duplicate).length
       const verNote = results.map((r) => `v${r.version}`).join('、')
+      const diffFailedCount=results.filter(r=>r.diffFailed).length
+      if(diffFailedCount>0)toast.warning(`文件已保存，但 ${diffFailedCount} 个文件自动版本对比失败，可在文件行点「重新对比」重试`)
       toast.success(target.targetFileId
         ? `已上传新版本 ${verNote}（并入「${target.targetName ?? ''}」版本链）${uploadCategory === 'artwork' ? '，草稿待确认，点「对比」看 AI 差异与批注' : ''}${dup ? `（${dup} 个与当前版相同未刷版本）` : ''}`
         : `已上传 ${results.length} 个${ORDER_FILE_CATEGORY_LABELS[uploadCategory]} ${verNote}${target.kind === 'component' ? `到${target.option.productName ?? ''}·${target.option.label}` : ''}${dup ? `（${dup} 个与当前版相同）` : ''}`);setNote('');setFilter(uploadCategory);await refresh();if(target.kind==='component')requestAnimationFrame(()=>document.getElementById(`order-file-component-${target.option.componentId}`)?.scrollIntoView({behavior:'smooth',block:'center'}))
@@ -429,7 +431,7 @@ export function OrderFilesPanel({
                   />
                 )}
                 <div className="min-w-0 flex-1">
-                  <FileRow file={head} isAdmin={isAdmin} onAct={act} scopeOptions={scopeOptions} linkedRefs={linkedRefs} onSaveShared={saveSharedLinks} previousVersion={prevOf(head)} />
+                  <FileRow file={head} isAdmin={isAdmin} onAct={act} scopeOptions={scopeOptions} linkedRefs={linkedRefs} onSaveShared={saveSharedLinks} previousVersion={prevOf(head)} onRefresh={refresh} />
                 </div>
               </div>
               {draftRow && (
@@ -437,7 +439,7 @@ export function OrderFilesPanel({
                   <p className="mb-1 text-xs font-medium text-amber-700 dark:text-amber-400">
                     新版草稿 v{draftRow.version} 待确认（确认后才替代 v{sum.currentVersion ?? sum.maxVersion} 生产版）
                   </p>
-                  <FileRow file={draftRow} isAdmin={isAdmin} onAct={act} scopeOptions={scopeOptions} linkedRefs={linkedRefs} onSaveShared={saveSharedLinks} previousVersion={prevOf(draftRow)} />
+                  <FileRow file={draftRow} isAdmin={isAdmin} onAct={act} scopeOptions={scopeOptions} linkedRefs={linkedRefs} onSaveShared={saveSharedLinks} previousVersion={prevOf(draftRow)} onRefresh={refresh} />
                 </div>
               )}
               {!head.deletedAt && (
@@ -483,7 +485,7 @@ export function OrderFilesPanel({
                     <ul className="mt-2 space-y-2 border-l pl-3">
                       {history.map((v) => (
                         <li key={v.id}>
-                          <FileRow file={v} isAdmin={isAdmin} onAct={act} scopeOptions={scopeOptions} linkedRefs={linkedRefs} onSaveShared={saveSharedLinks} previousVersion={prevOf(v)} />
+                          <FileRow file={v} isAdmin={isAdmin} onAct={act} scopeOptions={scopeOptions} linkedRefs={linkedRefs} onSaveShared={saveSharedLinks} previousVersion={prevOf(v)} onRefresh={refresh} />
                         </li>
                       ))}
                     </ul>
@@ -805,6 +807,7 @@ function FileRow({
   linkedRefs = [],
   onSaveShared,
   previousVersion = null,
+  onRefresh,
 }: {
   file: OrderFileRow
   isAdmin: boolean
@@ -813,6 +816,7 @@ function FileRow({
   linkedRefs?: Array<{ componentId: string; fileId: string }>
   onSaveShared?: (file: OrderFileRow, selectedIds: string[], linkedRefs: Array<{ componentId: string; fileId: string }>) => Promise<boolean>
   previousVersion?: number | null
+  onRefresh?: () => Promise<void>
 }) {
   const [linkOpen, setLinkOpen] = useState(false)
   const [linkSelected, setLinkSelected] = useState<Set<string>>(new Set())
@@ -853,6 +857,18 @@ function FileRow({
           <ul className="mt-1 list-disc pl-4 text-[11px] text-muted-foreground">
             {file.diffSummary.map((d, i) => <li key={i}>{d.label}：{d.detail}</li>)}
           </ul>
+        )}
+        {!deleted && file.category === 'artwork' && file.diffSummary?.some((d) => d.kind === 'diff_failed') && (
+          <Button size="sm" variant="outline" className="mt-1" onClick={() => void (async () => {
+            try {
+              const res = await fetch(`/api/order-files/${file.id}/recompute-diff`, { method: 'POST' })
+              const data = await res.json().catch(() => null) as { ok?: boolean; error?: string; diffFailed?: boolean } | null
+              if (!res.ok || !data?.ok) throw new Error(data?.error ?? `重新对比失败（HTTP ${res.status}）`)
+              if (data.diffFailed) toast.warning('重新对比仍失败，已标注待重试，文件本身不受影响')
+              else toast.success('重新对比完成，差异清单已更新')
+              await onRefresh?.()
+            } catch (e) { toast.error(e instanceof Error ? e.message : '重新对比失败') }
+          })()}>重新对比</Button>
         )}
         {file.aiChangeSummary && <p className="mt-1 whitespace-pre-wrap text-[11px] text-muted-foreground">{file.aiChangeSummary}</p>}
         {scopeOptions.length > 1 && (

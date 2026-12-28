@@ -10,6 +10,7 @@ import {
 } from '@/lib/entity-audit'
 import { query } from '@/lib/db'
 import { logger } from '@/lib/logger'
+import { sanitizeDbJsonValue, sanitizeDbTextOrNull } from '@/lib/text-sanitize'
 
 import { getAdminUser } from './auth'
 
@@ -130,14 +131,14 @@ export async function recordEntityAudit(
       [
         input.entityType,
         input.entityId ?? null,
-        input.entityLabel ?? null,
+        sanitizeDbTextOrNull(input.entityLabel),
         input.action,
         actorId,
         source,
         input.orderId ?? null,
         input.customerId ?? null,
-        diff.before === null ? null : JSON.stringify(diff.before),
-        diff.after === null ? null : JSON.stringify(diff.after),
+        diff.before === null ? null : JSON.stringify(sanitizeDbJsonValue(diff.before)),
+        diff.after === null ? null : JSON.stringify(sanitizeDbJsonValue(diff.after)),
         diff.changedFields,
         source === 'ai' ? aiKey : null,
       ],

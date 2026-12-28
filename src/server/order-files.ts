@@ -6,7 +6,8 @@ import type { PoolClient } from 'pg'
 
 import { query, withTransaction } from '@/lib/db'
 import { recordEntityAudit } from './entity-audit'
-import { buildDiff, aiSummarizeDiff } from './print-file-diff'
+import { buildDiff, aiSummarizeDiff, type DiffItem } from './print-file-diff'
+import { sanitizeDbJsonValue, sanitizeDbText, sanitizeDbTextOrNull } from '@/lib/text-sanitize'
 import { deleteStored, fileStoreDir, maxFileBytes, moveStoredWithinNas, nasMaxFileBytes, planNasRelPath, readFromStore, readStored, writeToStore, type StoredKind } from './order-file-storage'
 import { Readable } from 'node:stream'
 import { containsLikePattern } from '@/lib/like-pattern'
@@ -195,7 +196,7 @@ async function audit(
   await client.query(
     `INSERT INTO erp.order_file_audit (order_file_id, order_id, action, actor_id, summary)
      VALUES ($1, $2, $3, $4, $5)`,
-    [fileId, orderId, action, actorId, summary],
+    [fileId, orderId, action, actorId, sanitizeDbText(summary)],
   )
 }
 
@@ -643,6 +644,47 @@ async function readFileBytesBounded(
   return Buffer.concat(chunks)
 }
 
+
+/**
+ * 版本对比降级（2026-12-28 事故）：确定性 diff / AI 摘要任何失败都不能
+ * 回滚文件保存——文件照常入库，对比区标注 diff_failed 可重试。
+ * 返回值入库前再过 sanitizeDbJsonValue 清洗（双保险）。
+ */
+export async function computeArtworkDiffSafely(
+  input: {
+    beforeBuf: Uint8Array | null
+    beforeName: string
+    afterBuf: Uint8Array
+    afterName: string
+    prefix?: DiffItem | null
+  },
+  deps: {
+    build?: typeof buildDiff
+    summarize?: typeof aiSummarizeDiff
+  } = {},
+): Promise<{ diff: DiffItem[]; aiSummary: string | null; diffFailed: boolean }> {
+  try {
+    const items = await (deps.build ?? buildDiff)(
+      input.beforeBuf, input.beforeName, input.afterBuf, input.afterName)
+    const diff = sanitizeDbJsonValue(input.prefix ? [input.prefix, ...items] : items)
+    let aiSummary: string | null = null
+    try {
+      aiSummary = sanitizeDbTextOrNull(await (deps.summarize ?? aiSummarizeDiff)(items))
+    } catch { aiSummary = null }
+    return { diff, aiSummary, diffFailed: false }
+  } catch {
+    return {
+      diff: [{
+        kind: 'diff_failed',
+        label: '版本对比失败，文件已保存',
+        detail: '自动对比时出错，未对比不等于无更改；文件已正常保存为新版本，可点「重新对比」重试，或人工核对并填写更新说明',
+      }],
+      aiSummary: null,
+      diffFailed: true,
+    }
+  }
+}
+
 // ─── 上传（登录可用）────────────────────────────────────────────────────────
 
 export type UploadFileInput = {
@@ -657,6 +699,8 @@ export type UploadResult = {
   version: number
   duplicate: boolean
   versionGroupId?: string
+  /** 文件已保存但自动版本对比失败（diff_summary 标注 diff_failed，可重试） */
+  diffFailed?: boolean
 }
 
 export async function uploadOrderFiles(input: {
@@ -800,16 +844,18 @@ export async function uploadOrderFiles(input: {
         )
       }
       // 差异清单：与当前确认版比对（PDF 确定性检测 + AI 摘要降级）
-      let diffSummary: unknown = null; let aiSummary: string | null = null
+      let diffSummary: unknown = null; let aiSummary: string | null = null; let diffFailed = false
       if (isArtwork) {
-        // 自动前后对比：基线优先当前确认版，无确认版用最高版（v1草稿→v2 也对比）
+        // 自动前后对比：基线优先当前确认版，无确认版用最高版（v1草稿→v2 也对比）；对比失败降级不回滚上传
         const baseline = pickDiffBaseline(existing.rows.map((r) => ({ ...r, isCurrent: r.is_current, versionStatus: r.version_status })))
         const beforeBuf = baseline ? await readFileBytesBounded(client, baseline.id) : null
-        const items = await buildDiff(beforeBuf, f.fileName, f.buffer, f.fileName)
-        diffSummary = baseline
-          ? [{ kind: 'version_pair', label: `对比 v${baseline.version}→v${plan.version}`, detail: baseline.is_current ? `与当前确认版 v${baseline.version} 自动对比（AI识别差异蓝框，人工批注黄框）` : `与上一版 v${baseline.version}（未确认）自动对比` }, ...items]
-          : items
-        aiSummary = await aiSummarizeDiff(items)
+        const computed = await computeArtworkDiffSafely({
+          beforeBuf, beforeName: f.fileName, afterBuf: f.buffer, afterName: f.fileName,
+          prefix: baseline
+            ? { kind: 'version_pair', label: `对比 v${baseline.version}→v${plan.version}`, detail: baseline.is_current ? `与当前确认版 v${baseline.version} 自动对比（AI识别差异蓝框，人工批注黄框）` : `与上一版 v${baseline.version}（未确认）自动对比` }
+            : null,
+        })
+        diffSummary = computed.diff; aiSummary = computed.aiSummary; diffFailed = computed.diffFailed
       }
       // 磁盘存储：配置目录后大文件落盘，旧 bytea 兼容
       let storageKind = 'bytea'; let storagePath: string | null = null; let content: Buffer | null = Buffer.from(f.buffer)
@@ -842,15 +888,15 @@ export async function uploadOrderFiles(input: {
           f.buffer.byteLength,
           f.sha256,
           content,
-          input.note ?? null,
+          sanitizeDbTextOrNull(input.note),
           input.actorId,
           !isArtwork,
           isArtwork ? 'draft' : 'confirmed',
-          input.changeNote ?? input.note ?? null,
+          sanitizeDbTextOrNull(input.changeNote ?? input.note),
           input.externalSourceUrl ?? null,
           input.externalSourceSha256 ?? null,
           storageKind, storagePath,
-          diffSummary ? JSON.stringify(diffSummary) : null, aiSummary,
+          diffSummary ? JSON.stringify(sanitizeDbJsonValue(diffSummary)) : null, sanitizeDbTextOrNull(aiSummary),
         ],
       )
       await audit(
@@ -869,7 +915,7 @@ export async function uploadOrderFiles(input: {
           reason: '已上传印刷稿件',
         })
       }
-      results.push({ fileName: f.fileName, id: ins.rows[0].id, version: plan.version, duplicate: false, versionGroupId: groupId })
+      results.push({ fileName: f.fileName, id: ins.rows[0].id, version: plan.version, duplicate: false, versionGroupId: groupId, diffFailed })
     }
     return results
   })
@@ -920,7 +966,7 @@ export async function registerStoredOrderFile(input:{orderId:string;category:Ord
     const groupId=plan.action==='new_group'?randomUUID():existing.rows[0].version_group_id
     if(plan.action==='new_version'&&!isArtwork)await client.query('UPDATE erp.order_files SET is_current=false WHERE version_group_id=$1 AND deleted_at IS NULL',[groupId])
     // 自动前后对比：≤64MB 分片文件也读回与上一确认版（无则最高版）对比，不再一律跳过
-    let diff:unknown=null,aiSummary:string|null=null
+    let diff:unknown=null,aiSummary:string|null=null,diffFailed=false
     if(isArtwork){
       if(isAiFileName(fileName)&&!isPdfCompatibleHead(input.head)){
         diff=[{kind:'unsupported_ai',label:'AI 非 PDF 兼容版，未做内容差异检测',detail:'此 .ai 未勾选「创建 PDF 兼容文件」，未检测不等于无更改；请另存 PDF 兼容版重新上传，或人工核对'}]
@@ -929,9 +975,9 @@ export async function registerStoredOrderFile(input:{orderId:string;category:Ord
         const afterBuf=input.size<=DIFF_MAX_BYTES?await readStoredBounded(input.storagePath,storageKind):null
         const beforeBuf=baseline?await readFileBytesBounded(client,baseline.id):null
         if(afterBuf&&(beforeBuf||!baseline)){
-          const items=await buildDiff(beforeBuf,fileName,afterBuf,fileName)
-          diff=baseline?[{kind:'version_pair',label:`对比 v${baseline.version}→v${plan.version}`,detail:baseline.is_current?`与当前确认版 v${baseline.version} 自动对比（AI识别差异蓝框，人工批注黄框）`:`与上一版 v${baseline.version}（未确认）自动对比`},...items]:items
-          aiSummary=await aiSummarizeDiff(items)
+          const computed=await computeArtworkDiffSafely({beforeBuf,beforeName:fileName,afterBuf,afterName:fileName,
+            prefix:baseline?{kind:'version_pair',label:`对比 v${baseline.version}→v${plan.version}`,detail:baseline.is_current?`与当前确认版 v${baseline.version} 自动对比（AI识别差异蓝框，人工批注黄框）`:`与上一版 v${baseline.version}（未确认）自动对比`}:null})
+          diff=computed.diff;aiSummary=computed.aiSummary;diffFailed=computed.diffFailed
         }else{
           diff=[{kind:'large_file',label:'大文件未做内容差异检测',detail:`文件超过 ${Math.round(DIFF_MAX_BYTES/1048576)}MB 自动对比上限，未检测不等于无更改，请人工核对条码/颜色并在对比视图手动批注`}]
         }
@@ -941,11 +987,11 @@ export async function registerStoredOrderFile(input:{orderId:string;category:Ord
     const ins=await client.query<{id:string}>(
       `INSERT INTO erp.order_files (order_id,version_group_id,version,is_current,category,product_group,product_name,component_id,component_type,component_label,file_name,mime_type,size_bytes,sha256,content,note,uploaded_by,version_status,change_note,storage_kind,storage_path,diff_summary,ai_change_summary)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NULL,$15,$16,$17,$18,$21,$19,$20,$22) RETURNING id`,
-      [input.orderId,groupId,plan.version,!isArtwork,input.category,productGroup,productName,componentId,componentType,componentLabel,fileName,meta.mimeType,input.size,input.sha256,input.note??null,input.actorId,isArtwork?'draft':'confirmed',input.note??null,finalPath,diff?JSON.stringify(diff):null,storageKind,aiSummary])
+      [input.orderId,groupId,plan.version,!isArtwork,input.category,productGroup,productName,componentId,componentType,componentLabel,fileName,meta.mimeType,input.size,input.sha256,sanitizeDbTextOrNull(input.note),input.actorId,isArtwork?'draft':'confirmed',sanitizeDbTextOrNull(input.note),finalPath,diff?JSON.stringify(sanitizeDbJsonValue(diff)):null,storageKind,sanitizeDbTextOrNull(aiSummary)])
     await audit(client,ins.rows[0].id,input.orderId,'upload',input.actorId,
       targetGroupId?`分片上传新版本「${fileName}」v${plan.version}（并入「${targetFileName}」版本链）`:`分片上传${ORDER_FILE_CATEGORY_LABELS[input.category]}「${fileName}」v${plan.version}${input.asNewFile?'（独立新文件）':''}`)
     if(isArtwork&&componentId)await clearPrintExemptionInTx(client,{orderId:input.orderId,componentId,actorId:input.actorId,reason:'已上传印刷稿件'})
-    return{fileName,id:ins.rows[0].id,version:plan.version,duplicate:false,versionGroupId:groupId}
+    return{fileName,id:ins.rows[0].id,version:plan.version,duplicate:false,versionGroupId:groupId,diffFailed}
   })}catch(e){await deleteStored(finalPath,storageKind);if(finalPath!==input.storagePath)await deleteStored(input.storagePath,storageKind);throw e}
 }
 
@@ -1903,17 +1949,19 @@ export async function mergeFileIntoVersionChain(
       const beforeBuf = baseline ? await readFileBytesBounded(client, baseline.id) : null
       let diff: unknown; let aiSummary: string | null = null
       if (afterBuf && (beforeBuf || !baseline)) {
-        const items = await buildDiff(beforeBuf, source.file_name, afterBuf, source.file_name)
-        diff = baseline
-          ? [{ kind: 'version_pair', label: `对比 v${baseline.version}→v${latestVersion}`, detail: baseline.is_current ? `并入后与当前确认版 v${baseline.version} 自动对比（AI识别差异蓝框，人工批注黄框）` : `并入后与上一版 v${baseline.version}（未确认）自动对比` }, ...items]
-          : items
-        aiSummary = await aiSummarizeDiff(items)
+        const computed = await computeArtworkDiffSafely({
+          beforeBuf, beforeName: source.file_name, afterBuf, afterName: source.file_name,
+          prefix: baseline
+            ? { kind: 'version_pair', label: `对比 v${baseline.version}→v${latestVersion}`, detail: baseline.is_current ? `并入后与当前确认版 v${baseline.version} 自动对比（AI识别差异蓝框，人工批注黄框）` : `并入后与上一版 v${baseline.version}（未确认）自动对比` }
+            : null,
+        })
+        diff = computed.diff; aiSummary = computed.aiSummary
       } else {
         diff = [{ kind: 'large_file', label: '大文件未做内容差异检测', detail: `并入后文件超过 ${Math.round(DIFF_MAX_BYTES / 1048576)}MB 自动对比上限，未检测不等于无更改，请在对比视图手动批注` }]
       }
       await client.query(
         'UPDATE erp.order_files SET diff_summary=$2, ai_change_summary=$3 WHERE id=$1',
-        [latest.id, JSON.stringify(diff), aiSummary],
+        [latest.id, JSON.stringify(sanitizeDbJsonValue(diff)), sanitizeDbTextOrNull(aiSummary)],
       )
     }
     const summary = `把「${source.file_name}」并入「${target.file_name}」版本链：${plan.map((x) => `v${x.fromVersion}→v${x.toVersion}`).join('、')}`
@@ -1929,6 +1977,45 @@ export async function mergeFileIntoVersionChain(
       after: { versionGroupId: target.version_group_id, versions: plan.map((x) => x.toVersion), mergedInto: target.file_name },
     })
     return { merged: plan, targetVersionGroupId: target.version_group_id }
+  })
+}
+
+
+/**
+ * 重新对比（登录可用）：对比失败（diff_failed）或想刷新差异清单时，
+ * 以同版本链上一确认版（无则最高旧版）为基线重算并回写。
+ * 对比仍失败也只标注 diff_failed，不抛错、不动文件本身。
+ */
+export async function recomputeOrderFileDiff(fileId: string, actorId: string) {
+  return withTransaction(async (client) => {
+    const f = await getFileForUpdate(client, fileId)
+    if (!f || f.deleted_at) throw new OrderFileError('文件不存在', 404)
+    if (f.category !== 'artwork') throw new OrderFileError('只有印刷稿件有版本对比', 422)
+    const chain = await client.query<{ id: string; version: number; is_current: boolean; version_status: string | null }>(
+      `SELECT id, version, is_current, version_status FROM erp.order_files
+       WHERE version_group_id=$1 AND deleted_at IS NULL AND id<>$2 AND version<$3 ORDER BY version`,
+      [f.version_group_id, f.id, f.version])
+    const baseline = pickDiffBaseline(chain.rows.map((r) => ({ ...r, isCurrent: r.is_current, versionStatus: r.version_status })))
+    const afterBuf = await readFileBytesBounded(client, f.id)
+    const beforeBuf = baseline ? await readFileBytesBounded(client, baseline.id) : null
+    let diff: unknown; let aiSummary: string | null = null; let diffFailed = false
+    if (afterBuf && (beforeBuf || !baseline)) {
+      const computed = await computeArtworkDiffSafely({
+        beforeBuf, beforeName: f.file_name, afterBuf, afterName: f.file_name,
+        prefix: baseline
+          ? { kind: 'version_pair', label: `对比 v${baseline.version}→v${f.version}`, detail: baseline.is_current ? `与当前确认版 v${baseline.version} 重新对比` : `与上一版 v${baseline.version}（未确认）重新对比` }
+          : null,
+      })
+      diff = computed.diff; aiSummary = computed.aiSummary; diffFailed = computed.diffFailed
+    } else {
+      diff = [{ kind: 'large_file', label: '大文件未做内容差异检测', detail: `文件超过 ${Math.round(DIFF_MAX_BYTES / 1048576)}MB 自动对比上限，未检测不等于无更改，请人工核对条码/颜色并在对比视图手动批注` }]
+    }
+    await client.query(
+      'UPDATE erp.order_files SET diff_summary=$2, ai_change_summary=$3 WHERE id=$1',
+      [f.id, JSON.stringify(sanitizeDbJsonValue(diff)), sanitizeDbTextOrNull(aiSummary)])
+    await audit(client, f.id, f.order_id, 'diff_checked', actorId,
+      diffFailed ? `重新对比「${f.file_name}」v${f.version} 仍失败，已标注待重试` : `重新对比「${f.file_name}」v${f.version}`)
+    return { diffFailed }
   })
 }
 

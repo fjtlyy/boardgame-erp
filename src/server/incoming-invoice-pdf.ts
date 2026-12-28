@@ -2,6 +2,8 @@ import 'server-only'
 
 import { getDocumentProxy } from 'unpdf'
 
+import { sanitizeDbText } from '@/lib/text-sanitize'
+
 /**
  * 从电子发票 PDF 提取文字层，并按坐标重建逐行文本。
  *
@@ -83,7 +85,8 @@ export async function extractPdfTextLines(buffer: Uint8Array): Promise<string> {
     }
   }
 
-  const text = allLines.join('\n')
+  // 抽取文字后续会进解析字段入库，先剥 NUL/控制符防 22P05
+  const text = sanitizeDbText(allLines.join('\n'))
   if (text.replace(/\s/g, '').length < 20) throw new NoTextLayerError()
   return text
 }
