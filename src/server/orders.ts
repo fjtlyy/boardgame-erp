@@ -18,7 +18,7 @@ import {
 import { parseCreatedMonth } from '@/lib/console-charts'
 import { normalizePagination, paginationMeta } from '@/lib/pagination'
 import type { OrderProgressStage, ProgressAlert } from '@/lib/progress-dashboard'
-import { MISSING_ARTWORK_ORDER_STATUSES, ORDER_MISSING_ARTWORK_SQL } from '@/lib/print-exemption'
+import { progressAlertWhereSql } from '@/lib/order-progress-alert-sql'
 import { redactActionError } from '@/lib/server-errors'
 import { sortBomItemsWithinProducts } from '@/lib/sort-components'
 
@@ -709,16 +709,9 @@ async function buildOrderListWhere(filter?: OrderListFilter): Promise<{ where: s
     where.push(`(${stageWhere[filter.progressStage]()})`)
   }
   if (filter?.progressAlert) {
-    const active = `o.status::text NOT IN ('closed','cancelled','merged','paid_awaiting_tax_refund','tax_refund_in_progress','order_archived')`
-    const due = `(SELECT COALESCE(po.progress_expected_at,po.expected_ship_date) FROM erp.orders po WHERE po.id=o.id)`
-    const alertWhere: Record<ProgressAlert,string> = {
-      overdue: `${active} AND ${due} IS NOT NULL AND ${due} < current_date`,
-      due3: `${active} AND ${due} BETWEEN current_date AND current_date + 3`,
-      stuck7: `${active} AND EXISTS (SELECT 1 FROM erp.orders po WHERE po.id=o.id AND po.progress_stage_since <= now() - interval '7 days')`,
-      missing_artwork: `o.status::text = ANY(${P([...MISSING_ARTWORK_ORDER_STATUSES])}::text[]) AND ${ORDER_MISSING_ARTWORK_SQL}`,
-      unpaid: `o.status::text IN ('partially_completed_awaiting_payment','fully_shipped_awaiting_payment','partially_paid')`,
-    }
-    where.push(`(${alertWhere[filter.progressAlert]})`)
+    // 惰性生成：五种条件不能预拼成对象，缺印刷稿条目会白占一个参数，
+    // 点其他四张卡时参数个数对不上整页报错（2026-12-29 事故）。
+    where.push(`(${progressAlertWhereSql(filter.progressAlert, P)})`)
   }
   if (filter?.unshipped) {
     where.push(`o.shipped_sets < o.total_sets`)

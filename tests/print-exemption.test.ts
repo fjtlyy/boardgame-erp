@@ -127,8 +127,12 @@ describe('已合并/已取消订单不进缺稿提醒（根因修复）', () => 
     const progress = read('src/server/progress-dashboard.ts')
     expect(progress).toContain('ORDER_MISSING_ARTWORK_SQL')
     expect(progress).toContain("'closed','cancelled','merged','order_archived'")
+    // 订单列表异常筛选谓词已抽到 lib/order-progress-alert-sql（惰性生成，
+    // 预拼对象白占参数事故 2026-12-29），orders.ts 只调用它
     const orders = read('src/server/orders.ts')
-    expect(orders).toContain('ORDER_MISSING_ARTWORK_SQL')
+    expect(orders).toContain('progressAlertWhereSql(filter.progressAlert, P)')
+    const alertSql = read('src/lib/order-progress-alert-sql.ts')
+    expect(alertSql).toContain('ORDER_MISSING_ARTWORK_SQL')
     const bulk = read('src/lib/ai-bulk-component-quantity.ts')
     expect(bulk).toContain("'merged'")
   })
