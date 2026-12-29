@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import type { ArApData, PaymentRecord } from '@/server/ar-ap'
+import { scrollContentToTop } from '@/lib/scroll-content'
 
 const selectClass = 'h-9 rounded-md border border-input bg-background px-2 text-sm'
 const money = (cents: number) => (cents / 100).toFixed(2)
@@ -94,7 +95,7 @@ export function FinanceClient({ data }: { data: ArApData }) {
       })),
     )
     setError(null)
-    window.scrollTo({ top: 0, behavior: 'smooth' })
+    scrollContentToTop()
   }
 
   function reset() {

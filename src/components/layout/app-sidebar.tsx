@@ -105,7 +105,7 @@ export function AppSidebar({
         </span>
       </Link>
 
-      <nav className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain" aria-label="主导航">
+      <nav className="scrollbar-hidden flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain" aria-label="主导航">
         {mainNav
           .filter((item) => !('adminOnly' in item && item.adminOnly) || isAdmin)
           .map((item) => {
@@ -120,7 +120,7 @@ export function AppSidebar({
               aria-label={item.label}
               aria-current={active ? 'page' : undefined}
               className={cn(
-                'flex items-center gap-3 rounded-md px-2.5 py-2 text-sm transition-colors',
+                'flex items-center gap-3 rounded-md px-2.5 py-2 text-sm transition-[color,background-color,transform] duration-150 motion-safe:active:scale-[0.98]',
                 collapsed && 'md:justify-center md:px-0',
                 active
                   ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground shadow-[inset_2px_0_0_0_var(--sidebar-ring)]'
@@ -143,7 +143,7 @@ export function AppSidebar({
             aria-label={collapsed ? '展开侧栏' : '收起侧栏（精简模式）'}
             aria-pressed={collapsed}
             className={cn(
-              'mb-1 hidden w-full items-center gap-3 rounded-md px-2.5 py-2 text-sm text-sidebar-foreground/80 transition-colors hover:bg-sidebar-accent/80 hover:text-sidebar-accent-foreground md:flex',
+              'mb-1 hidden w-full items-center gap-3 rounded-md px-2.5 py-2 text-sm text-sidebar-foreground/80 transition-[color,background-color,transform] duration-150 motion-safe:active:scale-[0.98] hover:bg-sidebar-accent/80 hover:text-sidebar-accent-foreground md:flex',
               collapsed && 'md:justify-center md:px-0',
             )}
           >
@@ -161,7 +161,7 @@ export function AppSidebar({
           title={collapsed ? `登出 ${username ?? ''}`.trim() : undefined}
           aria-label={`登出 ${username ?? ''}`.trim()}
           className={cn(
-            'flex w-full items-center gap-3 rounded-md px-2.5 py-2 text-sm text-sidebar-foreground/80 transition-colors hover:bg-sidebar-accent/80 hover:text-sidebar-accent-foreground',
+            'flex w-full items-center gap-3 rounded-md px-2.5 py-2 text-sm text-sidebar-foreground/80 transition-[color,background-color,transform] duration-150 motion-safe:active:scale-[0.98] hover:bg-sidebar-accent/80 hover:text-sidebar-accent-foreground',
             collapsed && 'md:justify-center md:px-0',
           )}
         >

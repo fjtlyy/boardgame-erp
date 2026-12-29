@@ -14,6 +14,7 @@ import { SectionCard } from '@/components/console/section-card'
 import { StageBar } from '@/components/console/stage-bar'
 import { EmptyState } from '@/components/console/states'
 import { StatCard, type StatTone } from '@/components/console/stat-card'
+import { FadeIn } from '@/components/motion/fade-in'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -113,9 +114,9 @@ export function ProgressSection({
                 </span>
               </h3>
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
-                {cards.map((c) => (
+                {cards.map((c, i) => (
+                  <FadeIn key={c.label} delay={Math.min(i * 0.04, 0.16)} className="h-full">
                   <StatCard
-                    key={c.label}
                     label={c.label}
                     value={c.value}
                     hint={c.hint}
@@ -123,6 +124,7 @@ export function ProgressSection({
                     tone={c.tone}
                     href={c.href}
                   />
+                  </FadeIn>
                 ))}
               </div>
             </div>

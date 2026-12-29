@@ -13,6 +13,7 @@ import {
   type RebateStatus,
 } from '@/lib/tax-rebate'
 import type { RebateRecord, TaxRebateData } from '@/server/tax-rebate'
+import { scrollContentToTop } from '@/lib/scroll-content'
 
 const selectClass = 'h-9 rounded-md border border-input bg-background px-2 text-sm'
 const money = (cents: number | null) => (cents === null ? '—' : (cents / 100).toFixed(2))
@@ -100,7 +101,7 @@ export function TaxRebatesClient({ data }: { data: TaxRebateData }) {
       Object.fromEntries(r.links.map((l) => [l.invoiceId, money(l.allocatedTaxCents)])),
     )
     setError(null)
-    window.scrollTo({ top: 0, behavior: 'smooth' })
+    scrollContentToTop()
   }
 
   function onStatusChange(status: RebateStatus) {

@@ -87,7 +87,7 @@ function DialogScrollBody({ className, ...props }: React.ComponentProps<'div'>) 
     <div
       data-slot="dialog-scroll-body"
       className={cn(
-        'min-h-0 flex-1 overflow-y-auto overscroll-y-contain bg-[color-mix(in_oklch,var(--dialog-surface),var(--dialog-accent)_5%)] px-6 py-5',
+        'scrollbar-hidden min-h-0 flex-1 overflow-y-auto overscroll-y-contain bg-[color-mix(in_oklch,var(--dialog-surface),var(--dialog-accent)_5%)] px-6 py-5',
         className,
       )}
       {...props}

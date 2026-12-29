@@ -118,7 +118,7 @@ export function StatCard({
   return (
     <Link
       href={href}
-      className="block h-full rounded-xl outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+      className="block h-full rounded-xl outline-none transition-transform duration-150 motion-safe:active:scale-[0.985] focus-visible:ring-[3px] focus-visible:ring-ring/50"
       aria-label={`${label}：${isEmpty ? '暂无数据' : value}${hint ? `，${hint}` : ''}`}
     >
       {body}

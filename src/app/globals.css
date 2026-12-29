@@ -143,6 +143,15 @@
   }
 }
 
+/* 固定窗口布局：内容区/侧栏内部滚动但不显示滚动条（滚轮/触摸/键盘滚动照常） */
+@utility scrollbar-hidden {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
 @media print {
   @page {
     size: A4 portrait;

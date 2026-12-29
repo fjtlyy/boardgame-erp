@@ -36,6 +36,7 @@ import {
   isInvoiceImageFileName,
 } from '@/lib/incoming-invoice-image'
 import type { IncomingInvoiceListItem } from '@/server/incoming-invoices'
+import { scrollContentToTop } from '@/lib/scroll-content'
 
 type Options = {
   suppliers: { id: string; code: string; name: string; tax_registration_no: string | null }[]
@@ -411,7 +412,7 @@ export function IncomingInvoicesClient({
         },
       ])
       setCurrentKey(key)
-      window.scrollTo({ top: 0, behavior: 'smooth' })
+      scrollContentToTop()
     } catch (e) {
       toast.error(e instanceof Error ? e.message : '读取失败')
     }

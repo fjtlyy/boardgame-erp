@@ -1,10 +1,14 @@
 'use client'
 
 import { Menu, PackagePlus, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
+import { MotionConfig, motion } from 'motion/react'
 import Link from 'next/link'
+import { usePathname } from 'next/navigation'
 import * as React from 'react'
 
+import { PageTransition } from '@/components/motion/fade-in'
 import { Button } from '@/components/ui/button'
+import { CONTENT_SCROLL_ID } from '@/lib/scroll-content'
 import { cn } from '@/lib/utils'
 
 import { GlobalAssistant } from '@/components/ai-control/GlobalAssistant'
@@ -48,11 +52,29 @@ export function DashboardShell({
 
   const closeMobile = React.useCallback(() => setMobileOpen(false), [])
 
+  // 固定窗口：页面本身不滚动，内容区内部滚动。换页时内容区回顶部
+  // （带 #锚点 的深链不回顶，交给浏览器锚点定位；同页刷新/筛选 pathname 不变不触发）。
+  const pathname = usePathname()
+  const contentRef = React.useRef<HTMLDivElement>(null)
+  const firstPathRef = React.useRef(true)
+  React.useEffect(() => {
+    if (firstPathRef.current) {
+      firstPathRef.current = false
+      return
+    }
+    if (window.location.hash) return
+    contentRef.current?.scrollTo({ top: 0 })
+  }, [pathname])
+
   return (
+    <MotionConfig reducedMotion="user">
     <div className="flex h-dvh w-full overflow-hidden bg-background print:h-auto print:overflow-visible">
       {mobileOpen ? (
-        <button
+        <motion.button
           type="button"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          transition={{ duration: 0.18, ease: 'easeOut' }}
           className="fixed inset-0 z-40 bg-black/40 md:hidden"
           aria-label="关闭菜单"
           onClick={closeMobile}
@@ -111,8 +133,12 @@ export function DashboardShell({
           <ModeToggle />
         </header>
 
-        <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto pb-8 print:overflow-visible">
-          {children}
+        <div
+          id={CONTENT_SCROLL_ID}
+          ref={contentRef}
+          className="scrollbar-hidden min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain pb-8 print:overflow-visible"
+        >
+          <PageTransition>{children}</PageTransition>
           <footer className="px-4 pt-2 text-center text-xs text-muted-foreground print:hidden">
             © 2026 宁波皓驰进出口贸易有限公司
           </footer>
@@ -122,5 +148,6 @@ export function DashboardShell({
         <GlobalAssistant isAdmin={Boolean(isAdmin)} />
       </React.Suspense>
     </div>
+    </MotionConfig>
   )
 }

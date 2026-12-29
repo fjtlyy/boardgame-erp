@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { List, Loader2, Network, SendHorizonal, Sparkles, X } from 'lucide-react'
+import { motion } from 'motion/react'
 
 import { OrderMindmap } from '@/components/order-mindmap/OrderMindmap'
 import { Badge } from '@/components/ui/badge'
@@ -169,9 +170,12 @@ export function GlobalAssistant({ isAdmin }: { isAdmin: boolean }) {
       </Button>
 
       {open ? (
-        <section
+        <motion.section
           aria-label="AI 自然语言总控"
-          className="fixed right-3 bottom-20 z-50 flex max-h-[min(78vh,720px)] w-[min(430px,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-2xl border bg-card shadow-2xl sm:right-4"
+          initial={{ opacity: 0, y: 12, scale: 0.98 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+          className="fixed right-3 bottom-20 z-50 flex max-h-[min(78vh,720px)] w-[min(430px,calc(100vw-1.5rem))] origin-bottom-right flex-col overflow-hidden rounded-2xl border bg-card shadow-2xl sm:right-4"
         >
           <header className="border-b p-3">
             <div className="flex items-center gap-2">
@@ -224,7 +228,7 @@ export function GlobalAssistant({ isAdmin }: { isAdmin: boolean }) {
             ) : null}
           </header>
 
-          <div ref={scrollRef} className="flex-1 space-y-3 overflow-y-auto p-3">
+          <div ref={scrollRef} className="scrollbar-hidden flex-1 space-y-3 overflow-y-auto p-3">
             {turns.length === 0 ? (
               <p className="text-sm text-muted-foreground">
                 直接说要查什么、改什么、生成什么。写操作先出差异确认卡，你确认才保存。
@@ -291,7 +295,7 @@ export function GlobalAssistant({ isAdmin }: { isAdmin: boolean }) {
               <SendHorizonal className="size-5" />
             </Button>
           </form>
-        </section>
+        </motion.section>
       ) : null}
     </>
   )

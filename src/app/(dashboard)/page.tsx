@@ -28,6 +28,7 @@ import {
 import { SectionCard } from '@/components/console/section-card'
 import { EmptyState } from '@/components/console/states'
 import { StatCard, type StatTone } from '@/components/console/stat-card'
+import { FadeIn } from '@/components/motion/fade-in'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -206,9 +207,9 @@ export default async function HomePage(props: {
         </span>
       </h3>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-        {kpis.map((k) => (
+        {kpis.map((k, i) => (
+          <FadeIn key={k.label} delay={Math.min(i * 0.04, 0.2)} className="h-full">
           <StatCard
-            key={k.label}
             label={k.label}
             value={k.value}
             hint={k.hint}
@@ -216,6 +217,7 @@ export default async function HomePage(props: {
             tone={k.tone}
             href={k.href}
           />
+          </FadeIn>
         ))}
       </div>
     </div>
@@ -223,6 +225,7 @@ export default async function HomePage(props: {
 
   return (
     <main className="mx-auto w-full max-w-7xl space-y-5 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+      <FadeIn delay={0}>
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div className="space-y-1">
           <p className="text-xs uppercase tracking-widest text-muted-foreground">Console · {board.today}</p>
@@ -251,6 +254,7 @@ export default async function HomePage(props: {
           ))}
         </nav>
       </header>
+      </FadeIn>
 
       {settingsSaved ? (
         <p className="rounded-xl border border-success/40 bg-success/10 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-400">
@@ -274,10 +278,13 @@ export default async function HomePage(props: {
         </p>
       ) : null}
 
+      <FadeIn delay={0.05}>
       <ConsoleRefreshProvider>
         <AssistantPanel isAdmin={data.isAdmin} />
       </ConsoleRefreshProvider>
+      </FadeIn>
 
+      <FadeIn delay={0.1} className="space-y-5">
       {progress ? (
         <ProgressSection data={progress} kpiSlot={kpiBlock} />
       ) : (
@@ -291,7 +298,9 @@ export default async function HomePage(props: {
           </SectionCard>
         </section>
       )}
+      </FadeIn>
 
+      <FadeIn delay={0.15}>
       <section aria-label="经营图表">
         <SectionCard
           title="订单经营数据"
@@ -309,7 +318,9 @@ export default async function HomePage(props: {
           ) : null}
         </SectionCard>
       </section>
+      </FadeIn>
 
+      <FadeIn delay={0.2}>
       <section
         aria-label="最近订单及业务动态"
         className="grid items-start gap-4 lg:grid-cols-2"
@@ -317,6 +328,7 @@ export default async function HomePage(props: {
         <RecentOrdersCard orders={recentOrders} />
         <RecentActivityCard activity={recentActivity} />
       </section>
+      </FadeIn>
 
       {(counts.delayedShipments > 0 ||
         counts.exceptionShipments > 0 ||
@@ -445,6 +457,7 @@ export default async function HomePage(props: {
           </div>
         )}
 
+      <FadeIn delay={0.25}>
       <section aria-label="生产看板">
         <SectionCard
           title="生产看板"
@@ -549,7 +562,9 @@ export default async function HomePage(props: {
         </details>
         </SectionCard>
       </section>
+      </FadeIn>
 
+      <FadeIn delay={0.28}>
       <section aria-label="待办与状态" className="grid gap-4 lg:grid-cols-2">
         <SectionCard title="我的待办" contentClassName="grid gap-2 sm:grid-cols-2">
             {data.todos.length === 0 ? (
@@ -617,7 +632,9 @@ export default async function HomePage(props: {
             ) : null}
         </SectionCard>
       </section>
+      </FadeIn>
 
+      <FadeIn delay={0.3}>
       <section aria-label="重点订单">
         <SectionCard
           title="重点订单"
@@ -707,6 +724,7 @@ export default async function HomePage(props: {
             )}
         </SectionCard>
       </section>
+      </FadeIn>
     </main>
   )
 }
