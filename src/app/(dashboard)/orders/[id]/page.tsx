@@ -83,7 +83,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const fileSettings = await getOrderFileSettings()
   let orderPaperOrders: Awaited<ReturnType<typeof listPaperOrders>> = []
   try {
-    orderPaperOrders = await listPaperOrders({ orderId: id })
+    // 订单详情保留已取消工单作废留痕（面板已标注），不随列表默认隐藏
+    orderPaperOrders = await listPaperOrders({ orderId: id, showAll: true })
   } catch {
     orderPaperOrders = []
   }

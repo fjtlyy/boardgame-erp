@@ -53,6 +53,7 @@ export function PaperOrdersClient({
   initialCustomerId,
   initialStatus,
   initialSource,
+  initialShowAll,
 }: {
   orders: PaperOrder[]
   customers: Customer[]
@@ -64,6 +65,7 @@ export function PaperOrdersClient({
   initialCustomerId?: string
   initialStatus?: string
   initialSource?: string
+  initialShowAll?: boolean
 }) {
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -75,6 +77,7 @@ export function PaperOrdersClient({
   const [customerId, setCustomerId] = useState(initialCustomerId ?? 'all')
   const [status, setStatus] = useState(initialStatus ?? 'all')
   const [source, setSource] = useState(initialSource ?? 'all')
+  const [showAll, setShowAll] = useState(initialShowAll ?? false)
   const [linkTarget, setLinkTarget] = useState<PaperOrder | null>(null)
   const [linkSuggestion, setLinkSuggestion] = useState<UnlinkedPaperSuggestion['suggestion']>(null)
   const [suggestionItems, setSuggestionItems] = useState<UnlinkedPaperSuggestion[] | null>(null)
@@ -106,6 +109,8 @@ export function PaperOrdersClient({
     if (source !== 'all') params.set('source', source)
     else params.delete('source')
     if (initialUnlinked) params.set('unlinked', '1')
+    if (showAll) params.set('showAll', '1')
+    else params.delete('showAll')
     startTransition(() => {
       router.push(`/paper-orders?${params.toString()}`)
     })
@@ -246,6 +251,13 @@ export function PaperOrdersClient({
               </SelectContent>
             </Select>
           </div>
+          <label className="flex items-center gap-1.5 pb-1.5 text-sm text-muted-foreground">
+            <Checkbox
+              checked={showAll}
+              onCheckedChange={(v) => setShowAll(v === true)}
+            />
+            显示全部（含已取消）
+          </label>
           <Button size="sm" onClick={applySearch} disabled={pending}>
             查询
           </Button>

@@ -374,9 +374,14 @@ async function runReadTool(tool: AgentToolDef, args: ToolArgs): Promise<unknown>
       return { suppliers: r.rows }
     }
     case 'paper_order.query': {
+      // 默认排除已取消；明确问已取消（关键词/status 参数）才返回已取消
+      const wantsCancelled =
+        strArg(args, 'status') === 'cancelled' || /已取消|取消的|cancelled/i.test(keyword)
       const r = await query(
         `SELECT id, code, status::text AS status, created_at::text AS created_at
-         FROM erp.paper_orders ORDER BY created_at DESC LIMIT $1`,
+         FROM erp.paper_orders
+         WHERE status ${wantsCancelled ? "= 'cancelled'" : "<> 'cancelled'"}
+         ORDER BY created_at DESC LIMIT $1`,
         [limit],
       ).catch(() => ({ rows: [] as unknown[] }))
       return { paperOrders: r.rows }

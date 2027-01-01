@@ -5,7 +5,10 @@ import { z } from 'zod'
 import { optionalDateString } from '@/lib/date-input'
 import { nextPaperOrderSeq } from '@/lib/db-audit-batch1'
 import { query, withTransaction } from '@/lib/db'
-import { containsLikePattern } from '@/lib/like-pattern'
+import {
+  buildPaperOrderListWhere,
+  type PaperOrderListFilter as PaperOrderListFilterInput,
+} from '@/lib/paper-order-list-filter'
 import { paperOpenCountValue, paperOrderTotalSheets } from '@/lib/paper-open-count'
 import { logServerError, genericActionError } from '@/lib/server-errors'
 
@@ -108,20 +111,7 @@ export type PaperCustomerPrefixRule = {
   notes: string | null
 }
 
-export type PaperOrderListFilter = {
-  code?: string
-  plateName?: string
-  orderDate?: string
-  customerId?: string
-  q?: string
-  field?: 'code' | 'plate_name' | 'order_date'
-  orderId?: string
-  productId?: string
-  status?: string
-  source?: string
-  /** 只看未关联订单工单 */
-  unlinked?: boolean
-}
+export type PaperOrderListFilter = PaperOrderListFilterInput
 
 const PaperOrderInputSchema = z.object({
   plateName: z.string().trim().min(1).max(254),
@@ -370,48 +360,10 @@ export async function listPaperTypes(): Promise<PaperType[]> {
   }))
 }
 
-export async function listPaperOrders(filter?: PaperOrderListFilter): Promise<PaperOrder[]> {
+export async function listPaperOrders(filter?: PaperOrderListFilterInput): Promise<PaperOrder[]> {
   const user = await requireUser() // 纵深防御：读入口自身校验登录，不只靠 middleware
-  const conditions: string[] = []
-  const params: unknown[] = []
-  let n = 1
-
-  if (filter?.customerId) {
-    conditions.push(`po.customer_id = $${n++}`)
-    params.push(filter.customerId)
-  }
-  if (filter?.orderDate) {
-    conditions.push(`po.order_date = $${n++}::date`)
-    params.push(filter.orderDate)
-  }
-  if (filter?.code?.trim()) {
-    conditions.push(`po.code ILIKE $${n++} ESCAPE '\\'`)
-    params.push(containsLikePattern(filter.code.trim()))
-  }
-  if (filter?.plateName?.trim()) {
-    conditions.push(`po.plate_name ILIKE $${n++} ESCAPE '\\'`)
-    params.push(containsLikePattern(filter.plateName.trim()))
-  }
-  if (filter?.q?.trim() && filter.field) {
-    const q = filter.q.trim()
-    if (filter.field === 'code') {
-      conditions.push(`po.code ILIKE $${n++} ESCAPE '\\'`)
-      params.push(containsLikePattern(q))
-    } else if (filter.field === 'plate_name') {
-      conditions.push(`po.plate_name ILIKE $${n++} ESCAPE '\\'`)
-      params.push(containsLikePattern(q))
-    } else if (filter.field === 'order_date') {
-      conditions.push(`po.order_date = $${n++}::date`)
-      params.push(q)
-    }
-  }
-
-  if (filter?.orderId) { conditions.push(`po.order_id = $${n++}`); params.push(filter.orderId) }
-  if (filter?.productId) { conditions.push(`po.product_id = $${n++}`); params.push(filter.productId) }
-  if (filter?.status) { conditions.push(`po.status = $${n++}`); params.push(filter.status) }
-  if (filter?.source) { conditions.push(`po.source = $${n++}`); params.push(filter.source) }
-  if (filter?.unlinked) conditions.push(`po.order_id IS NULL AND po.status <> 'cancelled'`)
-  const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''
+  // 默认排除已取消（showAll 或状态明确选已取消才显示），口径见 lib/paper-order-list-filter
+  const { where, params } = buildPaperOrderListWhere(filter)
   const r = await query<PaperOrderRow>(
     `SELECT ${LIST_COLS}
      FROM erp.paper_orders po

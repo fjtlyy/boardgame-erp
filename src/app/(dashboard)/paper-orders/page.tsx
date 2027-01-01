@@ -24,6 +24,7 @@ export default async function PaperOrdersPage(props: {
   const status = get('status')
   const source = get('source')
   const unlinked = get('unlinked') === '1'
+  const showAll = get('showAll') === '1'
 
   const user = await getCurrentUser()
   const isAdmin = user?.role === 'admin'
@@ -34,6 +35,7 @@ export default async function PaperOrdersPage(props: {
     status: status || undefined,
     source: source || undefined,
     unlinked: unlinked || undefined,
+    showAll: showAll || undefined,
   })
   const customers = await listCustomers()
   const unlinkedCount = isAdmin ? await countUnlinkedPaperOrders() : 0
@@ -52,6 +54,7 @@ export default async function PaperOrdersPage(props: {
         initialCustomerId={customerId}
         initialStatus={status}
         initialSource={source}
+        initialShowAll={showAll}
       />
     </main>
   )

@@ -39,6 +39,8 @@ import { getCurrentUser } from './auth'
 import { getDashboardData } from './dashboard'
 import { getOrder, listOrders } from './orders'
 import { listPaperOrders } from './paper-orders'
+import { wantsCancelledPaperOrders } from '@/lib/paper-order-list-filter'
+import { PAPER_ORDER_STATUS_LABELS } from '@/lib/paper-order-card-link'
 import { estimateQuoteForGame, listOrderProfits } from './quote-profit'
 import { getUnshippedAllocations } from './shipments'
 import { parseSmartOrderEntry } from './smart-order-entry'
@@ -1366,10 +1368,15 @@ async function runDashboardAssistantInner(input: {
 
     case 'paper_order_query': {
       emit('paper_order_query', '正在查询订纸工单…')
+      // 默认排除已取消；明确问「已取消的订纸工单」才返回已取消
+      const wantsCancelled = wantsCancelledPaperOrders(text)
       const kw = text
-        .replace(/查一下|查看|查询|查|看看|最近|的|订纸工单|订纸单|订纸|纸单|有哪些|有多少/g, ' ')
+        .replace(/已取消|取消的|已作废|作废的|查一下|查看|查询|查|看看|最近|的|订纸工单|订纸单|订纸|纸单|有哪些|有多少/g, ' ')
         .trim()
-      const list = await listPaperOrders(kw ? { q: kw } : undefined)
+      const list = await listPaperOrders({
+        ...(kw ? { q: kw } : {}),
+        ...(wantsCancelled ? { status: 'cancelled' } : {}),
+      })
       const top = list.slice(0, 8)
       return emptyReply({
         intent: result.intent,
@@ -1380,7 +1387,7 @@ async function runDashboardAssistantInner(input: {
             : `共找到 ${list.length} 条订纸工单${list.length > top.length ? `，先列最近 ${top.length} 条` : ''}：`,
         summaryLines: top.map(
           (p) =>
-            `${p.code} · ${p.plateName ?? '未填版名'}（${p.customerName ?? '未关联客户'}）· ${p.paperName ?? ''}${p.paperWeightGsm ? ` ${p.paperWeightGsm}g` : ''}${p.deliveryDate ? ` · 交期 ${p.deliveryDate}` : ''}`,
+            `${p.code} · ${p.plateName ?? '未填版名'}（${p.customerName ?? '未关联客户'}）· ${PAPER_ORDER_STATUS_LABELS[p.status]} · ${p.paperName ?? ''}${p.paperWeightGsm ? ` ${p.paperWeightGsm}g` : ''}${p.deliveryDate ? ` · 交期 ${p.deliveryDate}` : ''}`,
         ),
         links: [{ href: '/paper-orders', label: '去订纸工单列表' }],
         warnings,

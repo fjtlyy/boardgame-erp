@@ -51,6 +51,7 @@ import { listCustomerProducts, listProductTemplates } from './products'
 import { listExchangeRates, listQuotes } from './quote-profit'
 import { SUPPLIER_CATEGORY_LABEL, type Supplier } from './supplier-meta'
 import { listSuppliers } from './suppliers'
+import { wantsCancelledPaperOrders } from '@/lib/paper-order-list-filter'
 
 /**
  * AI 全覆盖第三批指令处理：客户供应商 / 字典 / 文件单证 / 订纸 +
@@ -1332,9 +1333,16 @@ async function buildPaperReply(ctx: Ctx): Promise<AssistantReply> {
     )
   }
 
+  // 明确问已取消（如「查已取消的订纸工单」）是查询，不是取消动作；
+  // 默认查询排除已取消，明确问才返回（见下方 query 分支 status）
+  const wantsCancelledQuery =
+    wantsCancelledPaperOrders(ctx.text) &&
+    /查|看|有哪些|多少|列表|显示/.test(ctx.text) &&
+    !/(把|将).{0,30}(取消|作废)/.test(ctx.text)
+
   // 确认/下单/取消订纸工单（管理员确认卡）
   const transitionMatch = ctx.text.match(/(确认|下单|取消|退回草稿).{0,10}订纸|订纸.{0,14}(确认|标记已下单|已下单|取消|退回草稿)/)
-  if (transitionMatch || cmd.mode === 'cancel') {
+  if (!wantsCancelledQuery && (transitionMatch || cmd.mode === 'cancel')) {
     if (!ctx.isAdmin) return adminDenied(ctx, 'paper_order_action', '确认/下单/取消订纸工单')
     const to = /取消/.test(ctx.text)
       ? 'cancelled' as const
@@ -1384,16 +1392,17 @@ async function buildPaperReply(ctx: Ctx): Promise<AssistantReply> {
     )
   }
 
-  if (cmd.mode === 'query') {
+  if (cmd.mode === 'query' || wantsCancelledQuery) {
     const kw = cmd.codeHint ?? cmd.plateName ?? cmd.customerHint ?? null
+    const statusFilter = wantsCancelledQuery ? { status: 'cancelled' } : {}
     const list = kw
       ? cmd.codeHint
-        ? await listPaperOrders({ code: kw })
-        : await listPaperOrders({ plateName: kw })
-      : await listPaperOrders()
+        ? await listPaperOrders({ code: kw, ...statusFilter })
+        : await listPaperOrders({ plateName: kw, ...statusFilter })
+      : await listPaperOrders(statusFilter)
     const filtered =
       !cmd.codeHint && cmd.customerHint && list.length === 0
-        ? (await listPaperOrders()).filter((p) => (p.customerName ?? '').includes(cmd.customerHint!))
+        ? (await listPaperOrders(statusFilter)).filter((p) => (p.customerName ?? '').includes(cmd.customerHint!))
         : list
     const overdue = filtered.filter((p) => p.deliveryDate && p.deliveryDate < ctx.today)
     return reply(
