@@ -45,6 +45,17 @@ import { OrderPaperOrdersPanel } from './OrderPaperOrdersPanel'
 import { listPaperOrders } from '@/server/paper-orders'
 import { resolveComponentKind } from '@/lib/component-kind'
 import { formatComponentPieces } from '@/lib/subcontract-allocation'
+import { estimateProductGroupWeight, productGroupKeyOf } from '@/lib/unit-weight'
+import {
+  componentOuterSizeMm,
+  estimateUnitVolume,
+  volumeSourceLabel,
+} from '@/lib/unit-volume'
+import {
+  listOrderProductVolumeSettings,
+  listProductActualUnitWeights,
+} from '@/server/order-product-detail'
+import { VolumeSettingEditor } from './VolumeSettingEditor'
 
 export const dynamic = 'force-dynamic'
 
@@ -101,31 +112,40 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     }
   }
 
-  // 按商品 group 聚合 allocations，给详情页"分配/发货明细"按商品分组展示
+  // 商品明细（批1）：原「配件规格明细」+「商品/配件分配明细」合并为一张卡。
+  // 按 productGroup 分组（无分组散件自成一组，与订单行投影同一键约定），
+  // 分配列取 allocations，规格展开保留 AccessorySpecsInline，组下加
+  // 单套预估重量（按组估，同名两组不串重）与单套预估体积（默认只按盒外
+  // 尺寸，可指定配件体积相加/手输，指定存订单商品级，迁移 0076）。
+  const allocationByComponent = new Map(order.allocations.map((a) => [a.componentId, a]))
+  const lineByGroup = new Map(order.productLines.map((l) => [l.productGroup, l]))
   type ProductGroup = {
     key: string
     name: string | null
     isSolo: boolean
-    items: typeof order.allocations
+    items: typeof order.components.items
   }
   const groupMap = new Map<string, ProductGroup>()
-  for (const a of order.allocations) {
-    const ref = componentRefs[a.componentId]
-    const g = ref?.productGroup ?? null
-    const key = g ?? `__solo__:${a.componentId}`
+  for (const it of order.components.items) {
+    const key = productGroupKeyOf(it)
     let bucket = groupMap.get(key)
     if (!bucket) {
-      bucket = {
-        key,
-        name: ref?.productName ?? null,
-        isSolo: !g,
-        items: [],
-      }
+      bucket = { key, name: it.productName ?? null, isSolo: !it.productGroup?.trim(), items: [] }
       groupMap.set(key, bucket)
     }
-    bucket.items.push(a)
+    if (!bucket.name && it.productName) bucket.name = it.productName
+    bucket.items.push(it)
   }
   const productGroups = Array.from(groupMap.values())
+  const volumeSettings = await listOrderProductVolumeSettings(id)
+  const actualWeights = await listProductActualUnitWeights({
+    customerId: order.customerId,
+    lines: order.productLines.map((l) => ({
+      productGroup: l.productGroup,
+      productId: l.productId,
+      productName: l.productName,
+    })),
+  })
 
   // 顶部地铁流程图：状态机主线 + 子订单/订纸/文稿/发货关联数据推导
   const artworkFiles = orderFiles.filter((f) => f.category === 'artwork')
@@ -225,137 +245,269 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
 
       <Card id="components" className="scroll-mt-20">
         <CardHeader>
-          <CardTitle className="text-base">配件规格明细</CardTitle>
-          <CardDescription>按业务规格展示（含扩展属性与图片缩略图）</CardDescription>
+          <CardTitle className="text-base">商品明细</CardTitle>
+          <CardDescription>
+            按商品分组；点配件行「规格」展开业务规格（含扩展属性与图片缩略图）。每商品下为单套预估重量与单套预估体积。
+          </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          {order.components.items.length === 0 ? (
+          {productGroups.length === 0 ? (
             <div className="text-sm text-muted-foreground py-6 text-center border border-dashed rounded">
               暂无配件
             </div>
           ) : (
-            <div className="space-y-3">
-              {order.components.items.map((it) => (
-                <div key={it.id} className="border rounded-md p-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="font-medium truncate">
-                        {it.productName ? `[${it.productName}] ` : ''}
-                        {it.alias ?? (typeof it.values?.alias === 'string' ? (it.values.alias as string) : '（未命名）')}
-                      </div>
-                      <div className="text-xs text-muted-foreground mt-0.5">
-                        <span className="font-mono">{it.type}</span>
-                        {typeof it.values?.sku === 'string' && (it.values.sku as string).trim() && (
-                          <>
-                            <span className="mx-2">·</span>
-                            SKU <span className="font-mono">{String(it.values.sku).trim()}</span>
-                          </>
-                        )}
-                        {typeof it.productSets === 'number' && (
-                          <>
-                            <span className="mx-2">·</span>
-                            套数 <strong>{it.productSets.toLocaleString()}</strong>
-                          </>
-                        )}
-                        {typeof (it.values as Record<string, unknown>)?.quantity === 'number' && (
-                          <>
-                            <span className="mx-2">·</span>
-                            单套用量 <strong>{Number((it.values as Record<string, unknown>).quantity).toLocaleString()}</strong>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                    <Badge variant="outline">{it.type}</Badge>
+            productGroups.map((g) => {
+              const line = lineByGroup.get(g.key)
+              const sets = line?.sets ?? null
+              const weight = estimateProductGroupWeight(order.components.items, g.key)
+              const actualG = actualWeights[g.key] ?? null
+              const setting = volumeSettings.settings[g.key] ?? null
+              const volume = estimateUnitVolume(g.items, setting)
+              const productLabel = g.isSolo
+                ? (g.items[0]?.alias ?? '散件')
+                : (g.name ?? '未命名商品')
+              return (
+                <div key={g.key} className="border rounded-md p-3">
+                  <div className="flex flex-wrap items-center gap-2 mb-2">
+                    <Badge variant={g.isSolo ? 'outline' : 'default'} className="font-medium">
+                      {g.isSolo ? '散件' : (g.name ?? '未命名商品')}
+                    </Badge>
+                    <span className="text-xs text-muted-foreground">
+                      {g.items.length} 个配件
+                      {!g.isSolo && sets !== null && (
+                        <>
+                          <span className="mx-1">·</span>
+                          {sets.toLocaleString()} 套
+                        </>
+                      )}
+                      {line?.setsConflict && (
+                        <span className="ml-2 text-amber-600 dark:text-amber-400">
+                          组内套数不一致，按最大值显示，请核对
+                        </span>
+                      )}
+                    </span>
                   </div>
-                  <div className="mt-3">
-                    <AccessorySpecsInline
-                      accessoryCode={it.type}
-                      values={(it.values ?? {}) as Record<string, unknown>}
-                    />
+                  <p className="mb-1 text-[11px] text-muted-foreground sm:hidden">
+                    表格可左右滑动查看全部列 →
+                  </p>
+                  <Table className="min-w-[640px]">
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>配件</TableHead>
+                        <TableHead>类型</TableHead>
+                        <TableHead className="text-right">BOM 数量</TableHead>
+                        <TableHead className="text-right">已分配</TableHead>
+                        <TableHead className="text-right">未分配</TableHead>
+                        <TableHead className="text-right">已发货</TableHead>
+                        <TableHead className="text-right">未发货</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {g.items.map((it) => {
+                        const a = allocationByComponent.get(it.id)
+                        const ref = componentRefs[it.id]
+                        const qty = (n: number) =>
+                          formatComponentPieces(ref?.kindCode ?? it.type, n, ref?.perSetQty)
+                        const alias =
+                          it.alias ??
+                          (typeof it.values?.alias === 'string'
+                            ? (it.values.alias as string)
+                            : '（未命名）')
+                        return (
+                          <TableRow key={it.id} className="align-top">
+                            <TableCell className="font-medium">
+                              <div>{alias}</div>
+                              {ref?.sku && (
+                                <div className="text-[11px] font-mono text-muted-foreground mt-0.5">
+                                  {ref.sku}
+                                </div>
+                              )}
+                              <details className="mt-1">
+                                <summary className="cursor-pointer text-xs font-normal text-primary hover:underline">
+                                  规格
+                                </summary>
+                                <div className="mt-2 w-[min(70vw,420px)] whitespace-normal font-normal">
+                                  <div className="text-xs text-muted-foreground mb-2">
+                                    <span className="font-mono">{it.type}</span>
+                                    {ref?.sku && (
+                                      <>
+                                        <span className="mx-2">·</span>
+                                        SKU <span className="font-mono">{ref.sku}</span>
+                                      </>
+                                    )}
+                                    {typeof it.productSets === 'number' && (
+                                      <>
+                                        <span className="mx-2">·</span>
+                                        套数 <strong>{it.productSets.toLocaleString()}</strong>
+                                      </>
+                                    )}
+                                    {ref?.perSetQty !== null && ref?.perSetQty !== undefined && (
+                                      <>
+                                        <span className="mx-2">·</span>
+                                        单套用量 <strong>{ref.perSetQty.toLocaleString()}</strong>
+                                      </>
+                                    )}
+                                  </div>
+                                  <AccessorySpecsInline
+                                    accessoryCode={it.type}
+                                    values={(it.values ?? {}) as Record<string, unknown>}
+                                  />
+                                </div>
+                              </details>
+                            </TableCell>
+                            <TableCell>
+                              <Badge variant="outline">{it.type}</Badge>
+                            </TableCell>
+                            <TableCell className="text-right">
+                              {a ? qty(a.bomQuantity) : '—'}
+                            </TableCell>
+                            <TableCell className="text-right">
+                              {a ? qty(a.allocatedQuantity) : '—'}
+                            </TableCell>
+                            <TableCell
+                              className={`text-right ${a && a.unallocatedQuantity > 0 ? 'text-amber-600 dark:text-amber-400' : ''}`}
+                            >
+                              {a ? qty(a.unallocatedQuantity) : '—'}
+                            </TableCell>
+                            <TableCell className="text-right">
+                              {a ? qty(a.shippedQuantity) : '—'}
+                            </TableCell>
+                            <TableCell
+                              className={`text-right ${a && a.unshippedQuantity > 0 ? 'text-amber-600 dark:text-amber-400' : ''}`}
+                            >
+                              {a ? qty(a.unshippedQuantity) : '—'}
+                            </TableCell>
+                          </TableRow>
+                        )
+                      })}
+                    </TableBody>
+                  </Table>
+
+                  <div className="mt-3 space-y-2 border-t border-dashed pt-3 text-sm">
+                    <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                      <span className="text-muted-foreground">单套预估重量</span>
+                      <span className="text-right">
+                        {actualG !== null && (
+                          <span className="block font-semibold">
+                            实测 {actualG.toLocaleString()} g/套
+                            <span className="block text-xs font-normal text-muted-foreground">
+                              商品库实称，优先于估算
+                            </span>
+                          </span>
+                        )}
+                        {weight.totalG !== null ? (
+                          <span
+                            className={
+                              weight.missing.length > 0
+                                ? 'font-semibold text-amber-600 dark:text-amber-400'
+                                : actualG !== null
+                                  ? 'text-muted-foreground'
+                                  : 'font-semibold'
+                            }
+                          >
+                            约 {weight.totalG.toLocaleString()} g/套
+                            {weight.missing.length > 0 && '（不完整）'}
+                            <span className="block text-xs font-normal text-muted-foreground">
+                              估算 ±10%
+                              {weight.usedDefault && '，含默认材质/默认单重，请核对'}
+                              {weight.missing.length > 0 &&
+                                `；未计入：${weight.missing.join('；')}`}
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="font-semibold text-amber-600 dark:text-amber-400">
+                            未估出
+                            <span className="block text-xs font-normal">
+                              {weight.missing.join('；') || '缺规格，请补录'}
+                            </span>
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                    {weight.lines.length > 0 && (
+                      <details>
+                        <summary className="cursor-pointer text-xs text-primary hover:underline">
+                          重量分项依据
+                        </summary>
+                        <ul className="mt-1 space-y-0.5 text-xs text-muted-foreground">
+                          {weight.lines.map((l, i) => (
+                            <li key={`${l.label}-${i}`}>
+                              {l.label}：{l.basis} ≈ {l.grams.toLocaleString()} g
+                              {l.usedDefault && '（含默认值）'}
+                            </li>
+                          ))}
+                          {weight.missing.map((m) => (
+                            <li key={m} className="text-amber-600 dark:text-amber-400">
+                              {m}
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
+
+                    <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                      <span className="text-muted-foreground">单套预估体积</span>
+                      <span className="text-right">
+                        {volume.volumeCm3 !== null ? (
+                          <span className="font-semibold">
+                            {volume.volumeCm3.toLocaleString()} cm³（
+                            {volume.liters?.toFixed(2)} L）/套
+                            <span className="block text-xs font-normal text-muted-foreground">
+                              {volume.lines
+                                .map(
+                                  (l) =>
+                                    `${l.label} ${l.sizeText}${l.perSetQty > 1 ? ` × ${l.perSetQty}` : ''}`,
+                                )
+                                .join('；')}
+                              ；{volumeSourceLabel(volume.source)}
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="font-semibold text-amber-600 dark:text-amber-400">
+                            —
+                            <span className="block text-xs font-normal">
+                              {volume.missing.join('；') || '未估出，不猜'}
+                            </span>
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <VolumeSettingEditor
+                        key={`${g.key}-${JSON.stringify(setting)}`}
+                        orderId={order.id}
+                        productGroup={g.key}
+                        productLabel={productLabel}
+                        components={g.items.map((it) => {
+                          const size = componentOuterSizeMm(it)
+                          return {
+                            id: it.id,
+                            label:
+                              it.alias ??
+                              (typeof it.values?.alias === 'string'
+                                ? (it.values.alias as string)
+                                : '（未命名）'),
+                            sizeText: size ? `${size.l}×${size.w}×${size.h}mm` : null,
+                          }
+                        })}
+                        current={setting}
+                        migrated={volumeSettings.migrated}
+                      />
+                      {setting && (
+                        <span className="text-xs text-muted-foreground">
+                          当前为{setting.mode === 'manual' ? '手输尺寸' : '指定配件'}口径，可改或恢复自动
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
-              ))}
-            </div>
+              )
+            })
           )}
         </CardContent>
       </Card>
 
       <OrderPaperOrdersPanel orderId={order.id} paperOrders={orderPaperOrders} cardCount={cardComponentCount} />
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">商品 / 配件分配明细</CardTitle>
-          <CardDescription>商品作为整套发货单位；拆单仍按配件维度分配</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          {productGroups.map((g) => (
-            <div key={g.key} className="border rounded-md p-3">
-              <div className="flex items-center gap-2 mb-2">
-                <Badge variant={g.isSolo ? 'outline' : 'default'} className="font-medium">
-                  {g.isSolo ? '散件' : (g.name ?? '未命名商品')}
-                </Badge>
-                <span className="text-xs text-muted-foreground">
-                  {g.items.length} 个配件
-                  {!g.isSolo && (
-                    <>
-                      <span className="mx-1">·</span>{(componentRefs[g.items[0]?.componentId]?.productSets ?? 0).toLocaleString()} 套
-                    </>
-                  )}
-                </span>
-              </div>
-              <p className="mb-1 text-[11px] text-muted-foreground sm:hidden">表格可左右滑动查看全部列 →</p>
-              <Table className="min-w-[640px]">
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>配件</TableHead>
-                    <TableHead>类型</TableHead>
-                    <TableHead className="text-right">BOM 数量</TableHead>
-                    <TableHead className="text-right">已分配</TableHead>
-                    <TableHead className="text-right">未分配</TableHead>
-                    <TableHead className="text-right">已发货</TableHead>
-                    <TableHead className="text-right">未发货</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {g.items.map((a) => {
-                    const ref = componentRefs[a.componentId]
-                    const qty = (n: number) =>
-                      formatComponentPieces(ref?.kindCode ?? a.componentType, n, ref?.perSetQty)
-                    return (
-                    <TableRow key={a.componentId}>
-                      <TableCell className="font-medium">
-                        <div>{a.alias ?? '（未命名）'}</div>
-                        {componentRefs[a.componentId]?.sku && (
-                          <div className="text-[11px] font-mono text-muted-foreground mt-0.5">
-                            {componentRefs[a.componentId]!.sku}
-                          </div>
-                        )}
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant="outline">{a.componentType}</Badge>
-                      </TableCell>
-                      <TableCell className="text-right">{qty(a.bomQuantity)}</TableCell>
-                      <TableCell className="text-right">{qty(a.allocatedQuantity)}</TableCell>
-                      <TableCell
-                        className={`text-right ${a.unallocatedQuantity > 0 ? 'text-amber-600 dark:text-amber-400' : ''}`}
-                      >
-                        {qty(a.unallocatedQuantity)}
-                      </TableCell>
-                      <TableCell className="text-right">{qty(a.shippedQuantity)}</TableCell>
-                      <TableCell
-                        className={`text-right ${a.unshippedQuantity > 0 ? 'text-amber-600 dark:text-amber-400' : ''}`}
-                      >
-                        {qty(a.unshippedQuantity)}
-                      </TableCell>
-                    </TableRow>
-                    )
-                  })}
-                </TableBody>
-              </Table>
-            </div>
-          ))}
-        </CardContent>
-      </Card>
 
       <div className="grid min-w-0 gap-4 md:grid-cols-2 md:gap-6">
         <Card id="subcontracts" className="scroll-mt-20">

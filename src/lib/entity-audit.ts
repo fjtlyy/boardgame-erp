@@ -48,6 +48,7 @@ export type AuditEntityType =
   | 'user'
   | 'agent_token'
   | 'order_component'
+  | 'order_product'
 
 export const AUDIT_SOURCE_LABELS: Record<AuditSource, string> = {
   manual: '人工',
@@ -90,6 +91,7 @@ export const AUDIT_ENTITY_LABELS: Record<AuditEntityType, string> = {
   user: '账号',
   agent_token: '智能体接入',
   order_component: '订单部件',
+  order_product: '订单商品',
 }
 
 /** 单字段序列化超过此字符数即截断为摘要（BOM/明细类大 JSON） */

@@ -59,7 +59,7 @@ describe('审计 action 与数据库 CHECK 一致', () => {
     const entities = [...lib.matchAll(/export type AuditEntityType =([\s\S]*?)\n\n/g)][0][1]
     const actionAllowed = checkValues(read('db/migrations/0049_entity_audit.sql'), 'action')
     const entityAllowed = checkValues(
-      read('db/migrations/0075_order_component_print_exemption.sql'),
+      read('db/migrations/0076_order_product_volume_setting.sql'),
       'entity_type',
     )
     expectSubset(

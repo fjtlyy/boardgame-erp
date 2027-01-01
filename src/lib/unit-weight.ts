@@ -21,6 +21,8 @@ export type WeightComponentInput = {
   kindCode?: string | null
   alias?: string | null
   productName?: string | null
+  /** 商品组 id；无分组散件为 null（按组估重时散件自成一组） */
+  productGroup?: string | null
   /** 每套数量（部件级）；values.quantity 优先 */
   quantity?: number | null
   values?: Record<string, unknown> | null
@@ -103,7 +105,7 @@ function extensionLeaves(values: Record<string, unknown>): Array<{ id: string; n
   return out
 }
 
-function extensionValue(values: Record<string, unknown>, idOrName: RegExp): string {
+export function componentExtensionValue(values: Record<string, unknown>, idOrName: RegExp): string {
   const hit = extensionLeaves(values).find((leaf) => idOrName.test(leaf.id) || idOrName.test(leaf.name))
   return hit?.value ?? ''
 }
@@ -184,9 +186,9 @@ function estimateBox(item: WeightComponentInput, label: string): WeightLine | st
   const values = item.values ?? {}
   const size =
     parseSize3Mm(textOf(values.outerSizeMm)) ??
-    parseSize3Mm(extensionValue(values, /outerSize|外尺寸|成品尺寸/i))
+    parseSize3Mm(componentExtensionValue(values, /outerSize|外尺寸|成品尺寸/i))
   if (!size) return `${label}：缺盒子外尺寸，无法估重，请补录`
-  const boxType = textOf(values.boxType) || extensionValue(values, /boxType|盒型/i)
+  const boxType = textOf(values.boxType) || componentExtensionValue(values, /boxType|盒型/i)
   const { coreM2, wrapM2, rigid } = boxBlankAreaM2(size, boxType)
   const qty = perSetQuantity(item)
   const outerPaper = textOf(values.outerPaper)
@@ -218,7 +220,7 @@ function estimateBox(item: WeightComponentInput, label: string): WeightLine | st
 
 function estimateCard(item: WeightComponentInput, label: string): WeightLine | string {
   const values = item.values ?? {}
-  const size = parseSize2Mm(textOf(values.sizeMm)) ?? parseSize2Mm(extensionValue(values, /sizeMm|尺寸/i))
+  const size = parseSize2Mm(textOf(values.sizeMm)) ?? parseSize2Mm(componentExtensionValue(values, /sizeMm|尺寸/i))
   if (!size) return `${label}：缺卡牌尺寸，无法估重，请补录`
   const count = perSetQuantity(item)
   const gsm =
@@ -235,11 +237,11 @@ function estimateCard(item: WeightComponentInput, label: string): WeightLine | s
 
 function estimateManual(item: WeightComponentInput, label: string): WeightLine | string {
   const values = item.values ?? {}
-  const sizeText = textOf(values.sizeMm) || extensionValue(values, /sizeMm|尺寸/i)
+  const sizeText = textOf(values.sizeMm) || componentExtensionValue(values, /sizeMm|尺寸/i)
   const size = parseSize2Mm(sizeText)
   if (!size) return `${label}：缺说明书尺寸，无法估重，请补录`
   const qty = perSetQuantity(item)
-  const paperType = textOf(values.paperType) || extensionValue(values, /paperType|纸张/i)
+  const paperType = textOf(values.paperType) || componentExtensionValue(values, /paperType|纸张/i)
   const gsm =
     positive(values.paperWeight) ?? parsePaperGsm(paperType) ?? SMART_MATERIAL_DEFAULTS.manual.paperWeight
   const usedDefault = !(positive(values.paperWeight) ?? parsePaperGsm(paperType))
@@ -261,7 +263,7 @@ function estimateBoardLike(
   const size =
     parseSize2Mm(textOf(values.sizeMm)) ??
     parseSize2Mm(textOf(values.outerSizeMm)) ??
-    parseSize2Mm(extensionValue(values, /sizeMm|尺寸/i))
+    parseSize2Mm(componentExtensionValue(values, /sizeMm|尺寸/i))
   const qty = perSetQuantity(item)
   if (!size) {
     const fallback = ACCESSORY_DEFAULT_WEIGHT_G[kindCode]
@@ -321,7 +323,7 @@ export function estimateUnitWeight(items: WeightComponentInput[]): UnitWeightEst
         const declared =
           positive(item.values?.unitWeightG) ??
           positive(item.values?.weightG) ??
-          parsePaperGsm(extensionValue(item.values ?? {}, /单重|重量/i))
+          parsePaperGsm(componentExtensionValue(item.values ?? {}, /单重|重量/i))
         const fallback = ACCESSORY_DEFAULT_WEIGHT_G[kind.kindCode] ?? ACCESSORY_DEFAULT_WEIGHT_G.custom!
         const per = declared ?? fallback
         result = {
@@ -361,6 +363,27 @@ export function estimateOrderProductWeight(
     return name === null || names.size <= 1
   })
   return estimateUnitWeight(scoped)
+}
+
+/**
+ * 商品组键：有 productGroup 用组 id，无分组散件自成一组
+ * （与订单行投影 buildOrderProjection 同一约定）。
+ */
+export function productGroupKeyOf(item: { id?: string; productGroup?: string | null }): string {
+  const group = item.productGroup?.trim()
+  return group || `__solo__:${item.id ?? ''}`
+}
+
+/**
+ * 按 productGroup 估某商品单套重量（订单详情「商品明细」口径）。
+ * 与 estimateOrderProductWeight 的区别：按组 id 精确过滤，同名两个商品组
+ * （合并保留两行等）不串重；无名散件只算自己那一件。
+ */
+export function estimateProductGroupWeight(
+  items: WeightComponentInput[],
+  productGroupKey: string,
+): UnitWeightEstimate {
+  return estimateUnitWeight(items.filter((item) => productGroupKeyOf(item) === productGroupKey))
 }
 
 /** 实际重量优先于估算；返回最终单盒重与来源标注。 */
