@@ -52,9 +52,17 @@ import {
   volumeSourceLabel,
 } from '@/lib/unit-volume'
 import {
+  listOrderProductInspections,
   listOrderProductVolumeSettings,
-  listProductActualUnitWeights,
+  listProductActualUnitWeightInfo,
+  listProductSamplePhotos,
 } from '@/server/order-product-detail'
+import {
+  formatDeviationPct,
+  productSpecFingerprint,
+  weightDeviationPct,
+} from '@/lib/product-inspection'
+import { InspectionEditor } from './InspectionEditor'
 import { VolumeSettingEditor } from './VolumeSettingEditor'
 
 export const dynamic = 'force-dynamic'
@@ -138,13 +146,22 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   }
   const productGroups = Array.from(groupMap.values())
   const volumeSettings = await listOrderProductVolumeSettings(id)
-  const actualWeights = await listProductActualUnitWeights({
+  const inspectionData = await listOrderProductInspections(id)
+  const productLinesForActual = order.productLines.map((l) => ({
+    productGroup: l.productGroup,
+    productId: l.productId,
+    productName: l.productName,
+    specFingerprint: productSpecFingerprint(
+      order.components.items.filter((it) => productGroupKeyOf(it) === l.productGroup),
+    ),
+  }))
+  const actualWeightInfo = await listProductActualUnitWeightInfo({
     customerId: order.customerId,
-    lines: order.productLines.map((l) => ({
-      productGroup: l.productGroup,
-      productId: l.productId,
-      productName: l.productName,
-    })),
+    lines: productLinesForActual,
+  })
+  const productSamplePhotos = await listProductSamplePhotos({
+    customerId: order.customerId,
+    lines: productLinesForActual,
   })
 
   // 顶部地铁流程图：状态机主线 + 子订单/订纸/文稿/发货关联数据推导
@@ -247,7 +264,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         <CardHeader>
           <CardTitle className="text-base">商品明细</CardTitle>
           <CardDescription>
-            按商品分组；点配件行「规格」展开业务规格（含扩展属性与图片缩略图）。每商品下为单套预估重量与单套预估体积。
+            按商品分组；点配件行「规格」展开业务规格（含扩展属性与图片缩略图）。每商品下为单套预估重量与单套预估体积；验货后点每商品下「验货录入」录实测重量、上传实际照片并指定样品照片（合同优先用指定照）。
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -260,7 +277,28 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               const line = lineByGroup.get(g.key)
               const sets = line?.sets ?? null
               const weight = estimateProductGroupWeight(order.components.items, g.key)
-              const actualG = actualWeights[g.key] ?? null
+              const inspection = inspectionData.inspections[g.key] ?? null
+              const actualInfo = actualWeightInfo[g.key] ?? null
+              // 本单验货实测优先，其次商品库实测，预估退为参考
+              const actualG = inspection?.actualUnitWeightG ?? actualInfo?.grams ?? null
+              const groupComponentIds = new Set(g.items.map((it) => it.id))
+              const inspectionPhotos = orderFiles
+                .filter(
+                  (f) =>
+                    f.category === 'sample_photo' &&
+                    f.mimeType.startsWith('image/') &&
+                    ((f.componentId !== null && groupComponentIds.has(f.componentId)) ||
+                      f.productGroup === g.key),
+                )
+                .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+                .map((f) => ({
+                  id: f.id,
+                  fileName: f.fileName,
+                  version: f.version,
+                  isCurrent: f.isCurrent,
+                  createdAt: f.createdAt,
+                  uploadedByName: f.uploadedByName,
+                }))
               const setting = volumeSettings.settings[g.key] ?? null
               const volume = estimateUnitVolume(g.items, setting)
               const productLabel = g.isSolo
@@ -385,14 +423,26 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
 
                   <div className="mt-3 space-y-2 border-t border-dashed pt-3 text-sm">
                     <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-                      <span className="text-muted-foreground">单套预估重量</span>
+                      <span className="text-muted-foreground">{actualG !== null ? '单套重量（实测优先）' : '单套预估重量'}</span>
                       <span className="text-right">
                         {actualG !== null && (
                           <span className="block font-semibold">
                             实测 {actualG.toLocaleString()} g/套
                             <span className="block text-xs font-normal text-muted-foreground">
-                              商品库实称，优先于估算
+                              {inspection
+                                ? `本单验货实测${inspection.deviationPct !== null ? `（${formatDeviationPct(inspection.deviationPct)}）` : ''}，${inspection.inspectedByName ?? '未知'} · ${inspection.inspectedAt.slice(0, 10)} 录入，优先于预估`
+                                : actualInfo
+                                  ? `商品库实测${actualInfo.sourceOrderCode ? `（来自订单 ${actualInfo.sourceOrderCode}` : '（商品库实称'}${actualInfo.measuredAt ? `，${actualInfo.measuredAt.slice(0, 10)}` : ''}${actualInfo.sourceOrderCode ? '）' : '）'}，优先于预估${weight.totalG !== null && weightDeviationPct(actualG, weight.totalG) !== null ? `（${formatDeviationPct(weightDeviationPct(actualG, weight.totalG))}）` : ''}`
+                                  : '商品库实称，优先于估算'}
                             </span>
+                            {((actualInfo?.stale && !inspection) ||
+                              (inspection &&
+                                inspection.specFingerprint !==
+                                  productSpecFingerprint(g.items))) && (
+                              <span className="block text-xs font-normal text-amber-600 dark:text-amber-400">
+                                规格已变，实测可能过期，请重新验货称重核对
+                              </span>
+                            )}
                           </span>
                         )}
                         {weight.totalG !== null ? (
@@ -499,6 +549,26 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                         </span>
                       )}
                     </div>
+                    <InspectionEditor
+                      key={`${g.key}-insp`}
+                      orderId={order.id}
+                      productGroup={g.key}
+                      productLabel={productLabel}
+                      estimatedG={weight.totalG}
+                      inspection={inspection}
+                      history={inspectionData.history[g.key] ?? []}
+                      photos={inspectionPhotos}
+                      orderDesignation={inspectionData.designations[g.key] ?? null}
+                      productDesignation={productSamplePhotos[g.key] ?? null}
+                      migrated={inspectionData.migrated}
+                      terminalReason={
+                        order.status === 'merged'
+                          ? `本订单已合并${order.mergedInto ? `到保留单 ${order.mergedInto.code}` : ''}，请到保留单验货录入`
+                          : order.status === 'cancelled'
+                            ? '本订单已取消，不能验货录入'
+                            : null
+                      }
+                    />
                   </div>
                 </div>
               )

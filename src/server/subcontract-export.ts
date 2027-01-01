@@ -62,7 +62,14 @@ import {
   type XlsxRow,
   type XlsxWorkbookSpec,
 } from '@/lib/xlsx-writer'
+import {
+  DESIGNATED_PHOTO_LABELS,
+  orderContractImageCandidates,
+  type DesignatedPhotoSource,
+} from '@/lib/product-inspection'
+import { normalizeProductName } from '@/lib/product-identity'
 import { requireUser } from '@/server/auth'
+import { readStored } from '@/server/order-file-storage'
 
 export type SubContractPrintImage = {
   data: Buffer
@@ -82,6 +89,9 @@ export type SubContractImageCandidate = {
   url: string | null
   fileName: string | null
   sizeBytes: number | null
+  category?: string | null
+  /** 指定样品照片来源：order=本订单指定（最优先）/ product=商品库指定；空=自动选图 */
+  designated?: DesignatedPhotoSource | null
 }
 
 export type SubContractPrintLine = {
@@ -101,6 +111,8 @@ export type SubContractPrintLine = {
   image: SubContractPrintImage | null
   /** 无图/格式不支持/过大/外部链接时的明确占位说明 */
   imageNote: string | null
+  /** 实际用图来源标注：指定样品照片（订单/商品库）或自动选图；无图为 null */
+  imageSource?: DesignatedPhotoSource | 'auto' | null
   imageCandidates: SubContractImageCandidate[]
   unitPriceIncTax: number | null
   lineTotalIncTax: number | null
@@ -198,6 +210,12 @@ export type SubContractOrderFileImageMeta = {
   mimeType: string | null
   sizeBytes: number | null
   category: string | null
+  designated?: DesignatedPhotoSource | null
+}
+
+/** 商品组键（与商品明细/验货同一约定：无分组散件自成一组） */
+function productGroupKeyOfItem(it: ComponentItem): string {
+  return productGroupKey(it) ?? `__solo__:${it.id}`
 }
 
 const IMAGE_KIND_PRIORITY: Record<string, number> = { box: 0, card: 1, manual: 2 }
@@ -221,6 +239,7 @@ function resolveImageCandidates(
   it: ComponentItem,
   subComponentIds: Set<string>,
   fileImagesByComponentId: ReadonlyMap<string, SubContractOrderFileImageMeta[]>,
+  designatedByGroup: ReadonlyMap<string, SubContractOrderFileImageMeta> = new Map(),
 ): SubContractImageCandidate[] {
   const group = productGroupKey(it)
   // 整套外发时在本游戏全部部件内按盒子>卡牌>说明书选图；
@@ -241,11 +260,29 @@ function resolveImageCandidates(
       return a.index - b.index
     })
   const out: SubContractImageCandidate[] = []
+  // 指定样品照片最优先（本订单指定 > 商品库指定，map 构建时已分级）：
+  // 整套/部分拆分都用该商品指定照；自动候选里同文件去重，不重复尝试。
+  const designated = designatedByGroup.get(productGroupKeyOfItem(it))
+  if (designated && designated.category !== 'artwork') {
+    const owner = bom.items.find((x) => x.id === designated.componentId) ?? it
+    out.push({
+      componentId: designated.componentId || it.id,
+      kindCode: componentKindCode(owner),
+      alias: owner.alias ?? designated.fileName ?? '指定样品照片',
+      fileId: designated.id,
+      url: `/api/order-files/${designated.id}/download`,
+      fileName: designated.fileName,
+      sizeBytes: designated.sizeBytes,
+      category: designated.category,
+      designated: designated.designated ?? 'order',
+    })
+  }
   for (const { item, kindCode } of ordered) {
     const vals = (item.values ?? {}) as Record<string, unknown>
     const alias =
       item.alias ?? (typeof vals.alias === 'string' && vals.alias.trim() ? vals.alias : kindCode)
     for (const f of fileImagesByComponentId.get(item.id) ?? []) {
+      if (designated && f.id === designated.id) continue
       out.push({
         componentId: item.id,
         kindCode,
@@ -254,6 +291,8 @@ function resolveImageCandidates(
         url: `/api/order-files/${f.id}/download`,
         fileName: f.fileName,
         sizeBytes: f.sizeBytes,
+        category: f.category,
+        designated: null,
       })
     }
     const extUrl = accessorySpecFirstImageUrl(vals)
@@ -266,10 +305,14 @@ function resolveImageCandidates(
         url: extUrl,
         fileName: null,
         sizeBytes: null,
+        category: null,
+        designated: null,
       })
     }
   }
-  return out
+  // 优先级收口：指定（订单>商品库）> 自动（sample_photo 最新、盒子>卡牌>说明书）；
+  // 印刷稿候选在此再剔除一道，绝不用印刷稿填充。
+  return orderContractImageCandidates(out)
 }
 
 function buildFullProductSpecBlock(bom: ComponentsBom, group: string): string {
@@ -295,6 +338,7 @@ function buildProductLabelAndSpec(
   it: ComponentItem,
   subComponentIds: Set<string>,
   fileImagesByComponentId: ReadonlyMap<string, SubContractOrderFileImageMeta[]>,
+  designatedByGroup: ReadonlyMap<string, SubContractOrderFileImageMeta> = new Map(),
 ): {
   alias: string
   productLabel: string
@@ -337,7 +381,7 @@ function buildProductLabelAndSpec(
     specText = componentSpecWithCardQuantity(alias, subcontractAccessorySpecPlainText(it.type, vals), it)
   }
 
-  const imageCandidates = resolveImageCandidates(bom, it, subComponentIds, fileImagesByComponentId)
+  const imageCandidates = resolveImageCandidates(bom, it, subComponentIds, fileImagesByComponentId, designatedByGroup)
   const imageUrl = imageCandidates[0]?.url ?? null
 
   return {
@@ -354,6 +398,7 @@ function resolveComponentMeta(
   componentId: string,
   subComponentIds: Set<string>,
   fileImagesByComponentId: ReadonlyMap<string, SubContractOrderFileImageMeta[]>,
+  designatedByGroup: ReadonlyMap<string, SubContractOrderFileImageMeta> = new Map(),
 ): {
   alias: string
   type: string
@@ -390,6 +435,7 @@ function resolveComponentMeta(
     it,
     subComponentIds,
     fileImagesByComponentId,
+    designatedByGroup,
   )
   return {
     alias,
@@ -463,17 +509,64 @@ function collapseFullProductGroupPrintLines(
   return out
 }
 
-async function loadOrderFileImageBytes(orderId: string, fileId: string): Promise<Buffer | null> {
+/**
+ * 读订单文件图片字节：bytea 直取，落盘/NAS 流式收集（上限合同图片 10MB，
+ * 超限返回 null 由调用方标具体原因）；引用行跟随 source_file_id。
+ * 默认只读本订单文件；商品库指定照可来自同客户其他订单，调用方把已
+ * 校验（同客户同商品、sample_photo、未删除）的 fileId 放进
+ * allowedExternalFileIds 才放行，绝不凭任意 id 跨订单读图。
+ */
+async function loadOrderFileImageBytes(
+  orderId: string,
+  fileId: string,
+  allowedExternalFileIds: ReadonlySet<string> = new Set(),
+): Promise<Buffer | null> {
   try {
-    const res = await query<{ content: Buffer | null }>(
-      `SELECT COALESCE(f.content, src.content) AS content
-       FROM erp.order_files f
-       LEFT JOIN erp.order_files src ON src.id = f.source_file_id
-       WHERE f.id = $1 AND f.order_id = $2 AND f.deleted_at IS NULL`,
-      [fileId, orderId],
-    )
-    const content = res.rows[0]?.content
-    return content ? Buffer.from(content) : null
+    let currentId: string | null = fileId
+    for (let hop = 0; hop < 10 && currentId; hop++) {
+      const res: {
+        rows: Array<{
+          content: Buffer | null
+          storage_kind: string | null
+          storage_path: string | null
+          size_bytes: string
+          source_file_id: string | null
+          order_id: string
+        }>
+      } = await query(
+        `SELECT content, storage_kind, storage_path, size_bytes::text AS size_bytes,
+                source_file_id, order_id
+         FROM erp.order_files
+         WHERE id = $1 AND deleted_at IS NULL`,
+        [currentId],
+      )
+      const row = res.rows[0]
+      if (!row) return null
+      if (row.order_id !== orderId && !allowedExternalFileIds.has(fileId) && hop === 0) {
+        return null
+      }
+      if (Number(row.size_bytes) > SUBCONTRACT_DOCX_IMAGE_MAX_BYTES) return null
+      if (row.content) return Buffer.from(row.content)
+      if (
+        (row.storage_kind === 'disk' || row.storage_kind === 'nas') &&
+        row.storage_path
+      ) {
+        const chunks: Buffer[] = []
+        let total = 0
+        for await (const chunk of readStored(
+          row.storage_path,
+          row.storage_kind === 'nas' ? 'nas' : 'disk',
+        )) {
+          const b = Buffer.from(chunk as Buffer)
+          total += b.length
+          if (total > SUBCONTRACT_DOCX_IMAGE_MAX_BYTES) return null
+          chunks.push(b)
+        }
+        return Buffer.concat(chunks)
+      }
+      currentId = row.source_file_id
+    }
+    return null
   } catch {
     return null
   }
@@ -502,10 +595,16 @@ function parseDataUrlImage(url: string): Buffer | null {
 async function resolveLineImages(
   orderId: string,
   lines: SubContractPrintLine[],
+  allowedExternalFileIds: ReadonlySet<string> = new Set(),
 ): Promise<SubContractPrintLine[]> {
   const bytesCache = new Map<string, Buffer | null>()
   const loadCached = async (fileId: string) => {
-    if (!bytesCache.has(fileId)) bytesCache.set(fileId, await loadOrderFileImageBytes(orderId, fileId))
+    if (!bytesCache.has(fileId)) {
+      bytesCache.set(
+        fileId,
+        await loadOrderFileImageBytes(orderId, fileId, allowedExternalFileIds),
+      )
+    }
     return bytesCache.get(fileId) ?? null
   }
   // 压缩结果按源字节哈希缓存：同一图片多行复用同一压缩副本，保住 Excel 去重
@@ -562,11 +661,14 @@ async function resolveLineImages(
           type: compressed.type,
           widthPx: compressed.widthPx,
           heightPx: compressed.heightPx,
-          alt: `${ln.productLabel} ${cand.alias}`,
-          sourceLabel: cand.fileName ?? cand.alias,
+          alt: `${ln.productLabel} ${cand.designated ? DESIGNATED_PHOTO_LABELS[cand.designated] : cand.alias}`,
+          sourceLabel: cand.designated
+            ? `${DESIGNATED_PHOTO_LABELS[cand.designated]}${cand.fileName ? `：${cand.fileName}` : ''}`
+            : (cand.fileName ?? cand.alias),
         }
         ln.imageUrl = cand.url ?? ln.imageUrl
         ln.imageNote = null
+        ln.imageSource = cand.designated ?? 'auto'
         break
       }
       const info = inspectDocxImage(data)
@@ -579,14 +681,17 @@ async function resolveLineImages(
         type: info.type,
         widthPx: info.widthPx,
         heightPx: info.heightPx,
-        alt: `${ln.productLabel} ${cand.alias}`,
-        sourceLabel: cand.fileName ?? cand.alias,
+        alt: `${ln.productLabel} ${cand.designated ? DESIGNATED_PHOTO_LABELS[cand.designated] : cand.alias}`,
+        sourceLabel: cand.designated
+          ? `${DESIGNATED_PHOTO_LABELS[cand.designated]}${cand.fileName ? `：${cand.fileName}` : ''}`
+          : (cand.fileName ?? cand.alias),
       }
       ln.imageUrl = cand.url ?? ln.imageUrl
       ln.imageNote = null
+      ln.imageSource = cand.designated ?? 'auto'
       break
     }
-    if (!ln.image) ln.imageNote = note ?? '无图片'
+    if (!ln.image) { ln.imageNote = note ?? '无图片'; ln.imageSource = null }
   }
   return lines
 }
@@ -612,6 +717,7 @@ export async function getSubContractPrintModel(id: string): Promise<SubContractP
     order_title: string
     cust_name: string
     cust_code: string
+    cust_id: string
     cust_contact: string | null
     cust_phone: string | null
     cust_billing: Record<string, unknown>
@@ -626,7 +732,7 @@ export async function getSubContractPrintModel(id: string): Promise<SubContractP
             sup.contact_person AS sup_contact, sup.phone AS sup_phone,
             sup.address AS sup_address,
             o.code AS order_code, o.title AS order_title,
-            c.name AS cust_name, c.code::text AS cust_code,
+            c.name AS cust_name, c.code::text AS cust_code, o.customer_id AS cust_id,
             c.contact_person AS cust_contact, c.phone AS cust_phone,
             c.billing_address AS cust_billing,
             o.components AS components
@@ -688,6 +794,95 @@ export async function getSubContractPrintModel(id: string): Promise<SubContractP
   }
 
   const bom = row.components as ComponentsBom
+
+  // 指定样品照片（批2）：本订单指定 > 商品库指定 > 自动选图。
+  // 校验：文件未删除、sample_photo 图片（印刷稿永不填充）；商品库指定
+  // 还须文件所在订单与本订单同客户、同商品归一化名。0077 未迁移降级自动选图。
+  // 已导出历史合同是文件快照不回改；重新导出走这里，用新指定照并标注来源。
+  const designatedByGroup = new Map<string, SubContractOrderFileImageMeta>()
+  const allowedExternalFileIds = new Set<string>()
+  try {
+    const orderDesig = await query<{
+      product_group: string
+      id: string
+      component_id: string | null
+      file_name: string | null
+      mime_type: string | null
+      size_bytes: string | number | null
+      category: string | null
+    }>(
+      `SELECT d.product_group, f.id, f.component_id, f.file_name, f.mime_type,
+              f.size_bytes, f.category
+       FROM erp.order_product_photo_designations d
+       JOIN erp.order_files f ON f.id = d.file_id
+       WHERE d.order_id = $1 AND d.file_id IS NOT NULL
+         AND f.order_id = $1 AND f.deleted_at IS NULL
+         AND f.category = 'sample_photo' AND f.mime_type LIKE 'image/%'`,
+      [row.order_id],
+    )
+    for (const f of orderDesig.rows) {
+      designatedByGroup.set(f.product_group, {
+        id: f.id,
+        componentId: f.component_id ?? '',
+        fileName: f.file_name ?? null,
+        mimeType: f.mime_type ?? null,
+        sizeBytes: f.size_bytes === null || f.size_bytes === undefined ? null : Number(f.size_bytes),
+        category: f.category ?? null,
+        designated: 'order',
+      })
+    }
+    const productNames = [
+      ...new Set(
+        bom.items.map((it) => it.productName?.trim()).filter(Boolean),
+      ),
+    ] as string[]
+    if (productNames.length > 0) {
+      const productDesig = await query<{
+        normalized_name: string
+        id: string
+        component_id: string | null
+        file_name: string | null
+        mime_type: string | null
+        size_bytes: string | number | null
+        category: string | null
+      }>(
+        `SELECT p.normalized_name, f.id, f.component_id, f.file_name, f.mime_type,
+                f.size_bytes, f.category
+         FROM erp.products p
+         JOIN erp.order_files f ON f.id = p.sample_photo_file_id
+         JOIN erp.orders fo ON fo.id = f.order_id AND fo.customer_id = p.customer_id
+         WHERE p.customer_id = $1
+           AND p.normalized_name IN (SELECT erp.normalize_product_name(n) FROM unnest($2::text[]) AS n)
+           AND f.deleted_at IS NULL
+           AND f.category = 'sample_photo' AND f.mime_type LIKE 'image/%'`,
+        [row.cust_id, productNames],
+      )
+      const byNormalized = new Map(productDesig.rows.map((f) => [f.normalized_name, f]))
+      for (const it of bom.items) {
+        const groupKey = productGroupKeyOfItem(it)
+        if (designatedByGroup.has(groupKey)) continue
+        const name = it.productName?.trim()
+        if (!name) continue
+        const f = byNormalized.get(normalizeProductName(name))
+        if (!f) continue
+        designatedByGroup.set(groupKey, {
+          id: f.id,
+          componentId: f.component_id ?? '',
+          fileName: f.file_name ?? null,
+          mimeType: f.mime_type ?? null,
+          sizeBytes: f.size_bytes === null || f.size_bytes === undefined ? null : Number(f.size_bytes),
+          category: f.category ?? null,
+          designated: 'product',
+        })
+        allowedExternalFileIds.add(f.id)
+      }
+    }
+  } catch {
+    // 0077 未迁移：无指定照，自动选图照常
+    designatedByGroup.clear()
+    allowedExternalFileIds.clear()
+  }
+
   const subComponentIds = new Set(items.rows.map((r) => r.component_id))
   const rawLines = items.rows.map((r) => {
     const meta = resolveComponentMeta(
@@ -695,6 +890,7 @@ export async function getSubContractPrintModel(id: string): Promise<SubContractP
       r.component_id,
       subComponentIds,
       fileImagesByComponentId,
+      designatedByGroup,
     )
     const per = meta.perSetQty > 0 ? meta.perSetQty : 1
     const sets = Math.floor(r.allocated_quantity / per)
@@ -828,6 +1024,7 @@ export async function getSubContractPrintModel(id: string): Promise<SubContractP
     lines: await resolveLineImages(
       row.order_id,
       collapseFullProductGroupPrintLines(bom, lines, subComponentIds),
+      allowedExternalFileIds,
     ),
   }
 }
@@ -867,6 +1064,10 @@ function imageCell(ln: SubContractPrintLine) {
     })
   }
   const size = fitImageInBox(ln.image.widthPx, ln.image.heightPx)
+  const designatedCaption =
+    ln.imageSource === 'order' || ln.imageSource === 'product'
+      ? DESIGNATED_PHOTO_LABELS[ln.imageSource]
+      : null
   return new TableCell({
     width: { size: 14, type: WidthType.PERCENTAGE },
     verticalAlign: VerticalAlign.CENTER,
@@ -882,6 +1083,14 @@ function imageCell(ln: SubContractPrintLine) {
           }),
         ],
       }),
+      ...(designatedCaption
+        ? [
+            new Paragraph({
+              alignment: AlignmentType.CENTER,
+              children: [new TextRun({ text: designatedCaption, size: 14, color: '64748b' })],
+            }),
+          ]
+        : []),
     ],
   })
 }
@@ -1442,7 +1651,16 @@ export function buildSubContractXlsxSheet(
       height: rowHeight,
       cells: {
         0: { value: ln.specText, style: S.borderWrapTop },
-        1: ln.image ? { style: S.borderCenter } : { value: ln.imageNote ?? '无图片', style: S.borderCenter },
+        1: ln.image
+          ? {
+              // 指定照标注留在单元格值里（图片覆盖其上，移开图片可见；alt 亦带标注）
+              value:
+                ln.imageSource === 'order' || ln.imageSource === 'product'
+                  ? DESIGNATED_PHOTO_LABELS[ln.imageSource]
+                  : undefined,
+              style: S.borderCenter,
+            }
+          : { value: ln.imageNote ?? '无图片', style: S.borderCenter },
         2: { value: ln.productLabel, style: S.borderCenter },
         3: { value: ln.allocatedSets, style: S.qty },
         4: { value: '套', style: S.borderCenter },

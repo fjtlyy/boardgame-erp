@@ -326,7 +326,11 @@ export function PackTool() {
     // 单盒重量：实际重量（实称）优先，否则按订单部件规格估算自动填入，可手改
     const resolved = resolveUnitWeightG({ actualG: box.actualUnitWeightG, estimate: box.weightEstimate })
     setWeightEstimate(box.weightEstimate)
-    setWeightSourceLabel(resolved.label)
+    setWeightSourceLabel(
+      resolved.source === 'actual' && box.actualWeightSourceLabel
+        ? `${resolved.label} · ${box.actualWeightSourceLabel}${box.actualWeightStale ? '；规格已变，实测可能过期，请重新称重核对' : ''}`
+        : resolved.label,
+    )
     setActualProductName(box.productName)
     setActualWeightText(box.actualUnitWeightG ? String(box.actualUnitWeightG) : '')
     setActualMessage('')

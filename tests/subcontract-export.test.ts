@@ -128,6 +128,7 @@ describe('getSubContractPrintModel 产品行选图盒子优先卡牌说明书兜
     order_title: '测试桌游',
     cust_name: '客户甲',
     cust_code: 'C-1',
+    cust_id: 'cust-1',
     cust_contact: null,
     cust_phone: null,
     cust_billing: {},
@@ -206,8 +207,17 @@ describe('getSubContractPrintModel 产品行选图盒子优先卡牌说明书兜
           ],
         }
       }
-      if (sql.includes('COALESCE(f.content')) {
-        return { rows: [{ content: makePng(200, 100) }] }
+      if (sql.includes('source_file_id, order_id')) {
+        return {
+          rows: [{
+            content: makePng(200, 100),
+            storage_kind: 'bytea',
+            storage_path: null,
+            size_bytes: '1234',
+            source_file_id: null,
+            order_id: 'ord-1',
+          }],
+        }
       }
       if (sql.includes('FROM erp.order_files')) {
         return {
@@ -218,7 +228,7 @@ describe('getSubContractPrintModel 产品行选图盒子优先卡牌说明书兜
               file_name: 'box.png',
               mime_type: 'image/png',
               size_bytes: 1234,
-              category: 'artwork',
+              category: 'sample_photo',
             },
           ],
         }

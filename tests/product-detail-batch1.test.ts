@@ -190,7 +190,7 @@ describe('批1 迁移与页面接线（防复发扫描）', () => {
     expect(sql).not.toContain('0034') // held 邮箱批不引入
   })
 
-  it('订单详情：一张「商品明细」卡、锚点 #components 保留、无假验货按钮', () => {
+  it('订单详情：一张「商品明细」卡、锚点 #components 保留（批2 已加真验货入口）', () => {
     const page = read('src/app/(dashboard)/orders/[id]/page.tsx')
     expect(page).toContain('id="components"')
     expect(page).toContain('>商品明细</CardTitle>')
@@ -200,8 +200,9 @@ describe('批1 迁移与页面接线（防复发扫描）', () => {
     expect(page).toContain('单套预估重量')
     expect(page).toContain('单套预估体积')
     expect(page).toContain('（不完整）')
-    // 批2 才加验货录入，批1 不放不可用按钮
-    expect(page).not.toContain('验货录入')
+    // 批2 已加验货录入真入口（InspectionEditor），不再是批1 的无按钮状态
+    expect(page).toContain('验货录入')
+    expect(page).toContain('InspectionEditor')
   })
 
   it('服务端：权限 requireUser、服务端复核组内配件、审计 order_product', () => {

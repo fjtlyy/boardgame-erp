@@ -120,6 +120,7 @@ export type PackComponent = {
   kindCode?: string | null
   alias?: string | null
   productName?: string | null
+  productGroup?: string | null
   productSets?: number | null
   quantity?: number | null
   values?: Record<string, unknown> | null
@@ -137,6 +138,11 @@ export type OrderBox = {
   weightEstimate: UnitWeightEstimate
   /** 产品层实称单盒重（克），服务端带入；有值时优先于估算 */
   actualUnitWeightG?: number | null
+  /** 实测来源标注，如「验货实测，来自订单 XXX，2027-01-05」 */
+  actualWeightSourceLabel?: string | null
+  /** 规格已变，实测可能过期（仍带入但标注，请重新称重核对） */
+  actualWeightStale?: boolean
+  productGroup?: string | null
 }
 
 export function parseSizeMm(raw: string): { l: number; w: number; h: number } | null {
@@ -183,6 +189,7 @@ export function extractOrderBoxes(items: PackComponent[]): OrderBox[] {
       widthMm: size.w,
       heightMm: size.h,
       quantity,
+      productGroup: item.productGroup?.trim() || null,
       weightEstimate: estimateOrderProductWeight(items, item.productName),
     })
   }
